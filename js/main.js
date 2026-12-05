@@ -663,7 +663,7 @@ cv.addEventListener('pointerleave', () => { $('#tip').style.display = 'none'; ho
 cv.addEventListener('pointerup', e => {
   if (!downAt || Math.hypot(e.clientX - downAt[0], e.clientY - downAt[1]) > 5) return;
   if (view === 'range') { triggerHeld = true; pullTrigger(); setTimeout(releaseTrigger, 120); return; }
-  if (hoverPart) { isolate(hoverPart); $$('#tabs button')[1].click(); document.querySelector(`#tab-parts .part[data-k="${hoverPart}"]`)?.scrollIntoView({ block: 'nearest', behavior: 'smooth' }); }
+  if (hoverPart) { isolate(hoverPart); $$('#tabs button')[1].click(); scrollInside(document.querySelector(`#tab-parts .part[data-k="${hoverPart}"]`), true); }
   else if (xr.highlight) isolate(xr.highlight);
 });
 function pickAt(x, y) {
@@ -715,6 +715,22 @@ function resize() {
   if (W && narrow !== resize.narrow) { resize.narrow = narrow; setView(view, true); }
 }
 new ResizeObserver(resize).observe(stage);
+
+// Bring a list item into view by scrolling ONLY its own scrollable box, never the page
+// (scrollIntoView would yank the whole page down on phones, where the list sits below the 3D view).
+function scrollInside(el, smooth) {
+  if (!el) return;
+  for (let p = el.parentElement; p && p !== document.body; p = p.parentElement) {
+    const oy = getComputedStyle(p).overflowY;
+    if ((oy === 'auto' || oy === 'scroll') && p.scrollHeight > p.clientHeight + 1) {
+      const er = el.getBoundingClientRect(), pr = p.getBoundingClientRect();
+      let d = 0;
+      if (er.top < pr.top) d = er.top - pr.top - 6; else if (er.bottom > pr.bottom) d = er.bottom - pr.bottom + 6;
+      if (d) p.scrollBy({ top: d, behavior: smooth ? 'smooth' : 'auto' });
+      return;
+    }
+  }
+}
 
 // ── Main loop ──────────────────────────────────────────────────────────────
 let last = performance.now(), frame = 0;
@@ -821,7 +837,7 @@ function loop(now) {
   if (pi !== loop.pi) {
     loop.pi = pi;
     $$('#tab-cycle .ph').forEach((el, i) => el.classList.toggle('on', i === pi));
-    if (pi >= 0) { const el = $$('#tab-cycle .ph')[pi]; el?.scrollIntoView({ block: 'nearest' }); }
+    if (pi >= 0) { const el = $$('#tab-cycle .ph')[pi]; scrollInside(el); }
     $('#phasebig').innerHTML = pi >= 0 ? `<small>${String(pi + 1).padStart(2, '0')} / ${W.phases.length}</small><b>${W.phases[pi].title}</b>` : '';
   }
 }
