@@ -1,0 +1,241 @@
+<!DOCTYPE html>
+<html lang="he" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>מדריך נשקים · מעבדת רנטגן וירי</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Heebo:wght@400;500;700;900&family=JetBrains+Mono:wght@500;700&display=swap" rel="stylesheet">
+<style>
+/* Desert field-manual look (same palette as the gun-book guide) + a blueprint X-ray stage. */
+:root{--bg:#d6c39b;--bg2:#c9b486;--panel:#e7dabb;--ink:#2a2114;--mut:#6a583a;--line:#8f7850;--acc:#8a4f0c;--hot:#b93a0a;--ok:#48642a;--xr:#8fd8ff}
+@media(prefers-color-scheme:dark){:root{--bg:#17130d;--bg2:#211b13;--panel:#2a2319;--ink:#ecdfc4;--mut:#ab9872;--line:#5f4f34;--acc:#e3a336;--hot:#fb7a2a;--ok:#a3c463}}
+*{box-sizing:border-box}
+html,body{margin:0}
+body{background:var(--bg);color:var(--ink);font-family:Heebo,system-ui,sans-serif;line-height:1.5;
+ background-image:linear-gradient(var(--bg2) 1px,transparent 1px),linear-gradient(90deg,var(--bg2) 1px,transparent 1px);background-size:28px 28px}
+button{font:inherit;color:inherit;cursor:pointer}
+.mono{font-family:"JetBrains Mono",monospace;direction:ltr;unicode-bidi:isolate}
+.wrap{max-width:1500px;margin:0 auto;padding:12px 14px 30px}
+.top{display:flex;align-items:center;gap:14px;flex-wrap:wrap;border-bottom:2px solid var(--ink);padding-bottom:10px}
+.brand{display:flex;flex-direction:column;line-height:1.1}
+.brand small{font-family:"JetBrains Mono",monospace;font-size:11px;letter-spacing:.22em;color:var(--mut)}
+.brand b{font-weight:900;font-size:26px}
+.brand b em{font-style:normal;color:var(--hot)}
+.guns{display:flex;gap:6px;flex-wrap:wrap;margin-inline-start:auto}
+.chip{border:1.5px solid var(--line);background:transparent;padding:6px 12px;font-weight:700;font-size:14px;clip-path:polygon(8px 0,100% 0,100% calc(100% - 8px),calc(100% - 8px) 100%,0 100%,0 8px)}
+.chip.on{background:var(--ink);color:var(--bg);border-color:var(--ink)}
+.chip i{font-style:normal;font-size:10px;font-weight:500;margin-inline-start:6px;opacity:.7}
+.main{display:grid;grid-template-columns:minmax(0,1fr) 380px;gap:14px;margin-top:12px;align-items:start}
+@media(max-width:1000px){.main{grid-template-columns:1fr}}
+
+/* stage */
+.stagecol{display:flex;flex-direction:column;gap:10px;min-width:0}
+.stage{position:relative;height:min(64vh,640px);min-height:360px;border:2px solid var(--ink);background:radial-gradient(ellipse at 50% 35%,#efe4c8,#c9b486 80%);overflow:hidden;transition:background .5s}
+@media(prefers-color-scheme:dark){.stage{background:radial-gradient(ellipse at 50% 35%,#3a3022,#15110b 80%)}}
+.stage.xray{background:radial-gradient(ellipse at 50% 40%,#0f2a3f,#050b12 80%)}
+.stage.xray::before{content:"";position:absolute;inset:0;pointer-events:none;z-index:1;background-image:linear-gradient(rgba(143,216,255,.07) 1px,transparent 1px),linear-gradient(90deg,rgba(143,216,255,.07) 1px,transparent 1px);background-size:24px 24px}
+.stage.xray::after{content:"";position:absolute;left:0;right:0;height:22%;top:0;z-index:1;pointer-events:none;background:linear-gradient(transparent,rgba(143,216,255,.10),transparent);animation:scan 3.2s linear infinite}
+@keyframes scan{from{transform:translateY(-100%)}to{transform:translateY(560%)}}
+.stage>canvas{display:block;width:100%;height:100%;position:relative;z-index:2}
+.corner{position:absolute;width:18px;height:18px;border:2px solid var(--acc);z-index:3;pointer-events:none}
+.corner.a{top:8px;right:8px;border-left:0;border-bottom:0}.corner.b{top:8px;left:8px;border-right:0;border-bottom:0}
+.corner.c{bottom:8px;right:8px;border-left:0;border-top:0}.corner.d{bottom:8px;left:8px;border-right:0;border-top:0}
+.hud{position:absolute;z-index:4;font-family:"JetBrains Mono",monospace;font-size:12px;letter-spacing:.06em}
+.hud.tr{top:14px;right:16px;text-align:right;direction:ltr}
+.xray .hud,.xray .ammo{color:var(--xr)}
+.ammo{position:absolute;z-index:4;left:16px;top:12px;direction:ltr;font-family:"JetBrains Mono",monospace;text-align:left}
+.ammo b{font-size:30px;font-weight:700;line-height:1}
+.ammo span{font-size:12px;opacity:.75;display:block}
+.ammo .pips{display:flex;gap:2px;margin-top:4px;flex-wrap:wrap;max-width:190px}
+.ammo .pips i{width:5px;height:11px;background:#c99a3a;border-radius:2px 2px 0 0}
+.ammo .pips i.x{background:transparent;outline:1px solid currentColor;opacity:.35}
+.seg{position:absolute;z-index:4;display:flex;gap:0;border:1.5px solid var(--ink);background:var(--panel)}
+.seg button{border:0;background:transparent;padding:5px 10px;font-weight:700;font-size:13px}
+.seg button.on{background:var(--ink);color:var(--bg)}
+.seg.view{bottom:12px;right:12px}.seg.render{bottom:12px;right:50%;transform:translateX(50%)}
+.xray .seg{border-color:var(--xr);background:rgba(5,11,18,.7);color:var(--xr)}.xray .seg button.on{background:var(--xr);color:#05101a}
+.tip{position:absolute;z-index:6;pointer-events:none;background:var(--ink);color:var(--bg);padding:6px 10px;font-size:13px;max-width:260px;display:none;border-inline-start:4px solid var(--acc)}
+.tip b{display:block}
+.toast{position:absolute;z-index:6;top:50%;left:50%;transform:translate(-50%,-50%);background:rgba(23,19,13,.88);color:#ecdfc4;padding:12px 18px;font-weight:700;display:none;text-align:center;border:1.5px solid var(--hot)}
+.inset{position:absolute;z-index:4;left:14px;bottom:12px;width:150px;border:1.5px solid var(--ink);background:var(--panel);font-family:"JetBrains Mono",monospace;font-size:11px;direction:ltr}
+.inset canvas{width:100%;height:auto;display:block}
+.inset div{display:flex;justify-content:space-between;padding:3px 6px}
+.xray .inset{border-color:var(--xr);background:#08131c;color:var(--xr)}
+.phasebig{position:absolute;z-index:4;top:54px;right:16px;max-width:46%;text-align:right;pointer-events:none}
+.phasebig small{font-family:"JetBrains Mono",monospace;color:var(--hot);font-size:12px;letter-spacing:.1em}
+.phasebig b{display:block;font-size:22px;font-weight:900;line-height:1.15;text-shadow:0 1px 0 rgba(255,255,255,.25)}
+.xray .phasebig b{color:#e6f6ff;text-shadow:0 0 12px rgba(143,216,255,.5)}
+
+/* controls */
+.panel{background:var(--panel);border:1.5px solid var(--line);padding:10px 12px}
+.ctrl{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.fire{background:var(--hot);color:#fff;border:0;font-weight:900;font-size:18px;padding:9px 26px;letter-spacing:.04em;clip-path:polygon(10px 0,100% 0,100% calc(100% - 10px),calc(100% - 10px) 100%,0 100%,0 10px);user-select:none;touch-action:none}
+.fire:active,.fire.hold{filter:brightness(.85);transform:translateY(1px)}
+.btn{border:1.5px solid var(--line);background:transparent;padding:6px 11px;font-weight:700;font-size:14px}
+.btn.on{background:var(--ink);color:var(--bg);border-color:var(--ink)}
+.btn:disabled{opacity:.4;cursor:default}
+.grow{flex:1}
+select{font:inherit;font-weight:700;font-size:14px;padding:5px 8px;background:transparent;color:var(--ink);border:1.5px solid var(--line)}
+select option{background:var(--panel);color:var(--ink)}
+.tl{position:relative;margin-top:10px;direction:ltr}
+.tl input{width:100%;accent-color:var(--hot)}
+.ticks{position:relative;height:16px;font-size:10px;font-family:"JetBrains Mono",monospace;color:var(--mut)}
+.ticks span{position:absolute;top:0;width:1px;height:6px;background:var(--line)}
+.trow{display:flex;justify-content:space-between;align-items:center;gap:10px;font-family:"JetBrains Mono",monospace;font-size:13px;direction:ltr}
+.trow b{font-size:18px;color:var(--hot)}
+.telemetry{display:grid;grid-template-columns:repeat(4,1fr) 1.6fr 1.6fr;gap:8px}
+@media(max-width:1200px){.telemetry{grid-template-columns:repeat(4,1fr)}.telemetry .chart{grid-column:span 2}}
+@media(max-width:560px){.telemetry{grid-template-columns:repeat(2,1fr)}}
+.rd{background:var(--panel);border:1.5px solid var(--line);padding:6px 9px}
+.rd small{display:block;font-size:11px;color:var(--mut);font-weight:700}
+.rd b{font-family:"JetBrains Mono",monospace;font-size:20px;direction:ltr;display:block;text-align:left}
+.rd b u{text-decoration:none;font-size:11px;color:var(--mut);margin-left:3px}
+.chart canvas{width:100%;height:70px;display:block}
+
+/* side */
+.side{display:flex;flex-direction:column;gap:10px}
+.side h2{font-weight:900;font-size:24px;line-height:1.15;margin:0}
+.side p{margin:6px 0 0;color:var(--mut);font-size:14px}
+.tabs{display:flex;gap:0;border-bottom:2px solid var(--ink)}
+.tabs button{flex:1;border:0;background:transparent;padding:8px 4px;font-weight:900;font-size:14px;border-bottom:4px solid transparent;margin-bottom:-2px}
+.tabs button.on{border-color:var(--hot)}
+.tabs button small{display:block;font-family:"JetBrains Mono",monospace;font-size:10px;color:var(--mut);font-weight:500}
+[hidden]{display:none!important}
+.list{display:flex;flex-direction:column;gap:6px;max-height:min(70vh,760px);overflow:auto;padding-inline-end:4px}
+.ph{border:1.5px solid var(--line);background:var(--panel);padding:8px 10px;cursor:pointer;transition:border-color .2s,background .2s}
+.ph h4{margin:0;font-size:15px;display:flex;gap:8px;align-items:baseline}
+.ph h4 .mono{font-size:11px;color:var(--mut);margin-inline-start:auto;font-weight:500}
+.ph h4 em{font-style:normal;font-family:"JetBrains Mono",monospace;color:var(--acc);font-size:12px}
+.ph p{margin:4px 0 0;font-size:13.5px;color:var(--ink);display:none}
+.ph.on{border-color:var(--hot);background:linear-gradient(90deg,var(--panel),rgba(185,58,10,.08))}
+.ph.on p,.ph.open p{display:block}
+.part{display:flex;gap:9px;align-items:flex-start;border:1.5px solid var(--line);background:var(--panel);padding:7px 9px;cursor:pointer}
+.part i{flex:0 0 12px;height:12px;margin-top:5px;border-radius:2px}
+.part b{font-size:14.5px}
+.part p{margin:2px 0 0;font-size:13px;color:var(--mut)}
+.part.on{border-color:var(--hot);outline:2px solid var(--hot)}
+.legend{display:flex;flex-wrap:wrap;gap:6px 12px;font-size:12px;margin-bottom:6px}
+.legend span{display:flex;align-items:center;gap:5px}.legend i{width:10px;height:10px;border-radius:2px;display:inline-block}
+.specs{display:grid;grid-template-columns:1fr 1fr;gap:6px}
+.spec{border:1.5px solid var(--line);padding:5px 8px;background:var(--panel)}
+.spec small{display:block;font-size:11px;color:var(--mut);font-weight:700}
+.spec b{font-size:15px}
+.safety{margin-top:10px;border:1.5px solid var(--hot);padding:8px 10px;font-size:13.5px}
+.safety b{color:var(--hot)}
+.safety ol{margin:4px 0 0;padding-inline-start:18px}
+.keys{font-size:12px;color:var(--mut);margin-top:8px}
+.keys kbd{font-family:"JetBrains Mono",monospace;border:1px solid var(--line);padding:0 4px;background:var(--panel);color:var(--ink)}
+.foot{margin-top:16px;font-size:12px;color:var(--mut);border-top:1.5px solid var(--line);padding-top:8px}
+#loading{position:fixed;inset:0;z-index:50;display:grid;place-items:center;background:radial-gradient(circle at 50% 40%,#4a3a22,#17130d 75%);color:#ecdfc4;font-weight:900;font-size:22px;transition:opacity .5s}
+#loading.off{opacity:0;pointer-events:none}
+#loading small{display:block;font-family:"JetBrains Mono",monospace;font-size:11px;letter-spacing:.25em;color:#ab9872;text-align:center}
+@media(max-width:700px){
+ .stage{height:58vh;min-height:320px}
+ .hud.tr{font-size:10px}.hud.tr span{display:none}
+ .ammo b{font-size:22px}.ammo .pips{max-width:120px}.ammo .pips i{width:3px;height:8px}
+ .inset{width:84px}.inset div{font-size:9px;padding:2px 4px}
+ .seg button{padding:4px 7px;font-size:12px}
+ .seg.render{right:auto;left:auto;transform:none;right:10px;bottom:48px}
+ .seg.view{right:10px;bottom:10px}
+ .phasebig{top:auto;bottom:90px;right:10px;max-width:60%}.phasebig b{font-size:16px}
+ .fire{padding:8px 18px}
+ .brand b{font-size:21px}
+}
+@media (prefers-reduced-motion:reduce){.stage.xray::after{animation:none}}
+</style>
+<script type="importmap">{"imports":{"three":"./vendor/three.module.min.js"}}</script>
+</head>
+<body>
+<div id="loading"><div><small>X-RAY · LIVE FIRE LAB</small>טוען מעבדה…</div></div>
+<div class="wrap">
+ <header class="top">
+  <div class="brand"><small>TACTICAL FIELD GUIDE · LAB</small><b>מדריך נשקים · <em>רנטגן וירי</em></b></div>
+  <nav class="guns" id="guns"></nav>
+ </header>
+
+ <div class="main">
+  <section class="stagecol">
+   <div class="stage" id="stage">
+    <i class="corner a"></i><i class="corner b"></i><i class="corner c"></i><i class="corner d"></i>
+    <div class="hud tr" id="hud"></div>
+    <div class="ammo" id="ammo"></div>
+    <div class="phasebig" id="phasebig"></div>
+    <div class="seg render" id="segRender">
+     <button data-m="normal" class="on">רגיל</button><button data-m="xray">רנטגן</button><button data-m="cut">חתך</button>
+    </div>
+    <div class="seg view" id="segView">
+     <button data-v="studio" class="on">סטודיו</button><button data-v="range">מטווח</button>
+    </div>
+    <div class="inset" id="inset"><canvas id="insetCv" width="300" height="300"></canvas><div><span id="dist">7 m</span><span id="score">—</span></div></div>
+    <div class="tip" id="tip"></div>
+    <div class="toast" id="toast"></div>
+   </div>
+
+   <div class="panel">
+    <div class="ctrl">
+     <button class="fire" id="fire" title="רווח">ירי</button>
+     <button class="btn" id="reload" title="R">החלפת מחסנית</button>
+     <span class="seg" id="segFire" style="position:static;display:none"><button data-f="semi" class="on">בודדת</button><button data-f="auto">אוטומטי</button></span>
+     <span class="grow"></span>
+     <label>מהירות
+      <select id="speed">
+       <option value="smart" selected>הילוך איטי חכם</option>
+       <option value="1">זמן אמת ×1</option>
+       <option value="0.05">×1/20</option>
+       <option value="0.01">×1/100</option>
+       <option value="0.001">×1/1000</option>
+       <option value="0.0002">×1/5000</option>
+      </select>
+     </label>
+     <button class="btn" id="back" title="←">◀︎◀︎</button>
+     <button class="btn" id="play" title="P">❚❚</button>
+     <button class="btn" id="fwd" title="→">▶︎▶︎</button>
+     <button class="btn" id="replay" title="שחזור הירייה האחרונה">↻ שוב</button>
+     <button class="btn on" id="recoil">רתע</button>
+     <button class="btn on" id="sound">קול</button>
+    </div>
+    <div class="tl">
+     <div class="trow"><span>t = <b id="tval">0.000</b> <span id="tunit">ms</span></span><span id="rate">×0.02</span></div>
+     <input type="range" id="scrub" min="0" max="1000" value="0">
+     <div class="ticks" id="ticks"></div>
+    </div>
+   </div>
+
+   <div class="telemetry">
+    <div class="rd"><small>לחץ בבית הבליעה</small><b><span id="rP">0</span><u>MPa</u></b></div>
+    <div class="rd"><small>מהירות הקליע</small><b><span id="rV">0</span><u>m/s</u></b></div>
+    <div class="rd"><small>מיקום הקליע</small><b><span id="rX">0</span><u>mm</u></b></div>
+    <div class="rd"><small id="rSl">מהלך מחלק</small><b><span id="rS">0.0</span><u>mm</u></b></div>
+    <div class="rd chart"><small>לחץ (MPa) מול זמן · 0–<span id="cPmax">1</span> מ״ש</small><canvas id="cP" width="420" height="140"></canvas></div>
+    <div class="rd chart"><small id="cSl">מהלך המחלק (מ״מ) מול זמן</small><canvas id="cS" width="420" height="140"></canvas></div>
+   </div>
+  </section>
+
+  <aside class="side">
+   <div class="panel">
+    <h2 id="title"></h2>
+    <p id="desc"></p>
+   </div>
+   <div class="tabs" id="tabs">
+    <button data-t="cycle" class="on">מחזור ירי<small>CYCLE</small></button>
+    <button data-t="parts">חלקים<small>ANATOMY</small></button>
+    <button data-t="data">נתונים<small>SPEC</small></button>
+   </div>
+   <div id="tab-cycle" class="list"></div>
+   <div id="tab-parts" class="list" hidden></div>
+   <div id="tab-data" hidden>
+    <div class="specs" id="specs"></div>
+    <div class="safety"><b>ארבעת כללי הבטיחות</b>
+     <ol><li>כל כלי נשק נחשב טעון, תמיד.</li><li>הקנה מופנה רק לכיוון בטוח.</li><li>האצבע מחוץ לשמורת ההדק עד שהכוונות על המטרה.</li><li>לזהות את המטרה ואת מה שמאחוריה.</li></ol>
+    </div>
+    <p class="keys">מקשים: <kbd>רווח</kbd> ירי · <kbd>R</kbd> מחסנית · <kbd>X</kbd> רנטגן · <kbd>C</kbd> חתך · <kbd>P</kbd> עצירה · <kbd>← →</kbd> צעד · <kbd>1</kbd>/<kbd>2</kbd> נשק</p>
+   </div>
+  </aside>
+ </div>
+
+ <p class="foot">הדמיה חינוכית. כל החלקים מודלו מאפס במידות נומינליות פומביות. תנועת הקליע מחושבת ממודל בליסטי פנימי (לחץ מול זמן ואינטגרציה של F=p·A), והקינמטיקה של המחלק/נושא מכוילת לזמני מחזור מדודים. ייתכנו סטיות מכלי אמיתי. העמוד לא מחליף הדרכה מעשית עם מדריך ירי מוסמך.</p>
+</div>
+<script type="module" src="./js/main.js"></script>
+</body>
+</html>
