@@ -9,6 +9,7 @@ import { XRay } from './xray.js';
 import { FX, Target, Audio } from './fx.js';
 import { lathe, CART } from './geom.js';
 import { createPistol, PISTOL_SPECS } from './weapons/pistol.js';
+import { SKINS, loadSkin } from './weapons/skin.js';
 import { createRifle } from './weapons/rifle.js';
 
 const $ = s => document.querySelector(s), $$ = s => [...document.querySelectorAll(s)];
@@ -102,6 +103,9 @@ function getWeapon(k) {
     states[k] = { mag: w.capacity, chambered: true, locked: false, dustOpen: false, auto: false, magOut: 0, magIn: true, cocked: true, safe: false };
     targets[k] = new Target(w.kind === 'rifle' ? 1000 : 500);
     flyGeo[k] = lathe(w.cart.bulletPts);
+    // the procedural gun shows at once; the scanned model replaces its exterior when it arrives
+    if (SKINS[k]) loadSkin(w, xr, SKINS[k], () => { xr.setMode(renderMode); if (W === w) applyFinish(); })
+      .catch(e => console.warn('real model failed, keeping the procedural one', e));
   }
   return weapons[k];
 }
@@ -263,7 +267,12 @@ function applyFinish() {
   set(fm.slide, fm.polymer ? f.slide : f.steel);
   if (fm.polymer) fm.frame.color.setHex(f.frame); else set(fm.frame, f.steel);
   // the cutaway uses clipped copies of these materials: keep them in step
-  W.root.traverse(o => { const d = o.userData; if (d.mats?.cut && d.mats.cut !== d.base && (d.base === fm.slide || d.base === fm.frame)) { d.mats.cut.copy(d.base); d.mats.cut.clippingPlanes = [xr.plane]; d.mats.cut.side = THREE.FrontSide; } });
+  // scanned model: black = its own textures; other finishes repaint the part (keeps the surface detail)
+  const r = fm.real, repaint = (mats, on, [c, me, ro]) => { for (const m of mats) { const o = m.userData.orig;
+    m.map = on ? null : o.map; m.color.setHex(on ? c : o.color); m.metalness = on ? me : o.metalness; m.roughness = on ? ro : o.roughness; m.needsUpdate = true; } };
+  if (r) { repaint(r.slide, f.slide[0] !== FINISHES[0].slide[0], f.slide); repaint(r.frame, finishI !== 0 && f.frame !== FINISHES[0].frame, [f.frame, 0, 0.7]); }
+  const own = m => m === fm.slide || m === fm.frame || r?.slide.includes(m) || r?.frame.includes(m);
+  W.root.traverse(o => { const d = o.userData; if (d.mats?.cut && d.mats.cut !== d.base && own(d.base)) { d.mats.cut.copy(d.base); d.mats.cut.clippingPlanes = [xr.plane]; d.mats.cut.side = THREE.FrontSide; } });
 }
 function setFinish(i) { finishI = i % FINISHES.length; applyFinish(); }
 $('#tFinish').onclick = () => setFinish(finishI + 1);

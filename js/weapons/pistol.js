@@ -629,7 +629,7 @@ export function createPistol(M, xr, id = 'pistol') {
     explode: 0, labelAnchors, kind: 'pistol', spec: P, firing: P.firing, trig: P.trig, lock: P.lock, safety: P.safety,
     id, name: P.name, chip: P.chip, hud: P.hud, title: P.title,
     desc: P.desc + ' אפשר לסובב אותו באצבע, לגרור את המחלק כדי לדרוך וללחוץ על ההדק כדי לירות.',
-    root, ball, capacity: CAP, specs, parts, phases: ph, events, timeline, pose, setMagOut, manual, actionFor, hints, slideAxis,
+    root, nodes: { slide, barrel, trigger, mag, slideStop, magCatch, lockBlock }, ball, capacity: CAP, specs, parts, phases: ph, events, timeline, pose, setMagOut, manual, actionFor, hints, slideAxis,
     muzzleWorld, boreDir, ejectCase: chamberRound, travel: TRAVEL, stopPos: STOP,
     slideS: (t) => sFire(t, false), slideMax: TRAVEL, cycleEnd: tBattery,
     ejectVel: () => new THREE.Vector3(-1.2 + Math.random() * 0.6, 2.6 + Math.random() * 0.8, 4.2 + Math.random() * 1.2),
