@@ -1,7 +1,10 @@
 import * as THREE from 'three';
-import { OrbitControls } from '../vendor/OrbitControls.js';
-import { RoomEnvironment } from '../vendor/RoomEnvironment.js';
-import { createMaterials, SYS } from './materials.js';
+import { OrbitControls } from '../vendor/jsm/controls/OrbitControls.js';
+import { EffectComposer } from '../vendor/jsm/postprocessing/EffectComposer.js';
+import { RenderPass } from '../vendor/jsm/postprocessing/RenderPass.js';
+import { GTAOPass } from '../vendor/jsm/postprocessing/GTAOPass.js';
+import { OutputPass } from '../vendor/jsm/postprocessing/OutputPass.js';
+import { createMaterials, SYS, studioEnvironment } from './materials.js';
 import { XRay } from './xray.js';
 import { FX, Target, Audio } from './fx.js';
 import { lathe, CART } from './geom.js';
@@ -13,26 +16,53 @@ const css = v => getComputedStyle(document.documentElement).getPropertyValue(v).
 
 // ── Renderer / scene ────────────────────────────────────────────────────────
 const stage = $('#stage');
-const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true, logarithmicDepthBuffer: true, preserveDrawingBuffer: true });
-renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+const COARSE = matchMedia('(pointer: coarse)').matches;
+const renderer = new THREE.WebGLRenderer({ antialias: false, preserveDrawingBuffer: true, powerPreference: 'high-performance' });
+renderer.setPixelRatio(Math.min(devicePixelRatio, COARSE ? 2 : 1.75));
 renderer.outputColorSpace = THREE.SRGBColorSpace;
-renderer.toneMapping = THREE.ACESFilmicToneMapping; renderer.toneMappingExposure = 1.05;
-renderer.shadowMap.enabled = true; renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+renderer.toneMapping = THREE.NeutralToneMapping; renderer.toneMappingExposure = 1.1;
+renderer.shadowMap.enabled = true; renderer.shadowMap.type = THREE.PCFShadowMap;
 stage.prepend(renderer.domElement);
 
 const scene = new THREE.Scene();
 const pmrem = new THREE.PMREMGenerator(renderer);
-scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
-const camera = new THREE.PerspectiveCamera(32, 1, 2, 90000);
+scene.environment = studioEnvironment(renderer); scene.environmentIntensity = 1.35;
+pmrem.dispose();
+// backdrop gradients (opaque canvas: needed by the post-processing chain)
+const gradTex = (stops) => {
+  const c = document.createElement('canvas'); c.width = 4; c.height = 512; const g = c.getContext('2d');
+  const gr = g.createLinearGradient(0, 0, 0, 512); stops.forEach(([o, col]) => gr.addColorStop(o, col));
+  g.fillStyle = gr; g.fillRect(0, 0, 4, 512);
+  const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; return t;
+};
+const BG = {
+  normal: gradTex([[0, '#efe4cc'], [0.62, '#dccaa6'], [1, '#bda57a']]),
+  xray:   gradTex([[0, '#0d2230'], [0.6, '#0a1822'], [1, '#050c12']]),
+  range:  gradTex([[0, '#9fc4dc'], [0.55, '#e6dcc2'], [1, '#cdb98f']]),
+};
+scene.background = BG.normal;
+const camera = new THREE.PerspectiveCamera(32, 1, 5, 90000);
 camera.position.set(40, 40, 330);
 const controls = new OrbitControls(camera, renderer.domElement);
 controls.enableDamping = true; controls.dampingFactor = 0.08; controls.minDistance = 60; controls.maxDistance = 4000;
 
-scene.add(new THREE.HemisphereLight(0xfff3dc, 0x4a3a22, 0.55));
-const key = new THREE.DirectionalLight(0xffffff, 2.2); key.position.set(300, 700, 500); key.castShadow = true;
+scene.add(new THREE.HemisphereLight(0xfff3dc, 0x4a3a22, 0.35));
+const key = new THREE.DirectionalLight(0xfff6ea, 2.4); key.position.set(300, 700, 500); key.castShadow = true;
 key.shadow.mapSize.set(2048, 2048); Object.assign(key.shadow.camera, { left: -700, right: 700, top: 700, bottom: -700, near: 10, far: 3000 }); key.shadow.bias = -0.0005;
 scene.add(key);
-const rim = new THREE.DirectionalLight(0xffd9a0, 1.1); rim.position.set(-500, 200, -600); scene.add(rim);
+const rim = new THREE.DirectionalLight(0xdce8ff, 1.6); rim.position.set(-500, 260, -600); scene.add(rim);
+const top = new THREE.DirectionalLight(0xffffff, 0.8); top.position.set(-100, 900, 200); scene.add(top);
+
+// ── Post-processing: MSAA scene target → ambient occlusion → tone map / sRGB
+const rt = new THREE.WebGLRenderTarget(4, 4, { type: THREE.HalfFloatType, samples: 4 });
+const composer = new EffectComposer(renderer, rt);
+composer.addPass(new RenderPass(scene, camera));
+const gtao = new GTAOPass(scene, camera, 4, 4);
+gtao.updateGtaoMaterial({ radius: 7, distanceExponent: 1.4, thickness: 4, scale: 1.1, samples: 12 });
+gtao.blendIntensity = 0.85;
+composer.addPass(gtao);
+composer.addPass(new OutputPass());
+let useAO = !COARSE;
 
 const shadowFloor = new THREE.Mesh(new THREE.PlaneGeometry(6000, 6000), new THREE.ShadowMaterial({ opacity: 0.22 }));
 shadowFloor.rotation.x = -Math.PI / 2; shadowFloor.receiveShadow = true; scene.add(shadowFloor);
@@ -57,7 +87,7 @@ const flyGeo = { pistol: lathe(CART.p9.bulletPts), rifle: lathe(CART.r556.bullet
 const targets = { pistol: new Target(500), rifle: new Target(1000) };
 const FLOOR = { pistol: -140, rifle: -185 };
 const states = {};
-for (const [k, w] of Object.entries(weapons)) states[k] = { mag: w.capacity, chambered: true, locked: false, dustOpen: false, auto: false, magOut: 0 };
+for (const [k, w] of Object.entries(weapons)) states[k] = { mag: w.capacity, chambered: true, locked: false, dustOpen: false, auto: false, magOut: 0, magIn: true, cocked: true };
 
 const mount = new THREE.Group(); scene.add(mount);
 let W, st, wid, target;
@@ -65,11 +95,15 @@ let view = 'studio', renderMode = 'normal';
 let recoilOn = true;
 const sim = { ctx: null, t: 0, tl: null, playing: true, done: true, fired: new Set(), evs: [] };
 let simClock = 0, recoils = [], lastShot = null, triggerHeld = false, reloading = false;
-let speedSel = 'smart';
+let speedSel = 'auto';
+let manualOn = false, grab = null, springBack = null, shake = 0;
 
 // ── Time warp ("smart slow motion") ─────────────────────────────────────────
+// 'auto': real time while looking at the pistol normally; smart slow motion in X-ray / cutaway
+const smartOn = () => speedSel === 'smart' || (speedSel === 'auto' && renderMode !== 'normal');
 function rateAt(t) {
-  if (speedSel !== 'smart') return +speedSel;
+  if (speedSel === 'auto' && !smartOn()) return 1;
+  if (speedSel !== 'smart' && speedSel !== 'auto') return +speedSel;
   if (!sim.ctx || sim.ctx.mode !== 'fire') return 0.06;
   const tE = W.ball.tExit;
   const L = (a, b, u) => Math.exp(Math.log(a) + (Math.log(b) - Math.log(a)) * Math.min(1, Math.max(0, u)));
@@ -81,7 +115,7 @@ function rateAt(t) {
   if (t < W.cycleEnd) return 0.02;
   return 0.08;
 }
-const idleRate = () => speedSel === 'smart' ? 0.08 : +speedSel;
+const idleRate = () => smartOn() ? 0.08 : speedSel === 'auto' ? 1 : +speedSel;
 
 // ── UI construction ─────────────────────────────────────────────────────────
 const GUNS = [['pistol', 'אקדח 9 מ״מ', '9×19'], ['rifle', 'רובה M4', '5.56']];
@@ -90,7 +124,7 @@ $$('#guns .chip').forEach(b => b.onclick = () => selectWeapon(b.dataset.w));
 
 function buildSide() {
   $('#title').textContent = W.title; $('#desc').textContent = W.desc;
-  $('#hud').innerHTML = `${W.hud}<br><span style="opacity:.7">HOVER = PART · CLICK = ISOLATE</span>`;
+  $('#hud').innerHTML = `${W.hud}<br><span style="opacity:.7">${W.interactive ? 'DRAG SLIDE = RACK · TAP TRIGGER = FIRE' : 'HOVER = PART · CLICK = ISOLATE'}</span>`;
   $('#tab-cycle').innerHTML = `<p style="margin:0;font-size:13px;color:var(--mut)">לחץ "ירי" וצפה במחזור המלא. לחיצה על שלב קופצת אליו בציר הזמן. הזמנים נמדדים ממועד ההצתה (t=0).</p>` +
     W.phases.map((p, i) => `<div class="ph" data-i="${i}"><h4><em>${String(i + 1).padStart(2, '0')}</em>${p.title}<span class="mono">${fmtT(p.t0)}</span></h4><p>${p.text}</p></div>`).join('');
   $$('#tab-cycle .ph').forEach(el => el.onclick = () => jumpPhase(+el.dataset.i, el));
@@ -137,6 +171,7 @@ function setView(v, reset) {
   const range = v === 'range';
   ground.visible = range; shadowFloor.visible = !range;
   scene.fog = range ? new THREE.Fog(0xcdb98f, 3000, 60000) : null;
+  scene.background = range ? BG.range : renderMode === 'xray' ? BG.xray : BG.normal;
   controls.enabled = !range;
   if (range) {
     // shooter's eye behind the sights (sight line ≈ 20 mm above the bore on the pistol, ≈ 60 mm on the M4)
@@ -160,8 +195,9 @@ function setRender(m) {
   renderMode = m; xr.setMode(m);
   stage.classList.toggle('xray', m === 'xray');
   $$('#segRender button').forEach(b => b.classList.toggle('on', b.dataset.m === m));
-  renderer.toneMappingExposure = m === 'xray' ? 1.25 : 1.05;
+  renderer.toneMappingExposure = m === 'xray' ? 1.2 : 1.1;
   key.castShadow = m !== 'xray';
+  scene.background = view === 'range' ? BG.range : m === 'xray' ? BG.xray : BG.normal;
 }
 $$('#segRender button').forEach(b => b.onclick = () => setRender(b.dataset.m));
 
@@ -173,8 +209,9 @@ function isolate(k) {
 
 // ── Ammo HUD ───────────────────────────────────────────────────────────────
 function updateAmmo() {
-  const n = st.mag, cap = W.capacity;
-  $('#ammo').innerHTML = `<b>${n}<span style="display:inline;font-size:16px"> + ${st.chambered ? 1 : 0}</span></b><span>${st.locked ? 'SLIDE/BOLT LOCKED · R' : st.auto && W.cyclicAuto ? 'AUTO' : 'SEMI'}</span><div class="pips">${Array.from({ length: cap }, (_, i) => `<i class="${i < n ? '' : 'x'}"></i>`).join('')}</div>`;
+  const n = st.magIn ? st.mag : 0, cap = W.capacity;
+  const status = !st.magIn ? 'NO MAGAZINE' : st.locked ? 'SLIDE/BOLT LOCKED' : st.cocked === false ? 'UNCOCKED' : st.auto && W.cyclicAuto ? 'AUTO' : 'SEMI';
+  $('#ammo').innerHTML = `<b>${st.magIn ? n : '—'}<span style="display:inline;font-size:16px"> + ${st.chambered ? 1 : 0}</span></b><span>${status}</span><div class="pips">${Array.from({ length: cap }, (_, i) => `<i class="${i < n ? '' : 'x'}"></i>`).join('')}</div>`;
 }
 function toast(msg, ms = 1800) {
   const el = $('#toast'); el.textContent = msg; el.style.display = 'block';
@@ -182,7 +219,8 @@ function toast(msg, ms = 1800) {
 }
 
 // ── Cycle control ──────────────────────────────────────────────────────────
-function restCtx() { return { mode: 'rest', mag: st.mag, chambered: st.chambered, locked: st.locked, dustOpen: st.dustOpen, auto: st.auto && W.cyclicAuto }; }
+function restCtx() { return { mode: 'rest', mag: st.mag, chambered: st.chambered, locked: st.locked, dustOpen: st.dustOpen, auto: st.auto && W.cyclicAuto, magIn: st.magIn, cocked: st.cocked }; }
+function updateReloadBtn() { $('#reload').textContent = st.magIn ? 'החלפת מחסנית' : 'הכנס מחסנית'; }
 
 function startCycle(ctx) {
   sim.ctx = ctx; sim.tl = W.timeline(ctx); sim.t = sim.tl.start; sim.done = false; sim.playing = true;
@@ -194,6 +232,16 @@ function pullTrigger() {
   if (reloading) return;
   audio.ensure();
   if (sim.ctx && !sim.done) return;
+  if (manualOn) return;
+  if (W.id === 'pistol') {
+    if (st.locked) { startCycle({ ...restCtx(), mode: 'dry', strikerFall: false }); toast('המחלק פתוח, ולכן ההדק מנותק. שחרר את המחלק דרך עצר המחלק או משיכה קלה לאחור'); return; }
+    if (!st.cocked) { startCycle({ ...restCtx(), mode: 'dry', strikerFall: false }); toast('הנוקר לא דרוך, ולכן ההדק "מת". משוך את המחלק לאחור כדי לדרוך'); return; }
+    if (!st.chambered) { startCycle({ ...restCtx(), mode: 'dry', strikerFall: true }); toast('קליק. בית הבליעה ריק. משוך את המחלק לאחור והזן כדור'); return; }
+    const feeds = st.magIn && st.mag > 0, lockBack = st.magIn && st.mag === 0;
+    const ctx = { mode: 'fire', mag: st.mag, chambered: true, feeds, lockBack, magIn: st.magIn, cocked: true, chain: false };
+    lastShot = { ctx: { ...ctx }, state: { ...st } };
+    startCycle(ctx); return;
+  }
   if (st.locked || !st.chambered) {
     startCycle({ ...restCtx(), mode: 'dry' });
     toast(W.id === 'pistol' ? 'אין כדור בבית הבליעה, והמחלק פתוח. החלף מחסנית (R)' : 'אין כדור בבית הבליעה, והבריח פתוח. החלף מחסנית (R)');
@@ -207,8 +255,15 @@ function pullTrigger() {
 function endCycle() {
   const c = sim.ctx; sim.done = true;
   if (c.mode === 'fire') {
-    st.chambered = c.feeds; st.mag = c.feeds ? c.mag - 1 : 0; st.locked = !c.feeds; st.dustOpen = true;
-  } else if (c.mode === 'release') { st.mag -= 1; st.chambered = true; st.locked = false; }
+    st.chambered = c.feeds; st.dustOpen = true;
+    if (c.feeds) st.mag = c.mag - 1; else if (st.magIn) st.mag = 0;
+    st.locked = W.id === 'pistol' ? !!c.lockBack : !c.feeds;
+    st.cocked = !st.locked;
+  } else if (c.mode === 'release') {
+    const feeds = st.magIn && st.mag > 0;
+    if (feeds) st.mag -= 1;
+    st.chambered = feeds; st.locked = false; st.cocked = true;
+  } else if (c.mode === 'dry' && c.strikerFall) st.cocked = false;
   updateAmmo();
   if (c.mode === 'fire' && c.auto && triggerHeld && st.chambered && c.release == null) {
     const ctx = { mode: 'fire', mag: st.mag, chambered: true, feeds: st.mag > 0, lockBack: st.mag === 0, dustOpen: true, auto: true, chain: true };
@@ -223,23 +278,49 @@ function releaseTrigger() {
 }
 
 function reload() {
-  if (reloading || (sim.ctx && !sim.done)) return;
+  if (reloading || manualOn || (sim.ctx && !sim.done)) return;
   audio.ensure(); reloading = true; sim.ctx = null;
   const t0 = performance.now(), D = 420;
-  audio.click(0.3, 1500);
+  const pistol = W.id === 'pistol';
+  const insertOnly = !st.magIn;
+  if (!insertOnly) audio.click(0.3, 1500);
+  st.magIn = true;
   const step = () => {
-    const u = (performance.now() - t0) / D;
+    let u = (performance.now() - t0) / D;
+    if (insertOnly) u = Math.max(u + 1.35, 1.35);
     if (u < 1) st.magOut = u * u;
     else if (u < 1.35) { st.magOut = 1; if (st.mag !== W.capacity) { st.mag = W.capacity; updateAmmo(); } }
-    else if (u < 2.35) st.magOut = 1 - (1 - Math.pow(1 - (u - 1.35), 2));
+    else if (u < 2.35) { st.magOut = 1 - (1 - Math.pow(1 - (u - 1.35), 2)); if (st.mag !== W.capacity) { st.mag = W.capacity; updateAmmo(); } }
     else {
-      st.magOut = 0; reloading = false; audio.clank(0.4); updateAmmo();
-      if (st.locked) startCycle({ mode: 'release', mag: st.mag, chambered: false, dustOpen: st.dustOpen, auto: st.auto && W.cyclicAuto });
+      st.magOut = 0; reloading = false; audio.clank(0.4); updateAmmo(); updateReloadBtn();
+      if (st.locked) {
+        if (pistol) toast('מחסנית בפנים. לחץ על עצר המחלק, או משוך את המחלק מעט לאחור ושחרר, כדי להזין כדור', 2600);
+        else startCycle({ mode: 'release', mag: st.mag, chambered: false, dustOpen: st.dustOpen, auto: st.auto && W.cyclicAuto, magIn: true });
+      } else if (pistol && !st.chambered) toast('מחסנית בפנים. משוך את המחלק לאחור כדי להזין כדור', 2400);
       return;
     }
     requestAnimationFrame(step);
   };
   step();
+}
+
+// magazine catch: the magazine drops free
+function dropMag() {
+  if (reloading || !st.magIn || (sim.ctx && !sim.done)) return;
+  audio.ensure(); audio.click(0.3, 1500); reloading = true; sim.ctx = null;
+  const t0 = performance.now();
+  const step = () => {
+    const u = (performance.now() - t0) / 520;
+    if (u < 1) { st.magOut = u * u; requestAnimationFrame(step); return; }
+    st.magOut = 0; st.magIn = false; reloading = false; updateAmmo(); updateReloadBtn();
+    toast(st.chambered ? 'המחסנית בחוץ, אבל עדיין יש כדור בבית הבליעה' : 'המחסנית בחוץ');
+  };
+  step();
+}
+function releaseSlide() {
+  if (!st.locked || (sim.ctx && !sim.done) || manualOn) return;
+  audio.ensure(); audio.click(0.25, 2600);
+  startCycle({ mode: 'release', mag: st.mag, chambered: false, magIn: st.magIn, cocked: true });
 }
 
 function replay() {
@@ -265,7 +346,7 @@ function togglePlay() {
 function stepT(dir) {
   if (!sim.ctx) return;
   sim.playing = false; setPlayUI();
-  const r = speedSel === 'smart' ? rateAt(sim.t) : +speedSel;
+  const r = Math.min(0.08, rateAt(sim.t));
   sim.t = Math.max(sim.tl.start, Math.min(sim.tl.end, sim.t + dir * Math.max(0.002, r * 16 * 3)));
 }
 
@@ -283,7 +364,7 @@ $('#back').onclick = () => stepT(-1);
 $('#fwd').onclick = () => stepT(1);
 $('#recoil').onclick = e => { recoilOn = !recoilOn; e.currentTarget.classList.toggle('on', recoilOn); };
 $('#sound').onclick = e => { audio.on = !audio.on; e.currentTarget.classList.toggle('on', audio.on); };
-$('#speed').onchange = e => { speedSel = e.target.value; };
+$('#speed').onchange = e => { speedSel = e.target.value; e.target.blur(); };
 const scrub = $('#scrub'); let scrubbing = false;
 scrub.addEventListener('input', () => {
   if (!sim.ctx) return; scrubbing = true; sim.playing = false; setPlayUI();
@@ -320,11 +401,13 @@ function handleEvent(ev) {
   switch (ev.type) {
     case 'sear': audio.click(0.18, 4200); break;
     case 'dryclick': audio.click(0.25, 3800); break;
+    case 'deadtrigger': audio.click(0.06, 1800); break;
     case 'shot': audio.shot(W.id, rate); break;
     case 'muzzle': {
       const pos = W.muzzleWorld(new THREE.Vector3()), dir = W.boreDir(new THREE.Vector3());
       fx.muzzleFlash(pos, dir, W.id === 'rifle' ? 1.25 : 0.8);
       recoils.push(simClock);
+      if (rate > 0.3) shake = W.id === 'rifle' ? 2.2 : 3.2;
       const sd = W.id === 'rifle' ? 0.00035 : 0.0011;
       const gauss = () => (Math.random() + Math.random() + Math.random() - 1.5) * 1.15;
       const d = dir.clone(); d.y += gauss() * sd; d.z += gauss() * sd; d.normalize();
@@ -341,6 +424,11 @@ function handleEvent(ev) {
       const v = W.ejectVel().applyQuaternion(mount.quaternion);
       fx.ejectCase(W.ejectCase, v); break;
     }
+    case 'ejectLive': {
+      const v = W.ejectVel().multiplyScalar(0.45).applyQuaternion(mount.quaternion);
+      fx.ejectCase(W.ejectCase, v, { live: true }); audio.click(0.15, 3000);
+      toast('כדור חי נפלט מחלון הפליטה', 1400); break;
+    }
     case 'gasvent': fx.ventGas(W.gasWorld(_v), _d.set(0, 0.2, 1)); break;
     case 'bufferhit': audio.clank(0.12); break;
     case 'battery': audio.clank(0.3); break;
@@ -349,17 +437,97 @@ function handleEvent(ev) {
   }
 }
 
-// ── Picking (hover = name, click = isolate) ─────────────────────────────────
+// ── Picking & hands-on interaction ────────────────────────────────────────
+// hover = name of the part; drag the slide = rack; tap the trigger = fire;
+// tap the slide stop / magazine catch = operate it; tap any other part = isolate it.
 const ray = new THREE.Raycaster(), ndc = new THREE.Vector2();
+const cv = renderer.domElement;
 let hoverPart = null, downAt = null;
-renderer.domElement.addEventListener('pointermove', e => {
-  const r = renderer.domElement.getBoundingClientRect();
-  ndc.set(((e.clientX - r.left) / r.width) * 2 - 1, -((e.clientY - r.top) / r.height) * 2 + 1);
+const setNdc = (e) => { const r = cv.getBoundingClientRect(); ndc.set(((e.clientX - r.left) / r.width) * 2 - 1, -((e.clientY - r.top) / r.height) * 2 + 1); return r; };
+function hitsAt() {
+  ray.setFromCamera(ndc, camera);
+  return ray.intersectObject(W.root, true).filter(h => h.object.visible && h.object.userData.part && isVisible(h.object));
+}
+const busy = () => reloading || (sim.ctx && !sim.done);
+const toScreen = (v, r) => { const p = v.clone().project(camera); return new THREE.Vector2((p.x + 1) / 2 * r.width, (1 - p.y) / 2 * r.height); };
+
+cv.addEventListener('pointerdown', e => {
+  downAt = [e.clientX, e.clientY];
+  if (view === 'range' || !W.interactive || e.button > 0) return;
+  const r = setNdc(e);
+  const h = hitsAt()[0]; if (!h) return;
+  const act = W.actionFor(h.object.userData.part); if (!act) return;
+  if (springBack || manualOn) return;
+  e.stopImmediatePropagation(); e.preventDefault();       // keep OrbitControls from rotating
+  audio.ensure();
+  if (act === 'rack') {
+    if (busy()) return;
+    scene.updateMatrixWorld(true);
+    const [a, b] = W.slideAxis(), pa = toScreen(a, r), pb = toScreen(b, r);
+    const d = pb.clone().sub(pa), pxmm = d.length() / 10;
+    if (pxmm < 0.05) return;                               // looking straight down the bore
+    const s0 = W.manual.begin(st);
+    manualOn = true; sim.ctx = null;
+    grab = { id: e.pointerId, x: e.clientX, y: e.clientY, dir: d.normalize(), pxmm, s0 };
+    cv.setPointerCapture(e.pointerId); cv.style.cursor = 'grabbing';
+    $('#tip').style.display = 'none';
+  } else if (act === 'trigger') {
+    grab = { id: e.pointerId, trigger: true };
+    cv.setPointerCapture(e.pointerId);
+    triggerHeld = true; pullTrigger();
+  } else if (act === 'slidestop') {
+    if (st.locked) releaseSlide(); else toast('עצר המחלק מורם רק כשהמחלק נשאר פתוח');
+    downAt = null;
+  } else if (act === 'magcatch') {
+    if (st.magIn) dropMag(); else toast('אין מחסנית. לחץ על "הכנס מחסנית" (R)');
+    downAt = null;
+  }
+}, { capture: true });
+
+cv.addEventListener('pointermove', e => {
+  if (grab && grab.id === e.pointerId && !grab.trigger) {
+    const s = grab.s0 + ((e.clientX - grab.x) * grab.dir.x + (e.clientY - grab.y) * grab.dir.y) / grab.pxmm;
+    for (const ev of W.manual.set(s)) handleManual(ev);
+    return;
+  }
+  const r = setNdc(e);
   pickAt(e.clientX - r.left, e.clientY - r.top);
 });
-renderer.domElement.addEventListener('pointerleave', () => { $('#tip').style.display = 'none'; hoverPart = null; ndc.set(0, 0); });
-renderer.domElement.addEventListener('pointerdown', e => downAt = [e.clientX, e.clientY]);
-renderer.domElement.addEventListener('pointerup', e => {
+function endGrab(e) {
+  if (!grab || grab.id !== e.pointerId) return;
+  if (grab.trigger) { releaseTrigger(); grab = null; downAt = null; return; }
+  grab = null; downAt = null; cv.style.cursor = '';
+  // the recoil spring takes over: the slide snaps forward (or onto the slide stop)
+  const from = W.manual.m.s, to = W.manual.restTarget();
+  if (Math.abs(from - to) < 0.05) { finishManual(); return; }
+  springBack = { from, to, t0: performance.now(), D: 30 + 2.2 * Math.abs(from - to) };
+}
+cv.addEventListener('pointerup', endGrab);
+cv.addEventListener('pointercancel', endGrab);
+function stepSpring(now) {
+  const u = Math.min(1, (now - springBack.t0) / springBack.D);
+  const s = springBack.from + (springBack.to - springBack.from) * u * u;
+  for (const ev of W.manual.set(s)) handleManual(ev);
+  if (u >= 1) { springBack = null; finishManual(); }
+}
+function handleManual(ev) {
+  scene.updateMatrixWorld(true);
+  W.pose(0, { mode: 'manual' }); scene.updateMatrixWorld(true);
+  if (ev.type === 'ejectLive') handleEvent({ type: 'ejectLive', t: 0 });
+  else if (ev.type === 'battery') audio.clank(0.32);
+}
+function finishManual() {
+  const m = W.manual.m, wasLocked = st.locked, hadRound = st.chambered;
+  W.manual.commit(st); manualOn = false;
+  updateAmmo();
+  if (st.locked && !wasLocked) { audio.clank(0.3); toast('המחסנית ריקה. עצר המחלק השאיר את המחלק פתוח'); }
+  else if (!st.locked && m.sMax >= 34 && st.chambered && !hadRound) toast('כדור הוזן לבית הבליעה. האקדח דרוך, לחץ על ההדק');
+  else if (!st.locked && m.sMax < 12 && m.sMax > 2) toast(st.chambered ? 'בדיקת בית בליעה: יש כדור ✓' : 'בדיקת בית בליעה: ריק', 1500);
+  else if (!st.locked && m.sMax >= 34 && !st.chambered) toast(st.magIn ? 'המחסנית ריקה. אין כדור בבית הבליעה' : 'אין מחסנית. בית הבליעה ריק');
+}
+
+cv.addEventListener('pointerleave', () => { $('#tip').style.display = 'none'; hoverPart = null; if (!grab) ndc.set(0, 0); });
+cv.addEventListener('pointerup', e => {
   if (!downAt || Math.hypot(e.clientX - downAt[0], e.clientY - downAt[1]) > 5) return;
   if (view === 'range') { triggerHeld = true; pullTrigger(); setTimeout(releaseTrigger, 120); return; }
   if (hoverPart) { isolate(hoverPart); $$('#tabs button')[1].click(); document.querySelector(`#tab-parts .part[data-k="${hoverPart}"]`)?.scrollIntoView({ block: 'nearest', behavior: 'smooth' }); }
@@ -367,17 +535,17 @@ renderer.domElement.addEventListener('pointerup', e => {
 });
 function pickAt(x, y) {
   if (view === 'range') { $('#tip').style.display = 'none'; return; }
-  ray.setFromCamera(ndc, camera);
-  const hits = ray.intersectObject(W.root, true).filter(h => h.object.visible && h.object.userData.part && isVisible(h.object));
+  const hits = hitsAt();
   const tip = $('#tip');
-  if (!hits.length) { tip.style.display = 'none'; hoverPart = null; renderer.domElement.style.cursor = ''; return; }
+  if (!hits.length) { tip.style.display = 'none'; hoverPart = null; cv.style.cursor = ''; return; }
+  const act = W.interactive ? W.actionFor(hits[0].object.userData.part) : null;
   // in X-ray / cut prefer the innermost moving part over the ghost shell
   let h = hits[0];
-  if (renderMode !== 'normal') h = hits.find(x => x.object.userData.xr !== 'shell') || h;
+  if (renderMode !== 'normal' && !act) h = hits.find(x => x.object.userData.xr !== 'shell') || h;
   const key = h.object.userData.part, p = W.parts.find(q => q.key === key);
   if (!p) return;
-  hoverPart = key; renderer.domElement.style.cursor = 'pointer';
-  tip.innerHTML = `<b>${p.name}</b><span style="opacity:.75">${SYS[p.sys].he}</span>`;
+  hoverPart = key; cv.style.cursor = act === 'rack' ? 'grab' : 'pointer';
+  tip.innerHTML = `<b>${p.name}</b><span style="opacity:.75">${SYS[p.sys].he}</span>` + (act ? `<br><span style="color:var(--acc2,#ffb02e)">${W.hints[act]}</span>` : '');
   tip.style.display = 'block'; tip.style.left = Math.min(x + 14, stage.clientWidth - 270) + 'px'; tip.style.top = (y + 14) + 'px';
 }
 function isVisible(o) { for (let p = o; p; p = p.parent) if (!p.visible) return false; return true; }
@@ -408,7 +576,8 @@ function drawInset() {
 // ── Resize ──────────────────────────────────────────────────────────────────
 function resize() {
   const w = stage.clientWidth, h = stage.clientHeight;
-  renderer.setSize(w, h, false); camera.aspect = w / h; camera.updateProjectionMatrix();
+  renderer.setSize(w, h, false); composer.setPixelRatio(renderer.getPixelRatio()); composer.setSize(w, h);
+  camera.aspect = w / h; camera.updateProjectionMatrix();
   const narrow = camera.aspect < 1.2;
   if (W && narrow !== resize.narrow) { resize.narrow = narrow; setView(view, true); }
 }
@@ -439,7 +608,8 @@ function loop(now) {
   if (sim.ctx && !sim.playing && !sim.done) simDt = 0;
   simClock += simDt;
 
-  const ctx = sim.ctx || restCtx();
+  if (springBack) stepSpring(now);
+  const ctx = manualOn ? { mode: 'manual', magOut: st.magOut } : sim.ctx ? { ...sim.ctx, magOut: st.magOut } : { ...restCtx(), magOut: st.magOut };
   const tNow = sim.ctx ? sim.t : 0;
   W.setMagOut(st.magOut);
   const r = W.pose(tNow, ctx);
@@ -455,7 +625,16 @@ function loop(now) {
 
   fx.update(simDt, realDt);
   if (view !== 'range') controls.update();
-  renderer.render(scene, camera);
+  // camera shake after a real-time shot
+  let shook = null;
+  if (shake > 0.02) {
+    shook = camera.position.clone();
+    camera.position.x += (Math.random() - .5) * shake; camera.position.y += (Math.random() - .5) * shake;
+    shake *= Math.pow(0.82, realDt / 16);
+  }
+  gtao.enabled = useAO && renderMode !== 'xray' && view !== 'range';
+  composer.render();
+  if (shook) camera.position.copy(shook);
 
   // ── HUD / telemetry
   const active = sim.ctx && sim.ctx.mode === 'fire';
@@ -475,6 +654,7 @@ function loop(now) {
   $('#rV').textContent = v.toFixed(0);
   $('#rX').textContent = bx < 1000 ? bx.toFixed(1) : (bx / 1000).toFixed(2) + 'k';
   $('#rS').textContent = (r?.s ?? 0).toFixed(1);
+  if (manualOn) $('#rate').textContent = 'HANDS-ON';
   if (frame % 2 === 0) {
     const pmax = W.ball.tExit * 2.4;
     $('#cPmax').textContent = pmax.toFixed(1);
@@ -497,5 +677,6 @@ selectWeapon('pistol');
 setRender('normal');
 resize();
 requestAnimationFrame(t => { last = t; loop(t); setTimeout(() => $('#loading').classList.add('off'), 250); });
-window.__lab = { sim, weapons, get W() { return W; }, get st() { return st; }, setRender, selectWeapon, pullTrigger, releaseTrigger, reload, setView, camera, controls, fx, scene, renderer, xr,
+window.__lab = { get manualOn() { return manualOn; }, composer, gtao, set useAO(v) { useAO = v; }, toScreen: (v) => toScreen(v, cv.getBoundingClientRect()), dropMag, releaseSlide,
+  sim, weapons, get W() { return W; }, get st() { return st; }, setRender, selectWeapon, pullTrigger, releaseTrigger, reload, setView, camera, controls, fx, scene, renderer, xr,
   setT: (t) => { if (sim.ctx) { sim.t = t; sim.playing = false; } }, set speed(v) { speedSel = v; } };

@@ -34,8 +34,8 @@ button{font:inherit;color:inherit;cursor:pointer}
 .stage{position:relative;height:min(64vh,640px);min-height:360px;border:2px solid var(--ink);background:radial-gradient(ellipse at 50% 35%,#efe4c8,#c9b486 80%);overflow:hidden;transition:background .5s}
 @media(prefers-color-scheme:dark){.stage{background:radial-gradient(ellipse at 50% 35%,#3a3022,#15110b 80%)}}
 .stage.xray{background:radial-gradient(ellipse at 50% 40%,#0f2a3f,#050b12 80%)}
-.stage.xray::before{content:"";position:absolute;inset:0;pointer-events:none;z-index:1;background-image:linear-gradient(rgba(143,216,255,.07) 1px,transparent 1px),linear-gradient(90deg,rgba(143,216,255,.07) 1px,transparent 1px);background-size:24px 24px}
-.stage.xray::after{content:"";position:absolute;left:0;right:0;height:22%;top:0;z-index:1;pointer-events:none;background:linear-gradient(transparent,rgba(143,216,255,.10),transparent);animation:scan 3.2s linear infinite}
+.stage.xray::before{content:"";position:absolute;inset:0;pointer-events:none;z-index:3;background-image:linear-gradient(rgba(143,216,255,.07) 1px,transparent 1px),linear-gradient(90deg,rgba(143,216,255,.07) 1px,transparent 1px);background-size:24px 24px}
+.stage.xray::after{content:"";position:absolute;left:0;right:0;height:22%;top:0;z-index:3;pointer-events:none;background:linear-gradient(transparent,rgba(143,216,255,.10),transparent);animation:scan 3.2s linear infinite}
 @keyframes scan{from{transform:translateY(-100%)}to{transform:translateY(560%)}}
 .stage>canvas{display:block;width:100%;height:100%;position:relative;z-index:2}
 .corner{position:absolute;width:18px;height:18px;border:2px solid var(--acc);z-index:3;pointer-events:none}
@@ -144,7 +144,7 @@ select option{background:var(--panel);color:var(--ink)}
 }
 @media (prefers-reduced-motion:reduce){.stage.xray::after{animation:none}}
 </style>
-<script type="importmap">{"imports":{"three":"./vendor/three.module.min.js"}}</script>
+<script type="importmap">{"imports":{"three":"./vendor/three.module.min.js","three/addons/":"./vendor/jsm/","three-mesh-bvh":"./vendor/three-mesh-bvh.module.js","three-bvh-csg":"./vendor/three-bvh-csg.module.js"}}</script>
 </head>
 <body>
 <div id="loading"><div><small>X-RAY · LIVE FIRE LAB</small>טוען מעבדה…</div></div>
@@ -180,7 +180,8 @@ select option{background:var(--panel);color:var(--ink)}
      <span class="grow"></span>
      <label>מהירות
       <select id="speed">
-       <option value="smart" selected>הילוך איטי חכם</option>
+       <option value="auto" selected>אוטומטי (אמת / רנטגן איטי)</option>
+       <option value="smart">הילוך איטי חכם</option>
        <option value="1">זמן אמת ×1</option>
        <option value="0.05">×1/20</option>
        <option value="0.01">×1/100</option>

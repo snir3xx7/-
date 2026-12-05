@@ -88,9 +88,23 @@ export class FX {
   }
 
   // spent case: clone the case mesh from the weapon at its current world transform
-  ejectCase(caseGroup, vel) {
+  ejectCase(caseGroup, vel, { live = false } = {}) {
+    let m;
+    if (live) {   // a whole live round (manual ejection): clone the group, keep the bullet
+      m = new THREE.Group();
+      for (const o of [caseGroup.userData.parts.case, caseGroup.userData.parts.bullet]) {
+        const c = new THREE.Mesh(o.geometry, o.userData.base || o.material); c.castShadow = true; c.position.copy(o.position); m.add(c);
+      }
+      caseGroup.updateWorldMatrix(true, true);
+      caseGroup.matrixWorld.decompose(m.position, m.quaternion, m.scale);
+      this.root.add(m);
+      const w = new THREE.Vector3((Math.random() - .5) * 0.1, 0.12 + Math.random() * 0.1, (Math.random() - .5) * 0.3);
+      this.casings.push({ m, vel, w, rest: false, age: 0 });
+      if (this.casings.length > 40) { const o = this.casings.shift(); this.root.remove(o.m); }
+      return;
+    }
     const src = caseGroup.userData.parts.case;
-    const m = new THREE.Mesh(src.geometry, src.userData.base || src.material);
+    m = new THREE.Mesh(src.geometry, src.userData.base || src.material);
     m.castShadow = true;
     caseGroup.updateWorldMatrix(true, true);
     src.matrixWorld.decompose(m.position, m.quaternion, m.scale);

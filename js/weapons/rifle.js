@@ -342,7 +342,7 @@ export function createRifle(M, xr) {
     muzzleWorld, boreDir, portWorld, gasWorld, ejectCase: chamberRound,
     slideS: (t) => cFire(t, false), slideMax: CTRAVEL, cycleEnd: tBat, lockTime: LOCK_T,
     ejectVel: () => new THREE.Vector3(0.8 + Math.random() * 0.8, 1.6 + Math.random() * 0.6, 5.2 + Math.random() * 1.2),
-    camera: { target: new THREE.Vector3(-20, -20, 0), pos: new THREE.Vector3(-20, 70, 900) },
+    camera: { target: new THREE.Vector3(-20, -20, 0), pos: new THREE.Vector3(-20, 85, 1120) },
     grip: new THREE.Vector3(-160, -70, 0), targetDist: 25000, flip: 0.05, cyclicAuto: true,
     labels: { s: 'נושא' },
   };

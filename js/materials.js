@@ -1,27 +1,103 @@
 import * as THREE from 'three';
 
-// Physically based surfaces. Values chosen like a look-dev artist would:
-// nitrided steel is dark and fairly glossy, polymer is rough and non-metallic,
-// brass/copper are fully metallic with low roughness.
+// ── Procedural textures ─────────────────────────────────────────────────────
+// ExtrudeGeometry gives the side faces UVs equal to the shape's x/y in mm, so a
+// texture can be painted in millimetre space: the grip stipple lands exactly on
+// the grip, wherever the CSG cuts went.
+const MM = { x0: -135, x1: 85, y0: -135, y1: 25, px: 6 };   // painted window (mm) and pixels per mm
+
+function mmTexture(paint, { normal = false, strength = 2.2 } = {}) {
+  const W = Math.round((MM.x1 - MM.x0) * MM.px), H = Math.round((MM.y1 - MM.y0) * MM.px);
+  const c = document.createElement('canvas'); c.width = W; c.height = H;
+  const g = c.getContext('2d');
+  // mm → canvas (y up)
+  g.setTransform(MM.px, 0, 0, -MM.px, -MM.x0 * MM.px, MM.y1 * MM.px);
+  paint(g);
+  let out = c;
+  if (normal) {   // height (red channel) → tangent-space normal map
+    const src = g.getImageData(0, 0, W, H).data, n = document.createElement('canvas'); n.width = W; n.height = H;
+    const ng = n.getContext('2d'), img = ng.createImageData(W, H), d = img.data;
+    const h = (x, y) => src[(Math.min(H - 1, Math.max(0, y)) * W + Math.min(W - 1, Math.max(0, x))) * 4] / 255;
+    for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+      const dx = (h(x - 1, y) - h(x + 1, y)) * strength, dy = (h(x, y + 1) - h(x, y - 1)) * strength;
+      const l = Math.hypot(dx, dy, 1), i = (y * W + x) * 4;
+      d[i] = (dx / l * 0.5 + 0.5) * 255; d[i + 1] = (dy / l * 0.5 + 0.5) * 255; d[i + 2] = (1 / l * 0.5 + 0.5) * 255; d[i + 3] = 255;
+    }
+    ng.putImageData(img, 0, 0); out = n;
+  }
+  const t = new THREE.CanvasTexture(out);
+  t.repeat.set(1 / (MM.x1 - MM.x0), 1 / (MM.y1 - MM.y0));
+  t.offset.set(-MM.x0 / (MM.x1 - MM.x0), -MM.y0 / (MM.y1 - MM.y0));
+  t.wrapS = t.wrapT = THREE.ClampToEdgeWrapping; t.anisotropy = 8;
+  return t;
+}
+
+const GRIP_PANEL = [[-44, -64], [-61, -112], [-117, -112], [-104, -72], [-97, -52], [-50, -52]];
+function gripStipple(g) {
+  g.fillStyle = 'rgb(128,128,128)'; g.fillRect(MM.x0, MM.y0, MM.x1 - MM.x0, MM.y1 - MM.y0);
+  // fine polymer grain everywhere
+  for (let i = 0; i < 26000; i++) { const v = 120 + Math.random() * 16; g.fillStyle = `rgb(${v},${v},${v})`; g.fillRect(MM.x0 + Math.random() * 220, MM.y0 + Math.random() * 160, 0.25, 0.25); }
+  // stippled grip panel: dense raised cones
+  g.save(); g.beginPath(); GRIP_PANEL.forEach(([x, y], i) => i ? g.lineTo(x, y) : g.moveTo(x, y)); g.closePath(); g.clip();
+  for (let y = -114; y < -48; y += 0.9) for (let x = -120; x < -40; x += 0.9) {
+    const jx = x + (Math.random() - .5) * 0.6, jy = y + (Math.random() - .5) * 0.6, r = 0.38 + Math.random() * 0.18;
+    const gr = g.createRadialGradient(jx, jy, 0, jx, jy, r); gr.addColorStop(0, 'rgb(230,230,230)'); gr.addColorStop(1, 'rgba(128,128,128,0)');
+    g.fillStyle = gr; g.beginPath(); g.arc(jx, jy, r, 0, Math.PI * 2); g.fill();
+  }
+  g.restore();
+  // engraved border around the panel
+  g.strokeStyle = 'rgb(60,60,60)'; g.lineWidth = 0.5; g.beginPath(); GRIP_PANEL.forEach(([x, y], i) => i ? g.lineTo(x, y) : g.moveTo(x, y)); g.closePath(); g.stroke();
+}
+function slideGrain(g) {    // fine horizontal machining marks for the slide's roughness
+  g.fillStyle = 'rgb(105,105,105)'; g.fillRect(MM.x0, MM.y0, MM.x1 - MM.x0, MM.y1 - MM.y0);
+  for (let i = 0; i < 2400; i++) { const v = 85 + Math.random() * 45; g.strokeStyle = `rgba(${v},${v},${v},.7)`; g.lineWidth = 0.08 + Math.random() * 0.12; const y = MM.y0 + Math.random() * 160, x = MM.x0 + Math.random() * 220; g.beginPath(); g.moveTo(x, y); g.lineTo(x + 6 + Math.random() * 40, y); g.stroke(); }
+}
+
 export function createMaterials() {
   const std = (o) => new THREE.MeshStandardMaterial(o);
+  const phys = (o) => new THREE.MeshPhysicalMaterial(o);
+  const gripN = mmTexture(gripStipple, { normal: true, strength: 2.6 });
+  const slideR = mmTexture(slideGrain); slideR.colorSpace = THREE.NoColorSpace;
   return {
-    slide:   std({ color: 0x23252a, metalness: 0.75, roughness: 0.38 }),
-    polymer: std({ color: 0x1c1d1f, metalness: 0.0,  roughness: 0.78 }),
-    polymer2: std({ color: 0x18191b, metalness: 0.0, roughness: 0.95 }),
-    alum:    std({ color: 0x2b2c2e, metalness: 0.55, roughness: 0.55 }),  // anodised receiver
-    barrel:  std({ color: 0x4a4b4f, metalness: 0.85, roughness: 0.32 }),
-    steel:   std({ color: 0x8a8d93, metalness: 0.9,  roughness: 0.3 }),
-    dark:    std({ color: 0x121314, metalness: 0.6,  roughness: 0.5 }),
+    slide:   phys({ color: 0x3a3c41, metalness: 0.62, roughness: 0.42, roughnessMap: slideR, clearcoat: 0.18, clearcoatRoughness: 0.5 }),
+    polymer: phys({ color: 0x2a2b2e, metalness: 0.0, roughness: 0.68, normalMap: gripN, normalScale: new THREE.Vector2(0.9, 0.9), sheen: 0.35, sheenRoughness: 0.7, sheenColor: new THREE.Color(0x3a3a3a) }),
+    polymer2: std({ color: 0x232427, metalness: 0.0, roughness: 0.9 }),
+    magPoly: phys({ color: 0x262729, metalness: 0.0, roughness: 0.6, sheen: 0.2, sheenColor: new THREE.Color(0x333333) }),
+    alum:    std({ color: 0x2b2c2e, metalness: 0.55, roughness: 0.55 }),
+    barrel:  phys({ color: 0x3e3f43, metalness: 0.9, roughness: 0.26, clearcoat: 0.3, clearcoatRoughness: 0.3 }),
+    steel:   std({ color: 0x7d8087, metalness: 0.92, roughness: 0.32 }),
+    dark:    std({ color: 0x141517, metalness: 0.7, roughness: 0.48 }),
     spring:  std({ color: 0xb9bcc2, metalness: 0.95, roughness: 0.25 }),
-    brass:   std({ color: 0xd7a443, metalness: 1.0,  roughness: 0.28 }),
-    copper:  std({ color: 0xc0703f, metalness: 1.0,  roughness: 0.3 }),
-    primer:  std({ color: 0xb7b0a0, metalness: 1.0,  roughness: 0.35 }),
-    orange:  std({ color: 0xe0661c, metalness: 0.0,  roughness: 0.6 }),
-    white:   std({ color: 0xf2efe6, metalness: 0.0,  roughness: 0.5 }),
-    coyote:  std({ color: 0x7a6447, metalness: 0.0,  roughness: 0.85 }),
-    green:   std({ color: 0x48642a, metalness: 0.0,  roughness: 0.6 }),
+    brass:   phys({ color: 0xd9a748, metalness: 1.0, roughness: 0.22, clearcoat: 0.2 }),
+    nickel:  std({ color: 0xc9c6bd, metalness: 1.0, roughness: 0.25 }),
+    copper:  std({ color: 0xc27346, metalness: 1.0, roughness: 0.28 }),
+    primer:  std({ color: 0xc2b8a0, metalness: 1.0, roughness: 0.32 }),
+    orange:  std({ color: 0xe8651a, metalness: 0.0, roughness: 0.55 }),
+    white:   std({ color: 0xf4f1e8, metalness: 0.0, roughness: 0.45, emissive: 0x222222 }),
+    coyote:  std({ color: 0x7a6447, metalness: 0.0, roughness: 0.85 }),
+    green:   std({ color: 0x48642a, metalness: 0.0, roughness: 0.6 }),
   };
+}
+
+// A photo-studio environment: dim room + soft boxes and strip lights, so metal
+// shows long crisp highlights instead of a flat grey reflection.
+export function studioEnvironment(renderer) {
+  const s = new THREE.Scene();
+  const room = new THREE.Mesh(new THREE.BoxGeometry(20, 12, 20), new THREE.MeshBasicMaterial({ color: 0x6b6156, side: THREE.BackSide }));
+  room.position.y = 4; s.add(room);
+  const floor = new THREE.Mesh(new THREE.PlaneGeometry(20, 20), new THREE.MeshBasicMaterial({ color: 0x8a7a64 })); floor.rotation.x = -Math.PI / 2; floor.position.y = -1.9; s.add(floor);
+  const panel = (w, h, power, pos, look, tint = 0xffffff) => {
+    const m = new THREE.Mesh(new THREE.PlaneGeometry(w, h), new THREE.MeshBasicMaterial({ color: new THREE.Color(tint).multiplyScalar(power), side: THREE.DoubleSide }));
+    m.position.set(...pos); m.lookAt(...look); s.add(m);
+  };
+  panel(7, 4, 3.6, [0, 9.5, 0], [0, 0, 0]);                 // overhead soft box
+  panel(0.9, 8, 10, [-8, 3, 4], [0, 0, 0], 0xfff1dc);     // key strip (warm)
+  panel(0.9, 8, 6, [8, 3, -3], [0, 0, 0], 0xdce8ff);      // rim strip (cool)
+  panel(6, 2.2, 3, [0, 2, 9.5], [0, 0, 0]);               // front fill
+  panel(6, 2.2, 1.6, [0, 2, -9.5], [0, 0, 0], 0xffe0b0);  // back fill
+  const pm = new THREE.PMREMGenerator(renderer);
+  const tex = pm.fromScene(s, 0.02).texture; pm.dispose();
+  return tex;
 }
 
 // Colour coding by function, used in X-ray and in the parts list.

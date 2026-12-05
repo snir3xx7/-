@@ -1,15 +1,62 @@
 import * as THREE from 'three';
+import { Brush, Evaluator, SUBTRACTION, INTERSECTION, ADDITION } from 'three-bvh-csg';
+
+// ── Constructive solid geometry (boolean modelling) ─────────────────────────
+// csg(base, [['-', geom, [x,y,z], [rx,ry,rz]], ['&', …], ['+', …]])
+const evaluator = new Evaluator();
+evaluator.attributes = ['position', 'uv', 'normal'];
+evaluator.useGroups = false;
+const OPS = { '-': SUBTRACTION, '&': INTERSECTION, '+': ADDITION };
+const clean = g => { g = g.index ? g.toNonIndexed() : g; for (const k of Object.keys(g.attributes)) if (!['position', 'uv', 'normal'].includes(k)) g.deleteAttribute(k); g.clearGroups(); return g; };
+export function csg(base, ops) {
+  let a = new Brush(clean(base)); a.updateMatrixWorld();
+  for (const [op, g, p, r] of ops) {
+    const b = new Brush(clean(g));
+    if (p) b.position.set(...p); if (r) b.rotation.set(...r);
+    b.updateMatrixWorld();
+    a = evaluator.evaluate(a, b, OPS[op]);
+  }
+  const out = a.geometry; out.computeBoundingBox(); out.computeBoundingSphere();
+  return out;
+}
+export const box = (x0, x1, y0, y1, z0, z1) => { const g = new THREE.BoxGeometry(x1 - x0, y1 - y0, z1 - z0); g.translate((x0 + x1) / 2, (y0 + y1) / 2, (z0 + z1) / 2); return g; };
+// cylinder along an axis ('x' | 'y' | 'z') between a0..a1, centred at (c1, c2) on the other two axes
+export function cyl(axis, a0, a1, r, c1 = 0, c2 = 0, seg = 32) {
+  const g = new THREE.CylinderGeometry(r, r, a1 - a0, seg);
+  if (axis === 'x') { g.rotateZ(-Math.PI / 2); g.translate((a0 + a1) / 2, c1, c2); }
+  else if (axis === 'z') { g.rotateX(Math.PI / 2); g.translate(c1, c2, (a0 + a1) / 2); }
+  else g.translate(c1, (a0 + a1) / 2, c2);
+  return g;
+}
+// Shape from a tiny path language: ['m',x,y] ['l',x,y] ['q',cx,cy,x,y] ['c',c1x,c1y,c2x,c2y,x,y]
+export function shape(cmds, holes = []) {
+  const draw = (p, cs) => { for (const c of cs) { const [k, ...a] = c; if (k === 'm') p.moveTo(...a); else if (k === 'l') p.lineTo(...a); else if (k === 'q') p.quadraticCurveTo(...a); else if (k === 'c') p.bezierCurveTo(...a); } };
+  const s = new THREE.Shape(); draw(s, cmds);
+  for (const h of holes) { const p = new THREE.Path(); draw(p, h); s.holes.push(p); }
+  return s;
+}
+// Extrude a cross-section drawn in (z, y) along +X from x0 to x1 (prism for intersections).
+export function prismX(pts, x0, x1) {
+  const s = new THREE.Shape(pts.map(([z, y]) => new THREE.Vector2(z, y)));
+  const g = new THREE.ExtrudeGeometry(s, { depth: x1 - x0, bevelEnabled: false, curveSegments: 8 });
+  g.rotateY(Math.PI / 2); g.translate(x0, 0, 0);
+  return g;
+}
 
 // Side-profile extrusion: a polygon drawn in the X/Y plane (mm), extruded along Z
 // symmetrically and beveled. This is how a modeller blocks a pistol: draw the
 // silhouette, then give it thickness and soften the edges.
-export function profile(points, depth, { bevel = 1, holes = [], curveSegs = 3 } = {}) {
-  const s = new THREE.Shape(points.map(p => new THREE.Vector2(p[0], p[1])));
-  for (const h of holes) s.holes.push(new THREE.Path(h.map(p => new THREE.Vector2(p[0], p[1]))));
+export function profile(points, depth, { bevel = 1, holes = [], curveSegs = 3, curveSegments = 6 } = {}) {
+  let s;
+  if (points instanceof THREE.Shape) s = points;
+  else {
+    s = new THREE.Shape(points.map(p => new THREE.Vector2(p[0], p[1])));
+    for (const h of holes) s.holes.push(new THREE.Path(h.map(p => new THREE.Vector2(p[0], p[1]))));
+  }
   const d = Math.max(0.01, depth - 2 * bevel);
   const g = new THREE.ExtrudeGeometry(s, {
     depth: d, bevelEnabled: bevel > 0, bevelThickness: bevel, bevelSize: bevel * 0.9,
-    bevelSegments: curveSegs, curveSegments: 6, steps: 1,
+    bevelSegments: curveSegs, curveSegments, steps: 1,
   });
   g.translate(0, 0, -d / 2);
   g.computeVertexNormals();
