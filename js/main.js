@@ -130,6 +130,11 @@ const idleRate = () => smartOn() ? 0.08 : speedSel === 'auto' ? 1 : +speedSel;
 const GUNS = [...Object.entries(PISTOL_SPECS).map(([k, p]) => [k, p.short, p.chip]), ['rifle', 'רובה M4', '5.56']];
 $('#guns').innerHTML = GUNS.map(([k, n, c]) => `<button class="chip" data-w="${k}">${n}<i class="mono">${c}</i></button>`).join('');
 $$('#guns .chip').forEach(b => b.onclick = () => selectWeapon(b.dataset.w));
+// the field guide's "open in the lab" button
+window.addEventListener('lab:select', e => { if (MAKERS[e.detail]) selectWeapon(e.detail); });
+// don't burn GPU on the lab while the page is scrolled to the guide
+let stageOn = true;
+new IntersectionObserver(es => { stageOn = es[0].isIntersecting; }).observe(stage);
 
 function buildSide() {
   $('#title').textContent = W.title; $('#desc').textContent = W.desc;
@@ -755,6 +760,7 @@ renderer.domElement.addEventListener('webglcontextlost', e => { e.preventDefault
 
 function loop(now) {
   requestAnimationFrame(loop);
+  if (!stageOn && frame > 2) { last = now; return; }
   adapt(now - last);
   const realDt = Math.min(50, now - last); last = now; frame++;
   let simDt = 0;
