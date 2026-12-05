@@ -142,7 +142,31 @@ select option{background:var(--panel);color:var(--ink)}
  .fire{padding:8px 18px}
  .brand b{font-size:21px}
 }
-@media (prefers-reduced-motion:reduce){.stage.xray::after{animation:none}}
+/* stage tools, exploded labels, coach marks, immersive mode */
+.tools{position:absolute;z-index:4;left:16px;top:96px;display:flex;flex-direction:column;gap:6px;align-items:flex-start}
+.tools button{border:1.5px solid var(--ink);background:var(--panel);color:var(--ink);font:700 12px/1 inherit;padding:6px 9px;cursor:pointer}
+.tools button.on{background:var(--ink);color:var(--bg)}
+.stage.xray .tools button{border-color:#8fd8ff;color:#cfeeff;background:rgba(10,30,45,.7)}
+.labels{position:absolute;inset:0;z-index:4;pointer-events:none}
+.labels span{position:absolute;transform:translate(-50%,-100%);background:rgba(23,19,13,.86);color:#f1e5c8;font-size:12px;font-weight:700;padding:3px 7px;white-space:nowrap;border-bottom:2px solid var(--acc);opacity:0;transition:opacity .3s}
+.labels span::after{content:"";position:absolute;left:50%;top:100%;width:1px;height:14px;background:var(--acc)}
+.labels.on span{opacity:1}
+.coach{position:absolute;inset:0;z-index:5;pointer-events:none;transition:opacity .6s}
+.coach.off{opacity:0}
+.hand{position:absolute;display:flex;align-items:center;gap:6px;transform:translate(-14px,-14px)}
+.hand i{width:28px;height:28px;border-radius:50%;border:3px solid var(--hot);background:rgba(251,122,42,.25);animation:drag 1.8s ease-in-out infinite}
+.hand.tap i{animation:tap 1.2s ease-in-out infinite}
+.hand span{background:var(--hot);color:#fff;font-weight:800;font-size:12px;padding:3px 8px;white-space:nowrap}
+@keyframes drag{0%,15%{transform:translate(0,0)}70%,100%{transform:translate(calc(var(--dx,-60) * 1px),calc(var(--dy,0) * 1px));opacity:.2}}
+@keyframes tap{0%,100%{transform:scale(1)}50%{transform:scale(.7);background:rgba(251,122,42,.6)}}
+.imm{display:none}
+body.immersive{overflow:hidden}
+body.immersive .stage{position:fixed;inset:0;height:auto;min-height:0;z-index:40;border:0}
+body.immersive .imm{display:flex;position:absolute;z-index:6;right:12px;top:calc(12px + env(safe-area-inset-top));gap:6px}
+body.immersive .imm button{border:1.5px solid var(--ink);background:var(--panel);color:var(--ink);font-weight:800;padding:8px 12px}
+body.immersive .hud,body.immersive .phasebig,body.immersive #tFull{display:none}
+@media(max-width:700px){.tools{top:78px;left:10px;gap:4px}.tools button{font-size:10.5px;padding:4px 6px}.hand span{font-size:11px;padding:2px 6px}.labels span{font-size:10.5px;padding:2px 5px}}
+@media (prefers-reduced-motion:reduce){.hand i{animation:none}.stage.xray::after{animation:none}}
 </style>
 <script type="importmap">{"imports":{"three":"./vendor/three.module.min.js","three/addons/":"./vendor/jsm/","three-mesh-bvh":"./vendor/three-mesh-bvh.module.js","three-bvh-csg":"./vendor/three-bvh-csg.module.js"}}</script>
 </head>
@@ -168,6 +192,14 @@ select option{background:var(--panel);color:var(--ink)}
      <button data-v="studio" class="on">סטודיו</button><button data-v="range">מטווח</button>
     </div>
     <div class="inset" id="inset"><canvas id="insetCv" width="300" height="300"></canvas><div><span id="dist">7 m</span><span id="score">—</span></div></div>
+    <div class="tools" id="tools">
+     <button id="tExplode" title="E">פירוק</button>
+     <button id="tFinish" title="F">גימור: <b id="finName">שחור</b></button>
+     <button id="tFull">מסך מלא</button>
+    </div>
+    <div class="labels" id="labels"></div>
+    <div class="coach" id="coach"><div class="hand" id="coachRack"><i></i><span>גרור לאחור לדריכה</span></div><div class="hand tap" id="coachTrig"><i></i><span>לחץ לירי</span></div></div>
+    <div class="imm" id="imm"><button id="iMag">מחסנית</button><button id="iExit">✕ יציאה</button></div>
     <div class="tip" id="tip"></div>
     <div class="toast" id="toast"></div>
    </div>

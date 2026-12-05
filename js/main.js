@@ -162,7 +162,8 @@ function selectWeapon(k) {
   $$('#guns .chip').forEach(b => b.classList.toggle('on', b.dataset.w === k));
   sim.ctx = null; sim.done = true; lastShot = null; recoils = [];
   xr.setHighlight(null);
-  buildSide(); setView(view, true); drawInset(); updateAmmo(); setupTicks();
+  explodeTo = 0; for (const w of Object.values(weapons)) w.explode = 0; $('#tExplode').classList.remove('on');
+  buildSide(); buildLabels(); setView(view, true); drawInset(); updateAmmo(); setupTicks(); updateReloadBtn();
 }
 
 function setView(v, reset) {
@@ -218,6 +219,81 @@ function toast(msg, ms = 1800) {
   clearTimeout(toast.h); toast.h = setTimeout(() => el.style.display = 'none', ms);
 }
 
+const buzz = (ms) => { try { navigator.vibrate?.(ms); } catch {} };
+
+// ── Finishes ───────────────────────────────────────────────────────────────
+const FINISHES = [
+  { name: 'שחור', slide: [0x3a3c41, 0.62, 0.42], frame: 0x2a2b2e },
+  { name: 'חול (FDE)', slide: [0x3a3c41, 0.62, 0.42], frame: 0x8f7a5a },
+  { name: 'ירוק זית', slide: [0x3a3c41, 0.62, 0.42], frame: 0x515a3b },
+  { name: 'כסוף', slide: [0xc3c6cc, 0.95, 0.24], frame: 0x2a2b2e },
+];
+let finishI = 0;
+function setFinish(i) {
+  finishI = i % FINISHES.length; const f = FINISHES[finishI];
+  M.slide.color.setHex(f.slide[0]); M.slide.metalness = f.slide[1]; M.slide.roughness = f.slide[2];
+  M.polymer.color.setHex(f.frame);
+  // the cutaway uses clipped copies of these materials: keep them in step
+  W?.root.traverse(o => { const d = o.userData; if (d.mats?.cut && d.mats.cut !== d.base && (d.base === M.slide || d.base === M.polymer)) d.mats.cut.copy(d.base), d.mats.cut.clippingPlanes = [xr.plane], d.mats.cut.side = THREE.FrontSide; });
+  $('#finName').textContent = f.name;
+}
+$('#tFinish').onclick = () => setFinish(finishI + 1);
+
+// ── Exploded view ──────────────────────────────────────────────────────────
+let explodeTo = 0;
+function toggleExplode() {
+  if (!W.labelAnchors) { toast('תצוגה מפורקת זמינה לאקדח'); return; }
+  if (busy() || manualOn) return;
+  explodeTo = explodeTo ? 0 : 1;
+  $('#tExplode').classList.toggle('on', !!explodeTo);
+  audio.ensure(); audio.click(0.2, 1800);
+  if (explodeTo) { dismissCoach(); const k = Math.max(1, 1.45 / camera.aspect) * 1.25; controls.target.copy(W.camera.target).add(new THREE.Vector3(0, 20, 0)); camera.position.copy(W.camera.pos).sub(W.camera.target).multiplyScalar(k).add(controls.target); }
+}
+$('#tExplode').onclick = toggleExplode;
+const labelsEl = $('#labels');
+function buildLabels() {
+  labelsEl.innerHTML = (W.labelAnchors || []).map(([k]) => `<span>${W.parts.find(p => p.key === k)?.name || k}</span>`).join('');
+}
+const _lp = new THREE.Vector3();
+function updateLabels() {
+  const on = W.labelAnchors && W.explode > 0.85 && view !== 'range';
+  labelsEl.classList.toggle('on', !!on);
+  if (!on) return;
+  const els = labelsEl.children, w = stage.clientWidth, h = stage.clientHeight;
+  W.labelAnchors.forEach(([, obj, p], i) => {
+    _lp.set(...p); obj.localToWorld(_lp); _lp.project(camera);
+    els[i].style.left = ((_lp.x + 1) / 2 * w) + 'px'; els[i].style.top = ((1 - _lp.y) / 2 * h - 14) + 'px';
+  });
+}
+
+// ── Coach marks (first visit) ──────────────────────────────────────────────
+let coachOn = !localStorage.getItem('gunlab.coached');
+const coach = $('#coach');
+function dismissCoach() { if (!coachOn) return; coachOn = false; coach.classList.add('off'); try { localStorage.setItem('gunlab.coached', '1'); } catch {} }
+function updateCoach() {
+  const show = coachOn && W.interactive && view === 'studio' && !W.explode;
+  coach.style.display = show ? '' : 'none';
+  if (!show) return;
+  const r = cv.getBoundingClientRect();
+  const [a, b] = W.slideAxis(), pa = toScreen(a.set(-82, 8, 13).applyMatrix4(W.root.matrixWorld), r), pb = toScreen(b.set(-112, 8, 13).applyMatrix4(W.root.matrixWorld), r);
+  const ch = $('#coachRack'); ch.style.left = pa.x + 'px'; ch.style.top = pa.y + 'px';
+  ch.style.setProperty('--dx', (pb.x - pa.x).toFixed(0)); ch.style.setProperty('--dy', (pb.y - pa.y).toFixed(0));
+  const pt = toScreen(_lp.set(-13, -38, 4).applyMatrix4(W.root.matrixWorld), r);
+  const ct = $('#coachTrig'); ct.style.left = pt.x + 'px'; ct.style.top = pt.y + 'px';
+}
+
+// ── Immersive (full-screen stage) ──────────────────────────────────────────
+function setImmersive(on) {
+  document.body.classList.toggle('immersive', on);
+  if (on && document.documentElement.requestFullscreen && !COARSE) document.documentElement.requestFullscreen().catch(() => {});
+  if (!on && document.fullscreenElement) document.exitFullscreen().catch(() => {});
+  resize.narrow = undefined; setTimeout(resize, 60);
+}
+$('#tFull').onclick = () => setImmersive(true);
+$('#iExit').onclick = () => setImmersive(false);
+$('#iMag').onclick = () => { if (W.id === 'pistol' && st.magIn && (st.mag < W.capacity || st.locked)) reload(); else if (W.id === 'pistol' && st.magIn) dropMag(); else reload(); };
+document.addEventListener('fullscreenchange', () => { if (!document.fullscreenElement && document.body.classList.contains('immersive')) setImmersive(false); });
+
 // ── Cycle control ──────────────────────────────────────────────────────────
 function restCtx() { return { mode: 'rest', mag: st.mag, chambered: st.chambered, locked: st.locked, dustOpen: st.dustOpen, auto: st.auto && W.cyclicAuto, magIn: st.magIn, cocked: st.cocked }; }
 function updateReloadBtn() { $('#reload').textContent = st.magIn ? 'החלפת מחסנית' : 'הכנס מחסנית'; }
@@ -233,6 +309,7 @@ function pullTrigger() {
   audio.ensure();
   if (sim.ctx && !sim.done) return;
   if (manualOn) return;
+  if (W.explode > 0.01) { toast('האקדח מפורק. הרכב אותו קודם (כפתור "פירוק")'); return; }
   if (W.id === 'pistol') {
     if (st.locked) { startCycle({ ...restCtx(), mode: 'dry', strikerFall: false }); toast('המחלק פתוח, ולכן ההדק מנותק. שחרר את המחלק דרך עצר המחלק או משיכה קלה לאחור'); return; }
     if (!st.cocked) { startCycle({ ...restCtx(), mode: 'dry', strikerFall: false }); toast('הנוקר לא דרוך, ולכן ההדק "מת". משוך את המחלק לאחור כדי לדרוך'); return; }
@@ -383,6 +460,9 @@ window.addEventListener('keydown', e => {
   else if (e.code === 'Digit1') selectWeapon('pistol');
   else if (e.code === 'Digit2') selectWeapon('rifle');
   else if (e.code === 'KeyV') setView(view === 'range' ? 'studio' : 'range', true);
+  else if (e.code === 'KeyE') toggleExplode();
+  else if (e.code === 'KeyF') setFinish(finishI + 1);
+  else if (e.code === 'Escape') setImmersive(false);
 });
 window.addEventListener('keyup', e => { if (e.code === 'Space') releaseTrigger(); });
 
@@ -407,7 +487,7 @@ function handleEvent(ev) {
       const pos = W.muzzleWorld(new THREE.Vector3()), dir = W.boreDir(new THREE.Vector3());
       fx.muzzleFlash(pos, dir, W.id === 'rifle' ? 1.25 : 0.8);
       recoils.push(simClock);
-      if (rate > 0.3) shake = W.id === 'rifle' ? 2.2 : 3.2;
+      if (rate > 0.3) { shake = W.id === 'rifle' ? 2.2 : 3.2; buzz(W.id === 'rifle' ? 22 : 35); }
       const sd = W.id === 'rifle' ? 0.00035 : 0.0011;
       const gauss = () => (Math.random() + Math.random() + Math.random() - 1.5) * 1.15;
       const d = dir.clone(); d.y += gauss() * sd; d.z += gauss() * sd; d.normalize();
@@ -457,7 +537,8 @@ cv.addEventListener('pointerdown', e => {
   const r = setNdc(e);
   const h = hitsAt()[0]; if (!h) return;
   const act = W.actionFor(h.object.userData.part); if (!act) return;
-  if (springBack || manualOn) return;
+  if (springBack || manualOn || W.explode > 0.01) return;
+  dismissCoach();
   e.stopImmediatePropagation(); e.preventDefault();       // keep OrbitControls from rotating
   audio.ensure();
   if (act === 'rack') {
@@ -514,7 +595,7 @@ function handleManual(ev) {
   scene.updateMatrixWorld(true);
   W.pose(0, { mode: 'manual' }); scene.updateMatrixWorld(true);
   if (ev.type === 'ejectLive') handleEvent({ type: 'ejectLive', t: 0 });
-  else if (ev.type === 'battery') audio.clank(0.32);
+  else if (ev.type === 'battery') { audio.clank(0.32); buzz(18); }
 }
 function finishManual() {
   const m = W.manual.m, wasLocked = st.locked, hadRound = st.chambered;
@@ -538,7 +619,7 @@ function pickAt(x, y) {
   const hits = hitsAt();
   const tip = $('#tip');
   if (!hits.length) { tip.style.display = 'none'; hoverPart = null; cv.style.cursor = ''; return; }
-  const act = W.interactive ? W.actionFor(hits[0].object.userData.part) : null;
+  const act = W.interactive && !W.explode ? W.actionFor(hits[0].object.userData.part) : null;
   // in X-ray / cut prefer the innermost moving part over the ghost shell
   let h = hits[0];
   if (renderMode !== 'normal' && !act) h = hits.find(x => x.object.userData.xr !== 'shell') || h;
@@ -609,6 +690,7 @@ function loop(now) {
   simClock += simDt;
 
   if (springBack) stepSpring(now);
+  if (W.labelAnchors && W.explode !== explodeTo) W.explode = explodeTo > W.explode ? Math.min(explodeTo, W.explode + realDt / 900) : Math.max(explodeTo, W.explode - realDt / 700);
   const ctx = manualOn ? { mode: 'manual', magOut: st.magOut } : sim.ctx ? { ...sim.ctx, magOut: st.magOut } : { ...restCtx(), magOut: st.magOut };
   const tNow = sim.ctx ? sim.t : 0;
   W.setMagOut(st.magOut);
@@ -635,6 +717,7 @@ function loop(now) {
   gtao.enabled = useAO && renderMode !== 'xray' && view !== 'range';
   composer.render();
   if (shook) camera.position.copy(shook);
+  updateLabels(); updateCoach();
 
   // ── HUD / telemetry
   const active = sim.ctx && sim.ctx.mode === 'fire';
@@ -677,6 +760,6 @@ selectWeapon('pistol');
 setRender('normal');
 resize();
 requestAnimationFrame(t => { last = t; loop(t); setTimeout(() => $('#loading').classList.add('off'), 250); });
-window.__lab = { get manualOn() { return manualOn; }, composer, gtao, set useAO(v) { useAO = v; }, toScreen: (v) => toScreen(v, cv.getBoundingClientRect()), dropMag, releaseSlide,
+window.__lab = { toggleExplode, setFinish, setImmersive, dismissCoach, get manualOn() { return manualOn; }, composer, gtao, set useAO(v) { useAO = v; }, toScreen: (v) => toScreen(v, cv.getBoundingClientRect()), dropMag, releaseSlide,
   sim, weapons, get W() { return W; }, get st() { return st; }, setRender, selectWeapon, pullTrigger, releaseTrigger, reload, setView, camera, controls, fx, scene, renderer, xr,
   setT: (t) => { if (sim.ctx) { sim.t = t; sim.playing = false; } }, set speed(v) { speedSel = v; } };

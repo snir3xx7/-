@@ -125,10 +125,12 @@ export function createPistol(M, xr) {
   const tdl = new THREE.Group(); tdl.position.set(-8, -14.8, 0); root.add(tdl);
   for (const z of [-1, 1]) { const t = R(profile(shape([['m', -3.2, -2], ['l', 3.2, -2], ['l', 2.6, 2.2], ['l', -2.6, 2.2]]), 1.5, { bevel: 0.3 }), M.steel, 'frame', { sys: 'lock' }); t.position.z = z * 13.7; tdl.add(t); }
   // locking block, trigger housing, ejector, connector
-  root.add(R(box(-14, -2, -21.5, -13.6, -6, 6), M.steel, 'lockblock', { sys: 'lock' }));
-  root.add(R(box(-74, -50, -26, -13, -7, 7), M.steel, 'housing', { sys: 'fire' }));
-  root.add(R(box(-52.5, -49.5, -13, -4, -4.3, -2.1), M.steel, 'ejector', { sys: 'feed' }));
-  root.add(R(box(-61.5, -54.5, -19, -13, -5.4, -4.4), M.steel, 'tbar', { sys: 'fire' }));
+  const lockBlock = R(box(-14, -2, -21.5, -13.6, -6, 6), M.steel, 'lockblock', { sys: 'lock' }); root.add(lockBlock);
+  // trigger housing (with ejector + connector) comes out of the frame as one unit
+  const housing = new THREE.Group(); root.add(housing);
+  housing.add(R(box(-74, -50, -26, -13, -7, 7), M.steel, 'housing', { sys: 'fire' }));
+  housing.add(R(box(-52.5, -49.5, -13, -4, -4.3, -2.1), M.steel, 'ejector', { sys: 'feed' }));
+  housing.add(R(box(-61.5, -54.5, -19, -13, -5.4, -4.4), M.steel, 'tbar', { sys: 'fire' }));
   // slide stop (ambidextrous) — lever on both sides
   const slideStop = new THREE.Group(); root.add(slideStop);
   for (const z of [-1, 1]) {
@@ -237,6 +239,7 @@ export function createPistol(M, xr) {
 
   const tmp = { x: 0, y: 0 };
   function pose(t, c) {
+    undoExplode();
     let s, pull = 0, rel, disc = false, showLock = false;
     let n0 = c.mag, feeding = false, item = null, fired = false, magIn = c.magIn !== false;
     if (c.mode === 'manual' && manual.m) {
@@ -317,8 +320,43 @@ export function createPistol(M, xr) {
     }
     flyBullet.visible = fired && t >= 0 && t < tE;
     if (flyBullet.visible) flyBullet.position.set(BF + CART.p9.seat + ball.bullet(t).x + bOff, 0, 0);
+    mag.position.set(-magAxis.x * magOutU * 150, -magAxis.y * magOutU * 150, 0);
+    applyExplode(ease.inOut(clamp(api.explode)));
     return { s, bOff, tilt, pull, rel, strip };
   }
+
+  const magAxis = new THREE.Vector2(Math.sin(GRIP), Math.cos(GRIP));
+  let magOutU = 0;
+  const setMagOut = (u) => { magOutU = u; };
+
+  // ═══ Exploded view (field strip, then the internals pulled sideways) ═══
+  const EXP = [
+    [slide, [0, 72, 0]], [barrelPivot, [10, 40, 0]], [rsa, [0, 22, 0]], [rSpring, [0, 22, 0]],
+    [striker, [-70, 0, 0]], [sSpring, [-70, 0, 0]], [plunger, [0, 14, 0]],
+    [trigger, [0, -10, 46]], [tbar, [0, -10, 46]], [tSpring, [0, 0, 46]], [housing, [-10, 0, 46]], [lockBlock, [0, 0, -40]],
+    [slideStop, [0, 0, 0]], [magCatch, [0, 0, -22]], [tdl, [0, 0, 0]], [chamberRound, [0, 40, 0]],
+  ];
+  // ambidextrous parts: both levers spread sideways from the centre
+  const lat = [...slideStop.children.map(c => [c, 22]), ...tdl.children.map(c => [c, 18])].map(([c, d]) => [c, c.position.z, d]);
+  let lastU = 0;
+  function undoExplode() {    // remove last frame's offsets (pose only sets some coordinates absolutely)
+    if (lastU <= 0) return;
+    for (const [o, [x, y, z]] of EXP) { o.position.x -= x * lastU; o.position.y -= y * lastU; o.position.z -= z * lastU; }
+    lastU = 0;
+  }
+  function applyExplode(u) {
+    for (const [c, z0, d] of lat) c.position.z = z0 + Math.sign(z0) * d * u;
+    mag.position.x -= magAxis.x * 70 * u; mag.position.y -= magAxis.y * 70 * u;
+    if (u <= 0) return;
+    for (const [o, [x, y, z]] of EXP) { o.position.x += x * u; o.position.y += y * u; o.position.z += z * u; }
+    lastU = u;
+  }
+  // screen labels for the exploded view: [part key, object, local point]
+  const labelAnchors = [
+    ['slide', slide, [-40, 16, 0]], ['barrel', barrel, [60, 7, 0]], ['spring', rsa, [40, -12, 0]], ['striker', striker, [-50, 3, 0]],
+    ['trigger', trigger, [0, -18, 4]], ['housing', housing, [-62, -26, 7]], ['lockblock', lockBlock, [-8, -21, -6]],
+    ['mag', mag, [-90, -110, 12]], ['frame', root, [-100, -90, 15]], ['extractor', slide, [-36, 2, 14]], ['sights', slide, [80, 21, 0]],
+  ];
 
   // ═══ World-space helpers ═══════════════════════════════════════════════
   const muzzleWorld = (v = new THREE.Vector3()) => { v.set(MUZ, 0, 0); barrel.localToWorld(v); return v; };
@@ -378,14 +416,14 @@ export function createPistol(M, xr) {
     return [];
   };
   const timeline = (c) => c.mode === 'release' ? { start: -2, end: RELEASE_D + 4 } : c.mode === 'dry' ? { start: -40, end: 45 } : { start: -40, end: 55 };
-  const magAxis = new THREE.Vector2(Math.sin(GRIP), Math.cos(GRIP));
-  const setMagOut = (u) => { mag.position.set(-magAxis.x * u * 150, -magAxis.y * u * 150, 0); };
+
 
   // which gesture each part answers to
   const actionFor = (part) => ({ slide: 'rack', sights: 'rack', extractor: 'rack', trigger: 'trigger', slidestop: 'slidestop', magcatch: 'magcatch' })[part] || null;
   const hints = { rack: 'גרור לאחור: דריכה / בדיקת בית בליעה', trigger: 'לחיצה: ירי', slidestop: 'לחיצה: שחרור המחלק', magcatch: 'לחיצה: שחרור המחסנית' };
 
-  return {
+  const api = {
+    explode: 0, labelAnchors,
     id: 'pistol', name: 'אקדח 9 מ״מ', hud: 'STRIKER 9×19 · SHORT RECOIL', title: 'אקדח חצי־אוטומטי, מנגנון נוקר',
     desc: 'אקדח פולימר במידות גלוק 17 (דור 5). פועל ברתע קצר עם קנה נוטה, ויורה באמצעות נוקר דרוך חלקית. אפשר לסובב אותו באצבע, לגרור את המחלק כדי לדרוך, וללחוץ על ההדק כדי לירות.',
     root, ball, capacity: CAP, specs, parts, phases, events, timeline, pose, setMagOut, manual, actionFor, hints, slideAxis,
@@ -396,4 +434,5 @@ export function createPistol(M, xr) {
     grip: new THREE.Vector3(-80, -60, 0), targetDist: 7000, flip: 0.16, cyclicAuto: false, interactive: true,
     labels: { s: 'מחלק' },
   };
+  return api;
 }
