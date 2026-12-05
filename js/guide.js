@@ -139,7 +139,17 @@ async function select(id, push = true) {
   if (!M || !started) return;
   const v = await getViewer();
   if (item.id !== id && byId[id]) return;
-  await v.load({ ...M, f: './' + M.f, parts: item.m ? M.parts : [], steps: M.steps });
+  try {
+    await v.load({ ...M, f: './' + M.f, parts: item.m ? M.parts : [], steps: M.steps });
+  } catch (err) {
+    // file missing / offline / blocked: show the silhouette and say so instead of an empty box
+    console.warn('model failed', M.f, err);
+    if (item.id !== id) return;
+    V.classList.remove('loading'); V.classList.add('nomodel');
+    $('#gPh').innerHTML = `${SIL[silOf(item)]}<p>המודל לא נטען. בדוק את החיבור ונסה שוב.</p><button class="btn" id="gRetry">נסה שוב</button>`;
+    $('#gRetry').onclick = () => select(id, false);
+    return;
+  }
   v.setMode(mode);
 }
 
@@ -171,7 +181,7 @@ root.addEventListener('click', e => {
 $$('[data-go]').forEach(b => b.onclick = () => document.getElementById(b.dataset.go).scrollIntoView({ behavior: 'smooth', block: 'start' }));
 
 // lazy start: nothing (models included) is fetched until the guide is close to the screen
-const want = (location.hash.match(/^#guide\/(\w+)/) || [])[1];
+const want = (location.hash.match(/^#guide\/([\w-]+)/) || [])[1];
 select(want || 'g17', false);
 new IntersectionObserver((es, io) => {
   if (!es[0].isIntersecting) return;

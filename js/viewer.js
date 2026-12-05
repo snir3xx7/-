@@ -3,8 +3,8 @@
 import * as THREE from '../vendor/three.module.min.js';
 import { OrbitControls } from '../vendor/jsm/controls/OrbitControls.js';
 import { GLTFLoader } from '../vendor/jsm/loaders/GLTFLoader.js';
-import { RoomEnvironment } from '../vendor/jsm/environments/RoomEnvironment.js';
 import { MeshoptDecoder } from '../vendor/jsm/libs/meshopt_decoder.module.js';
+import { studioEnvironment } from './materials.js';
 
 const ease = t => t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
 const clamp01 = t => Math.max(0, Math.min(1, t));
@@ -25,16 +25,26 @@ export function createViewer(host, { onPick, onStep, onState } = {}) {
   const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true, powerPreference: 'high-performance' });
   renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
   renderer.outputColorSpace = THREE.SRGBColorSpace;
-  renderer.toneMapping = THREE.NeutralToneMapping; renderer.toneMappingExposure = 1.05;
+  renderer.toneMapping = THREE.NeutralToneMapping; renderer.toneMappingExposure = 1.18;
+  renderer.shadowMap.enabled = true; renderer.shadowMap.type = THREE.VSMShadowMap;
+  const ANISO = renderer.capabilities.getMaxAnisotropy();
   host.prepend(renderer.domElement);
   renderer.domElement.style.touchAction = 'none';
 
   const scene = new THREE.Scene();
-  const pmrem = new THREE.PMREMGenerator(renderer);
-  scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture; pmrem.dispose();
-  scene.environmentIntensity = 0.9;
-  const key = new THREE.DirectionalLight(0xfff2e0, 1.6); key.position.set(-1.5, 2.5, 2); scene.add(key);
-  const rim = new THREE.DirectionalLight(0xbfe4ff, 0.8); rim.position.set(2, 1, -2); scene.add(rim);
+  // photo-studio reflections (soft boxes + strip lights): long crisp highlights on steel instead of flat grey
+  scene.environment = studioEnvironment(renderer);
+  scene.environmentIntensity = 1.45;
+  // key light casts a real soft shadow on the floor; the rig turns with the model view, not the camera
+  const key = new THREE.DirectionalLight(0xfff1dc, 2.2); key.position.set(-0.9, 2.2, 1.1);
+  key.castShadow = true; key.shadow.mapSize.set(2048, 2048); key.shadow.radius = 10; key.shadow.blurSamples = 16;
+  key.shadow.bias = -0.0004; key.shadow.normalBias = 0.004;
+  Object.assign(key.shadow.camera, { left: -0.8, right: 0.8, top: 0.8, bottom: -0.8, near: 0.5, far: 5 });
+  scene.add(key, key.target);
+  const rim = new THREE.DirectionalLight(0xcfe2ff, 1.1); rim.position.set(1.6, 0.9, -1.8); scene.add(rim);
+  const fill = new THREE.HemisphereLight(0xfff6e8, 0x5a4a36, 0.6); scene.add(fill);
+  const floor = new THREE.Mesh(new THREE.PlaneGeometry(6, 6), new THREE.ShadowMaterial({ color: 0x2a1d0c, opacity: 0.34 }));
+  floor.rotation.x = -Math.PI / 2; floor.receiveShadow = true; scene.add(floor);
 
   // soft contact shadow
   const sc = document.createElement('canvas'); sc.width = sc.height = 128;
@@ -53,7 +63,10 @@ export function createViewer(host, { onPick, onStep, onState } = {}) {
 
   const loader = new GLTFLoader(); loader.setMeshoptDecoder(MeshoptDecoder);
   const cache = new Map();
-  const loadGLB = url => { if (!cache.has(url)) cache.set(url, loader.loadAsync(url)); return cache.get(url); };
+  const loadGLB = url => {
+    if (!cache.has(url)) cache.set(url, loader.loadAsync(url).catch(e => { cache.delete(url); throw e; }));
+    return cache.get(url);
+  };
 
   const ghost = ghostMaterial(0x7fd6ff), ghostDim = ghostMaterial(0x7fd6ff, 0.45);
   let cur = null, mode = 'normal', sel = -1, dirty = true, token = 0;
@@ -69,7 +82,8 @@ export function createViewer(host, { onPick, onStep, onState } = {}) {
   async function load(cfg) {
     const my = ++token;
     onState?.('loading');
-    const gltf = await loadGLB(cfg.f);
+    let gltf;
+    try { gltf = await loadGLB(cfg.f); } catch (e) { if (my === token) onState?.('error'); throw e; }
     if (my !== token) return;
     if (cur) { scene.remove(cur.pivot); mixer?.stopAllAction(); mixer = null; action = null; }
     const model = (cfg.anims ? (await import('../vendor/jsm/utils/SkeletonUtils.js')).clone(gltf.scene) : gltf.scene.clone(true));
@@ -85,6 +99,12 @@ export function createViewer(host, { onPick, onStep, onState } = {}) {
       if ((hide && any(hide)) || (show && !any(show))) { o.visible = false; return; }
       if (animOnly && any(animOnly)) { o.visible = false; extra.push(o); return; }
       o.userData.mat = o.material; o.frustumCulled = !o.isSkinnedMesh;
+      o.castShadow = true;
+      for (const m of [].concat(o.material)) {
+        // sharp textures at grazing angles, and keep scan-model metal from looking like plastic
+        for (const k of ['map', 'normalMap', 'roughnessMap', 'metalnessMap', 'aoMap', 'emissiveMap']) if (m[k]) m[k].anisotropy = ANISO;
+        if (m.isMeshStandardMaterial) m.envMapIntensity = 1;
+      }
       const pi = partOf(o, model, parts); o.userData.part = pi;
       if (pi >= 0) parts[pi].meshes.push(o);
       meshes.push(o);
@@ -109,6 +129,8 @@ export function createViewer(host, { onPick, onStep, onState } = {}) {
     const box2 = new THREE.Box3(); meshes.forEach(m => m.visible && box2.expandByObject(m));
     const sz = box2.getSize(new THREE.Vector3());
     shadow.position.y = box2.min.y - 0.004; shadow.scale.set(sz.x * 1.5, sz.z * 3 + 0.3, 1);
+    floor.position.y = box2.min.y - 0.002;
+    key.target.position.set(0, box2.min.y, 0); key.position.set(-0.6, box2.min.y + 2.8, 0.9);
     scene.add(pivot);
     // explode offsets: world-space vector (unit = model length) → each mesh's parent space
     const m3 = new THREE.Matrix3();
@@ -142,6 +164,7 @@ export function createViewer(host, { onPick, onStep, onState } = {}) {
   function applyMaterials() {
     if (!cur) return;
     const xr = mode === 'xray';
+    floor.visible = shadow.visible = !xr;
     for (const m of cur.meshes) {
       const p = m.userData.part, isSel = sel >= 0 && p === sel;
       if (isSel) m.material = m.userData.mat;
