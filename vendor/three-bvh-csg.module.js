@@ -1,6 +1,6 @@
-import { BufferAttribute, Vector3, Ray, Vector2, Vector4, Mesh, Matrix4, Line3, Plane, Triangle, DoubleSide, Matrix3, BufferGeometry, Group, Color, MeshPhongMaterial, MathUtils, LineSegments, LineBasicMaterial, InstancedMesh, SphereGeometry, MeshBasicMaterial } from 'three';
-import * as MeshBVHLib from 'three-mesh-bvh';
-import { MeshBVH, ExtendedTriangle } from 'three-mesh-bvh';
+import { BufferAttribute, Vector3, Ray, Vector2, Vector4, Mesh, Matrix4, Line3, Plane, Triangle, DoubleSide, Matrix3, BufferGeometry, Group, Color, MeshPhongMaterial, MathUtils, LineSegments, LineBasicMaterial, InstancedMesh, SphereGeometry, MeshBasicMaterial } from './three.module.min.js';
+import * as MeshBVHLib from './three-mesh-bvh.module.js';
+import { MeshBVH, ExtendedTriangle } from './three-mesh-bvh.module.js';
 
 const HASH_WIDTH = 1e-6;
 const HASH_HALF_WIDTH = HASH_WIDTH * 0.5;

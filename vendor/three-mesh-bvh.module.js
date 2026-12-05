@@ -1,4 +1,4 @@
-import { Box3, Matrix4, BufferAttribute, Vector3, Vector2, Plane, Line3, Triangle, REVISION as REVISION$1, BackSide, DoubleSide, Ray, FrontSide, BufferGeometry, Sphere, Mesh, Object3D, Group, LineBasicMaterial, MeshBasicMaterial, Line, LineSegments, LineLoop, Points, BatchedMesh, RGBAFormat, RGFormat, RedFormat, RGBAIntegerFormat, RGIntegerFormat, RedIntegerFormat, DataTexture, NearestFilter, IntType, UnsignedIntType, FloatType, UnsignedByteType, UnsignedShortType, ByteType, ShortType, Vector4, Matrix3 } from 'three';
+import { Box3, Matrix4, BufferAttribute, Vector3, Vector2, Plane, Line3, Triangle, REVISION as REVISION$1, BackSide, DoubleSide, Ray, FrontSide, BufferGeometry, Sphere, Mesh, Object3D, Group, LineBasicMaterial, MeshBasicMaterial, Line, LineSegments, LineLoop, Points, BatchedMesh, RGBAFormat, RGFormat, RedFormat, RGBAIntegerFormat, RGIntegerFormat, RedIntegerFormat, DataTexture, NearestFilter, IntType, UnsignedIntType, FloatType, UnsignedByteType, UnsignedShortType, ByteType, ShortType, Vector4, Matrix3 } from './three.module.min.js';
 
 // Split strategy constants
 
@@ -1545,7 +1545,7 @@ const BVHTraversalHelper = new ( class {
 /*******************************************************/
 const REVISION = '0.10.0';
 
-/** @import { Matrix4 } from 'three' */
+/** @import { Matrix4 } from './three.module.min.js' */
 
 const _tempBox = /* @__PURE__ */ new Box3();
 const _tempBuffer = /* @__PURE__ */ new Float32Array( 6 );
@@ -2211,7 +2211,7 @@ function getRootPrimitiveRanges( geo, range, stride ) {
 
 }
 
-/** @import { BufferGeometry } from 'three' */
+/** @import { BufferGeometry } from './three.module.min.js' */
 
 // construct a new buffer that points to the set of triangles represented by the given ranges
 function generateIndirectBuffer( ranges, useSharedArrayBuffer ) {
@@ -2742,7 +2742,7 @@ const sphereIntersectTriangle = ( function () {
 
 } )();
 
-/** @import { Sphere } from 'three' */
+/** @import { Sphere } from './three.module.min.js' */
 
 const componentKeys = [ 'x', 'y', 'z' ];
 const ZERO_EPSILON = 1e-15;
@@ -3628,7 +3628,7 @@ ExtendedTriangle.prototype.distanceToTriangle = ( function () {
 
 } )();
 
-/** @import { Box3, Triangle } from 'three' */
+/** @import { Box3, Triangle } from './three.module.min.js' */
 
 /**
  * An oriented version of three.js' Box3 class. A variety of derivative values are cached on the
@@ -4437,7 +4437,7 @@ function intersectTri( geometry, materialOrSide, ray, tri, intersections, near, 
 
 }
 
-/** @import { BufferGeometry } from 'three' */
+/** @import { BufferGeometry } from './three.module.min.js' */
 
 // sets the vertices of triangle `tri` with the 3 vertices after i
 function setTriangle( tri, i, index, pos ) {
@@ -6298,7 +6298,7 @@ function convertRaycastIntersect( hit, object, raycaster ) {
 
 }
 
-/** @import { BufferGeometry, Sphere, Box3, Intersection, Material, Object3D, Raycaster } from 'three' */
+/** @import { BufferGeometry, Sphere, Box3, Intersection, Material, Object3D, Raycaster } from './three.module.min.js' */
 /** @import { ExtendedTriangle } from '../math/ExtendedTriangle.js' */
 /** @import { IntersectsBoundsCallback, IntersectsRangeCallback, BoundsTraverseOrderCallback, IntersectsRangesCallback } from './BVH.js' */
 
@@ -7123,7 +7123,7 @@ class MeshBVH extends GeometryBVH {
 
 }
 
-/** @import { BufferGeometry } from 'three' */
+/** @import { BufferGeometry } from './three.module.min.js' */
 /** @import { IntersectsBoundsCallback, IntersectsRangeCallback, BoundsTraverseOrderCallback } from './BVH.js' */
 
 // three.js r188 scales the raycast threshold by the largest world scale (mrdoob/three.js#35466)
@@ -7707,7 +7707,7 @@ function isInstanceActive( object, instanceId ) {
 
 }
 
-/** @import { Object3D } from 'three' */
+/** @import { Object3D } from './three.module.min.js' */
 /** @import { IntersectsBoundsCallback, IntersectsRangeCallback, BoundsTraverseOrderCallback } from './BVH.js' */
 
 const _geometry = /* @__PURE__ */ new BufferGeometry();
@@ -8341,7 +8341,7 @@ function shrinkToSphere( box, sphere ) {
 
 }
 
-/** @import { SkinnedMesh } from 'three' */
+/** @import { SkinnedMesh } from './three.module.min.js' */
 /** @import { IntersectsBoundsCallback, IntersectsRangeCallback, BoundsTraverseOrderCallback } from './BVH.js' */
 
 const _v0 = /* @__PURE__ */ new Vector3();
@@ -8749,7 +8749,7 @@ function iterateOverTriangles(
 
 }
 
-/** @import { Color } from 'three' */
+/** @import { Color } from './three.module.min.js' */
 /** @import { GeometryBVH } from '../core/GeometryBVH.js' */
 
 const boundingBox = /* @__PURE__ */ new Box3();
@@ -9648,7 +9648,7 @@ function getJSONStructure( bvh ) {
 
 }
 
-/** @import { Raycaster, Intersection } from 'three' */
+/** @import { Raycaster, Intersection } from './three.module.min.js' */
 /** @import { GeometryBVH } from '../core/GeometryBVH.js' */
 
 const IS_REVISION_166 = parseInt( REVISION$1 ) >= 166;
@@ -9946,7 +9946,7 @@ function disposeBatchedBoundsTree( index = - 1 ) {
 
 }
 
-/** @import { BufferAttribute } from 'three' */
+/** @import { BufferAttribute } from './three.module.min.js' */
 
 function countToStringFormat( count ) {
 
@@ -10470,7 +10470,7 @@ function bvhToTextures( bvh, boundsTexture, contentsTexture ) {
 
 }
 
-/** @import { Mesh, Material, Object3D } from 'three' */
+/** @import { Mesh, Material, Object3D } from './three.module.min.js' */
 
 const _positionVector = /*@__PURE__*/ new Vector3();
 const _normalVector = /*@__PURE__*/ new Vector3();

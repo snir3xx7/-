@@ -1,5 +1,5 @@
-import * as THREE from 'three';
-import { Brush, Evaluator, SUBTRACTION, INTERSECTION, ADDITION } from 'three-bvh-csg';
+import * as THREE from '../vendor/three.module.min.js';
+import { Brush, Evaluator, SUBTRACTION, INTERSECTION, ADDITION } from '../vendor/three-bvh-csg.module.js';
 
 // ── Constructive solid geometry (boolean modelling) ─────────────────────────
 // csg(base, [['-', geom, [x,y,z], [rx,ry,rz]], ['&', …], ['+', …]])
@@ -120,6 +120,18 @@ export const CART = {
     len: 29.7, caseLen: 19.15, seat: 10.6, primer: 2.2,
     casePts: [[0, 0], [0, 4.98], [0.9, 4.98], [1.1, 4.3], [1.9, 4.3], [2.3, 4.96], [19.15, 4.82], [19.15, 4.52], [3, 3.9], [3, 0]],
     bulletPts: [[0, 0], [0, 4.505], [8.5, 4.505], [11.5, 4.0], [14, 3.1], [16.2, 2.0], [17.3, 1.0], [17.6, 0]],
+  },
+  // .45 ACP (11.43×23): case 22.8, OAL 32.4, rim Ø 12.19, bullet Ø 11.48 (230 gr FMJ)
+  acp45: {
+    len: 32.4, caseLen: 22.8, seat: 15.9, primer: 2.6,
+    casePts: [[0, 0], [0, 6.1], [1.2, 6.1], [1.4, 5.2], [2.4, 5.2], [2.9, 6.05], [22.8, 6.0], [22.8, 5.72], [3.5, 5.3], [3.5, 0]],
+    bulletPts: [[0, 0], [0, 5.74], [9, 5.74], [12, 5.15], [14.5, 3.9], [16, 2.3], [16.5, 0]],
+  },
+  // .380 ACP (9×17): case 17.3, OAL 25.0, rim Ø 9.5, bullet Ø 9.02
+  acp380: {
+    len: 25.0, caseLen: 17.3, seat: 13.7, primer: 2.2,
+    casePts: [[0, 0], [0, 4.75], [0.9, 4.75], [1.1, 4.1], [1.9, 4.1], [2.3, 4.75], [17.3, 4.7], [17.3, 4.45], [3, 3.9], [3, 0]],
+    bulletPts: [[0, 0], [0, 4.51], [5.5, 4.51], [8, 3.9], [10, 2.6], [11.1, 1.2], [11.3, 0]],
   },
   // 5.56×45 mm NATO: case 44.7, OAL 57.4, bullet Ø 5.70
   r556: {

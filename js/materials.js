@@ -1,4 +1,4 @@
-import * as THREE from 'three';
+import * as THREE from '../vendor/three.module.min.js';
 
 // ── Procedural textures ─────────────────────────────────────────────────────
 // ExtrudeGeometry gives the side faces UVs equal to the shape's x/y in mm, so a
@@ -33,7 +33,7 @@ function mmTexture(paint, { normal = false, strength = 2.2 } = {}) {
 }
 
 const GRIP_PANEL = [[-44, -64], [-61, -112], [-117, -112], [-104, -72], [-97, -52], [-50, -52]];
-function gripStipple(g) {
+function gripStipple(g, GRIP_PANEL) {
   g.fillStyle = 'rgb(128,128,128)'; g.fillRect(MM.x0, MM.y0, MM.x1 - MM.x0, MM.y1 - MM.y0);
   // fine polymer grain everywhere
   for (let i = 0; i < 26000; i++) { const v = 120 + Math.random() * 16; g.fillStyle = `rgb(${v},${v},${v})`; g.fillRect(MM.x0 + Math.random() * 220, MM.y0 + Math.random() * 160, 0.25, 0.25); }
@@ -56,7 +56,7 @@ function slideGrain(g) {    // fine horizontal machining marks for the slide's r
 export function createMaterials() {
   const std = (o) => new THREE.MeshStandardMaterial(o);
   const phys = (o) => new THREE.MeshPhysicalMaterial(o);
-  const gripN = mmTexture(gripStipple, { normal: true, strength: 2.6 });
+  const gripN = mmTexture(g => gripStipple(g, GRIP_PANEL), { normal: true, strength: 2.6 });
   const slideR = mmTexture(slideGrain); slideR.colorSpace = THREE.NoColorSpace;
   return {
     slide:   phys({ color: 0x3a3c41, metalness: 0.62, roughness: 0.42, roughnessMap: slideR, clearcoat: 0.18, clearcoatRoughness: 0.5 }),
@@ -77,6 +77,32 @@ export function createMaterials() {
     coyote:  std({ color: 0x7a6447, metalness: 0.0, roughness: 0.85 }),
     green:   std({ color: 0x48642a, metalness: 0.0, roughness: 0.6 }),
   };
+}
+
+// Stippled polymer frame for a grip panel of a given outline (mm, side view)
+export function polymerFrame(panel, color = 0x2a2b2e) {
+  const n = mmTexture(g => gripStipple(g, panel), { normal: true, strength: 2.6 });
+  return new THREE.MeshPhysicalMaterial({ color, metalness: 0.0, roughness: 0.68, normalMap: n, normalScale: new THREE.Vector2(0.9, 0.9), sheen: 0.35, sheenRoughness: 0.7, sheenColor: new THREE.Color(0x3a3a3a) });
+}
+// Grip panels: walnut with diamond checkering, or black checkered plastic
+export function gripPanelMaterial(kind) {
+  const wood = kind === 'wood';
+  const col = mmTexture(g => {
+    g.fillStyle = wood ? '#5a2e17' : '#1c1c1e'; g.fillRect(MM.x0, MM.y0, MM.x1 - MM.x0, MM.y1 - MM.y0);
+    if (wood) for (let i = 0; i < 900; i++) {   // grain: long wavy streaks
+      const y = MM.y0 + Math.random() * 160, x = MM.x0 + Math.random() * 220, l = 20 + Math.random() * 60, v = Math.random();
+      g.strokeStyle = v < .5 ? `rgba(30,12,4,${.15 + Math.random() * .3})` : `rgba(150,80,40,${.1 + Math.random() * .2})`;
+      g.lineWidth = 0.15 + Math.random() * 0.5; g.beginPath(); g.moveTo(x, y);
+      g.bezierCurveTo(x + l / 3, y + (Math.random() - .5) * 4, x + 2 * l / 3, y + (Math.random() - .5) * 4, x + l, y + (Math.random() - .5) * 3); g.stroke();
+    }
+  });
+  col.colorSpace = THREE.SRGBColorSpace; col.rotation = 0;
+  const nrm = mmTexture(g => {           // diamond checkering height field
+    g.fillStyle = 'rgb(128,128,128)'; g.fillRect(MM.x0, MM.y0, MM.x1 - MM.x0, MM.y1 - MM.y0);
+    g.strokeStyle = 'rgb(40,40,40)'; g.lineWidth = 0.35;
+    for (let k = -400; k < 400; k += 1.6) { g.beginPath(); g.moveTo(k, MM.y0); g.lineTo(k + 160 * 0.6, MM.y1); g.stroke(); g.beginPath(); g.moveTo(k, MM.y1); g.lineTo(k + 160 * 0.6, MM.y0); g.stroke(); }
+  }, { normal: true, strength: 3 });
+  return new THREE.MeshPhysicalMaterial({ color: 0xffffff, map: col, normalMap: nrm, normalScale: new THREE.Vector2(0.8, 0.8), metalness: 0, roughness: wood ? 0.5 : 0.7, clearcoat: wood ? 0.45 : 0, clearcoatRoughness: 0.4 });
 }
 
 // A photo-studio environment: dim room + soft boxes and strip lights, so metal

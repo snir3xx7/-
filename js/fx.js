@@ -1,4 +1,4 @@
-import * as THREE from 'three';
+import * as THREE from '../vendor/three.module.min.js';
 
 // All motion here runs on the *simulation* clock (ms) so slow-motion stays physically
 // consistent: velocities in m/s are numerically equal to mm/ms, g = 0.00981 mm/ms².

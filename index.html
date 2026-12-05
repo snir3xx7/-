@@ -2,7 +2,17 @@
 <html lang="he" dir="rtl">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#17130d">
+<meta name="color-scheme" content="light dark">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="מעבדת נשקים">
+<meta name="format-detection" content="telephone=no">
+<link rel="manifest" href="./manifest.webmanifest">
+<link rel="icon" href="./icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="./icon-192.png">
 <title>מדריך נשקים · מעבדת רנטגן וירי</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Heebo:wght@400;500;700;900&family=JetBrains+Mono:wght@500;700&display=swap" rel="stylesheet">
@@ -23,6 +33,15 @@ button{font:inherit;color:inherit;cursor:pointer}
 .brand b{font-weight:900;font-size:26px}
 .brand b em{font-style:normal;color:var(--hot)}
 .guns{display:flex;gap:6px;flex-wrap:wrap;margin-inline-start:auto}
+@media(max-width:900px){.guns{flex-wrap:nowrap;overflow-x:auto;max-width:100%;margin-inline-start:0;padding-bottom:4px;scrollbar-width:none;-webkit-overflow-scrolling:touch}.guns::-webkit-scrollbar{display:none}.chip{flex:0 0 auto;white-space:nowrap}}
+/* touch: no callouts / selection / double-tap zoom on the controls and the 3D stage */
+.stage,.stage *{-webkit-user-select:none;user-select:none;-webkit-touch-callout:none}
+button,select,.chip,.seg button,input[type=range]{touch-action:manipulation;-webkit-tap-highlight-color:transparent}
+.stage>canvas{touch-action:none}
+body{padding-left:env(safe-area-inset-left);padding-right:env(safe-area-inset-right)}
+@media(orientation:landscape) and (max-height:520px){.stage{height:86vh;min-height:0}.stage .inset{display:none}.tools{top:70px}.tools button{font-size:10.5px;padding:4px 6px}}
+#fallback{display:none;position:fixed;inset:0;z-index:60;background:#17130d;color:#ecdfc4;padding:32px;font-weight:700;line-height:1.6;text-align:center;place-items:center}
+#fallback.on{display:grid}
 .chip{border:1.5px solid var(--line);background:transparent;padding:6px 12px;font-weight:700;font-size:14px;clip-path:polygon(8px 0,100% 0,100% calc(100% - 8px),calc(100% - 8px) 100%,0 100%,0 8px)}
 .chip.on{background:var(--ink);color:var(--bg);border-color:var(--ink)}
 .chip i{font-style:normal;font-size:10px;font-weight:500;margin-inline-start:6px;opacity:.7}
@@ -168,9 +187,9 @@ body.immersive .hud,body.immersive .phasebig,body.immersive #tFull{display:none}
 @media(max-width:700px){.tools{top:78px;left:10px;gap:4px}.tools button{font-size:10.5px;padding:4px 6px}.hand span{font-size:11px;padding:2px 6px}.labels span{font-size:10.5px;padding:2px 5px}}
 @media (prefers-reduced-motion:reduce){.hand i{animation:none}.stage.xray::after{animation:none}}
 </style>
-<script type="importmap">{"imports":{"three":"./vendor/three.module.min.js","three/addons/":"./vendor/jsm/","three-mesh-bvh":"./vendor/three-mesh-bvh.module.js","three-bvh-csg":"./vendor/three-bvh-csg.module.js"}}</script>
 </head>
 <body>
+<div id="fallback"><div><div style="font-size:22px;margin-bottom:8px">הדפדפן לא תומך בתלת־ממד (WebGL2)</div><div id="fallbackMsg" style="font-weight:500;opacity:.85">נסה דפדפן מעודכן: Chrome, Edge, Firefox או Safari 15 ומעלה. ודא שהאצת החומרה מופעלת.</div></div></div>
 <div id="loading"><div><small>X-RAY · LIVE FIRE LAB</small>טוען מעבדה…</div></div>
 <div class="wrap">
  <header class="top">
@@ -269,6 +288,20 @@ body.immersive .hud,body.immersive .phasebig,body.immersive #tFull{display:none}
 
  <p class="foot">הדמיה חינוכית. כל החלקים מודלו מאפס במידות נומינליות פומביות. תנועת הקליע מחושבת ממודל בליסטי פנימי (לחץ מול זמן ואינטגרציה של F=p·A), והקינמטיקה של המחלק/נושא מכוילת לזמני מחזור מדודים. ייתכנו סטיות מכלי אמיתי. העמוד לא מחליף הדרכה מעשית עם מדריך ירי מוסמך.</p>
 </div>
+<script>
+// Runs before the module: no WebGL2 / no ES modules → explain instead of a blank page
+(function () {
+  var ok = false;
+  try { var c = document.createElement('canvas'); ok = !!(window.WebGL2RenderingContext && c.getContext('webgl2')); } catch (e) {}
+  if (!ok) { document.getElementById('fallback').className = 'on'; document.getElementById('loading').style.display = 'none'; }
+  window.addEventListener('error', function (e) {
+    if (document.getElementById('loading').classList.contains('off')) return;
+    document.getElementById('fallbackMsg').textContent = 'שגיאה בטעינה: ' + (e.message || e);
+    document.getElementById('fallback').className = 'on';
+  });
+})();
+</script>
+<script nomodule>document.getElementById('fallback').className = 'on';</script>
 <script type="module" src="./js/main.js"></script>
 </body>
 </html>

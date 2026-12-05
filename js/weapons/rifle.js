@@ -1,4 +1,4 @@
-import * as THREE from 'three';
+import * as THREE from '../../vendor/three.module.min.js';
 import { profile, rod, tube, lathe, springGeom, setLen, cartridge, CART, ease, seg, clamp, lerp } from '../geom.js';
 import { solveBallistics } from '../ballistics.js';
 

@@ -1,4 +1,4 @@
-import * as THREE from 'three';
+import * as THREE from '../vendor/three.module.min.js';
 import { OrbitControls } from '../vendor/jsm/controls/OrbitControls.js';
 import { EffectComposer } from '../vendor/jsm/postprocessing/EffectComposer.js';
 import { RenderPass } from '../vendor/jsm/postprocessing/RenderPass.js';
@@ -8,7 +8,7 @@ import { createMaterials, SYS, studioEnvironment } from './materials.js';
 import { XRay } from './xray.js';
 import { FX, Target, Audio } from './fx.js';
 import { lathe, CART } from './geom.js';
-import { createPistol } from './weapons/pistol.js';
+import { createPistol, PISTOL_SPECS } from './weapons/pistol.js';
 import { createRifle } from './weapons/rifle.js';
 
 const $ = s => document.querySelector(s), $$ = s => [...document.querySelectorAll(s)];
@@ -82,12 +82,20 @@ const fx = new FX(scene);
 const audio = new Audio();
 fx.onCaseLand = () => audio.tink();
 
-const weapons = { pistol: createPistol(M, xr), rifle: createRifle(M, xr) };
-const flyGeo = { pistol: lathe(CART.p9.bulletPts), rifle: lathe(CART.r556.bulletPts) };
-const targets = { pistol: new Target(500), rifle: new Target(1000) };
-const FLOOR = { pistol: -140, rifle: -185 };
-const states = {};
-for (const [k, w] of Object.entries(weapons)) states[k] = { mag: w.capacity, chambered: true, locked: false, dustOpen: false, auto: false, magOut: 0, magIn: true, cocked: true };
+// weapons are built lazily on first selection (CSG + textures take time on phones)
+const MAKERS = { ...Object.fromEntries(Object.keys(PISTOL_SPECS).map(k => [k, () => createPistol(M, xr, k)])), rifle: () => {
+  const w = createRifle(M, xr); return Object.assign(w, { kind: 'rifle', floor: -185, cart: CART.r556, cal: 5.7 }); } };
+const weapons = {}, states = {}, targets = {}, flyGeo = {};
+function getWeapon(k) {
+  if (!weapons[k]) {
+    const w = weapons[k] = MAKERS[k]();
+    xr.setMode(renderMode);
+    states[k] = { mag: w.capacity, chambered: true, locked: false, dustOpen: false, auto: false, magOut: 0, magIn: true, cocked: true, safe: false };
+    targets[k] = new Target(w.kind === 'rifle' ? 1000 : 500);
+    flyGeo[k] = lathe(w.cart.bulletPts);
+  }
+  return weapons[k];
+}
 
 const mount = new THREE.Group(); scene.add(mount);
 let W, st, wid, target;
@@ -102,6 +110,7 @@ let manualOn = false, grab = null, springBack = null, shake = 0;
 // 'auto': real time while looking at the pistol normally; smart slow motion in X-ray / cutaway
 const smartOn = () => speedSel === 'smart' || (speedSel === 'auto' && renderMode !== 'normal');
 function rateAt(t) {
+  if (sim.ctx && (sim.ctx.mode === 'cock' || sim.ctx.mode === 'decock')) return 0.025;   // a thumb, not an explosion
   if (speedSel === 'auto' && !smartOn()) return 1;
   if (speedSel !== 'smart' && speedSel !== 'auto') return +speedSel;
   if (!sim.ctx || sim.ctx.mode !== 'fire') return 0.06;
@@ -118,7 +127,7 @@ function rateAt(t) {
 const idleRate = () => smartOn() ? 0.08 : speedSel === 'auto' ? 1 : +speedSel;
 
 // ── UI construction ─────────────────────────────────────────────────────────
-const GUNS = [['pistol', 'אקדח 9 מ״מ', '9×19'], ['rifle', 'רובה M4', '5.56']];
+const GUNS = [...Object.entries(PISTOL_SPECS).map(([k, p]) => [k, p.short, p.chip]), ['rifle', 'רובה M4', '5.56']];
 $('#guns').innerHTML = GUNS.map(([k, n, c]) => `<button class="chip" data-w="${k}">${n}<i class="mono">${c}</i></button>`).join('');
 $$('#guns .chip').forEach(b => b.onclick = () => selectWeapon(b.dataset.w));
 
@@ -153,16 +162,17 @@ function fmtT(t) {
 function selectWeapon(k) {
   if (wid === k) return;
   if (target) scene.remove(target.group);
-  wid = k; W = weapons[k]; st = states[k]; target = targets[k];
+  W = getWeapon(k); wid = k; st = states[k]; target = targets[k];
   mount.clear(); mount.add(W.root);
   mount.position.copy(W.grip); W.root.position.copy(W.grip).negate();
   target.group.position.set(W.targetDist, 0, 0); scene.add(target.group);
-  fx.clearCasings(); fx.setFloor(FLOOR[k]);
-  shadowFloor.position.y = FLOOR[k]; ground.position.y = FLOOR[k];
+  fx.clearCasings(); fx.setFloor(W.floor);
+  shadowFloor.position.y = W.floor; ground.position.y = W.floor;
   $$('#guns .chip').forEach(b => b.classList.toggle('on', b.dataset.w === k));
   sim.ctx = null; sim.done = true; lastShot = null; recoils = [];
   xr.setHighlight(null);
   explodeTo = 0; for (const w of Object.values(weapons)) w.explode = 0; $('#tExplode').classList.remove('on');
+  applyFinish();
   buildSide(); buildLabels(); setView(view, true); drawInset(); updateAmmo(); setupTicks(); updateReloadBtn();
 }
 
@@ -176,9 +186,9 @@ function setView(v, reset) {
   controls.enabled = !range;
   if (range) {
     // shooter's eye behind the sights (sight line ≈ 20 mm above the bore on the pistol, ≈ 60 mm on the M4)
-    camera.fov = W.id === 'rifle' ? 16 : 22;
-    if (W.id === 'rifle') camera.position.set(-640, 54, 0); else camera.position.set(-720, 26, 0);
-    controls.target.set(W.targetDist, W.id === 'rifle' ? 54 : 26, 0);
+    camera.fov = W.kind === 'rifle' ? 16 : 22;
+    if (W.kind === 'rifle') camera.position.set(-640, 54, 0); else camera.position.set(-720, 26, 0);
+    controls.target.set(W.targetDist, W.kind === 'rifle' ? 54 : 26, 0);
     camera.lookAt(controls.target); camera.updateMatrixWorld();
   } else {
     camera.fov = 32;
@@ -211,7 +221,7 @@ function isolate(k) {
 // ── Ammo HUD ───────────────────────────────────────────────────────────────
 function updateAmmo() {
   const n = st.magIn ? st.mag : 0, cap = W.capacity;
-  const status = !st.magIn ? 'NO MAGAZINE' : st.locked ? 'SLIDE/BOLT LOCKED' : st.cocked === false ? 'UNCOCKED' : st.auto && W.cyclicAuto ? 'AUTO' : 'SEMI';
+  const status = st.safe ? 'SAFE' : !st.magIn ? 'NO MAGAZINE' : st.locked ? 'SLIDE/BOLT LOCKED' : st.cocked === false ? 'UNCOCKED' : st.auto && W.cyclicAuto ? 'AUTO' : 'SEMI';
   $('#ammo').innerHTML = `<b>${st.magIn ? n : '—'}<span style="display:inline;font-size:16px"> + ${st.chambered ? 1 : 0}</span></b><span>${status}</span><div class="pips">${Array.from({ length: cap }, (_, i) => `<i class="${i < n ? '' : 'x'}"></i>`).join('')}</div>`;
 }
 function toast(msg, ms = 1800) {
@@ -222,21 +232,26 @@ function toast(msg, ms = 1800) {
 const buzz = (ms) => { try { navigator.vibrate?.(ms); } catch {} };
 
 // ── Finishes ───────────────────────────────────────────────────────────────
+// polymer pistols: slide colour + frame colour; steel pistols: the whole gun
 const FINISHES = [
-  { name: 'שחור', slide: [0x3a3c41, 0.62, 0.42], frame: 0x2a2b2e },
-  { name: 'חול (FDE)', slide: [0x3a3c41, 0.62, 0.42], frame: 0x8f7a5a },
-  { name: 'ירוק זית', slide: [0x3a3c41, 0.62, 0.42], frame: 0x515a3b },
-  { name: 'כסוף', slide: [0xc3c6cc, 0.95, 0.24], frame: 0x2a2b2e },
+  { name: 'שחור', slide: [0x3a3c41, 0.62, 0.42], frame: 0x2a2b2e, steel: [0x2b2d31, 0.7, 0.38] },
+  { name: 'חול (FDE)', slide: [0x3a3c41, 0.62, 0.42], frame: 0x8f7a5a, steel: [0x8f7a5a, 0.1, 0.6] },
+  { name: 'ירוק זית', slide: [0x3a3c41, 0.62, 0.42], frame: 0x515a3b, steel: [0x515a3b, 0.1, 0.6] },
+  { name: 'כסוף', slide: [0xc3c6cc, 0.95, 0.24], frame: 0x2a2b2e, steel: [0xc3c6cc, 0.95, 0.26] },
 ];
 let finishI = 0;
-function setFinish(i) {
-  finishI = i % FINISHES.length; const f = FINISHES[finishI];
-  M.slide.color.setHex(f.slide[0]); M.slide.metalness = f.slide[1]; M.slide.roughness = f.slide[2];
-  M.polymer.color.setHex(f.frame);
-  // the cutaway uses clipped copies of these materials: keep them in step
-  W?.root.traverse(o => { const d = o.userData; if (d.mats?.cut && d.mats.cut !== d.base && (d.base === M.slide || d.base === M.polymer)) d.mats.cut.copy(d.base), d.mats.cut.clippingPlanes = [xr.plane], d.mats.cut.side = THREE.FrontSide; });
+function applyFinish() {
+  const f = FINISHES[finishI], fm = W.finishMats;
   $('#finName').textContent = f.name;
+  $('#tFinish').hidden = !fm;
+  if (!fm) return;
+  const set = (m, [c, me, ro]) => { m.color.setHex(c); m.metalness = me; m.roughness = ro; };
+  set(fm.slide, fm.polymer ? f.slide : f.steel);
+  if (fm.polymer) fm.frame.color.setHex(f.frame); else set(fm.frame, f.steel);
+  // the cutaway uses clipped copies of these materials: keep them in step
+  W.root.traverse(o => { const d = o.userData; if (d.mats?.cut && d.mats.cut !== d.base && (d.base === fm.slide || d.base === fm.frame)) { d.mats.cut.copy(d.base); d.mats.cut.clippingPlanes = [xr.plane]; d.mats.cut.side = THREE.FrontSide; } });
 }
+function setFinish(i) { finishI = i % FINISHES.length; applyFinish(); }
 $('#tFinish').onclick = () => setFinish(finishI + 1);
 
 // ── Exploded view ──────────────────────────────────────────────────────────
@@ -291,11 +306,11 @@ function setImmersive(on) {
 }
 $('#tFull').onclick = () => setImmersive(true);
 $('#iExit').onclick = () => setImmersive(false);
-$('#iMag').onclick = () => { if (W.id === 'pistol' && st.magIn && (st.mag < W.capacity || st.locked)) reload(); else if (W.id === 'pistol' && st.magIn) dropMag(); else reload(); };
+$('#iMag').onclick = () => { if (W.kind === 'pistol' && st.magIn && (st.mag < W.capacity || st.locked)) reload(); else if (W.kind === 'pistol' && st.magIn) dropMag(); else reload(); };
 document.addEventListener('fullscreenchange', () => { if (!document.fullscreenElement && document.body.classList.contains('immersive')) setImmersive(false); });
 
 // ── Cycle control ──────────────────────────────────────────────────────────
-function restCtx() { return { mode: 'rest', mag: st.mag, chambered: st.chambered, locked: st.locked, dustOpen: st.dustOpen, auto: st.auto && W.cyclicAuto, magIn: st.magIn, cocked: st.cocked }; }
+function restCtx() { return { mode: 'rest', mag: st.mag, chambered: st.chambered, locked: st.locked, dustOpen: st.dustOpen, auto: st.auto && W.cyclicAuto, magIn: st.magIn, cocked: st.cocked, safe: st.safe }; }
 function updateReloadBtn() { $('#reload').textContent = st.magIn ? 'החלפת מחסנית' : 'הכנס מחסנית'; }
 
 function startCycle(ctx) {
@@ -310,18 +325,29 @@ function pullTrigger() {
   if (sim.ctx && !sim.done) return;
   if (manualOn) return;
   if (W.explode > 0.01) { toast('האקדח מפורק. הרכב אותו קודם (כפתור "פירוק")'); return; }
-  if (W.id === 'pistol') {
+  if (W.kind === 'pistol') {
+    const hammer = W.firing === 'hammer', da = W.trig === 'DASA' && !st.cocked;
+    if (st.safe) { startCycle({ ...restCtx(), mode: 'dry', strikerFall: false }); toast('נצרת האגודל פעילה. לחץ עליה כדי לעבור ל"אש"'); return; }
     if (st.locked) { startCycle({ ...restCtx(), mode: 'dry', strikerFall: false }); toast('המחלק פתוח, ולכן ההדק מנותק. שחרר את המחלק דרך עצר המחלק או משיכה קלה לאחור'); return; }
-    if (!st.cocked) { startCycle({ ...restCtx(), mode: 'dry', strikerFall: false }); toast('הנוקר לא דרוך, ולכן ההדק "מת". משוך את המחלק לאחור כדי לדרוך'); return; }
-    if (!st.chambered) { startCycle({ ...restCtx(), mode: 'dry', strikerFall: true }); toast('קליק. בית הבליעה ריק. משוך את המחלק לאחור והזן כדור'); return; }
+    if (!st.cocked && !da) {
+      startCycle({ ...restCtx(), mode: 'dry', strikerFall: false });
+      toast(hammer ? 'הפטיש למטה, ובפעולה יחידה ההדק לא דורך אותו. לחץ על הפטיש כדי לדרוך, או משוך את המחלק' : 'הנוקר לא דרוך, ולכן ההדק "מת". משוך את המחלק לאחור כדי לדרוך');
+      return;
+    }
+    if (!st.chambered) {
+      startCycle({ ...restCtx(), mode: 'dry', strikerFall: true, da });
+      toast(da ? 'קליק בפעולה כפולה. בית הבליעה ריק, וההדק דרך ושחרר את הפטיש בעצמו. משוך את המחלק כדי להזין' : 'קליק. בית הבליעה ריק. משוך את המחלק לאחור והזן כדור');
+      return;
+    }
     const feeds = st.magIn && st.mag > 0, lockBack = st.magIn && st.mag === 0;
-    const ctx = { mode: 'fire', mag: st.mag, chambered: true, feeds, lockBack, magIn: st.magIn, cocked: true, chain: false };
+    const ctx = { mode: 'fire', mag: st.mag, chambered: true, feeds, lockBack, magIn: st.magIn, cocked: true, da, chain: false };
+    if (da) toast('פעולה כפולה (DA): ההדק דורך את הפטיש ואז משחרר אותו', 1500);
     lastShot = { ctx: { ...ctx }, state: { ...st } };
     startCycle(ctx); return;
   }
   if (st.locked || !st.chambered) {
     startCycle({ ...restCtx(), mode: 'dry' });
-    toast(W.id === 'pistol' ? 'אין כדור בבית הבליעה, והמחלק פתוח. החלף מחסנית (R)' : 'אין כדור בבית הבליעה, והבריח פתוח. החלף מחסנית (R)');
+    toast(W.kind === 'pistol' ? 'אין כדור בבית הבליעה, והמחלק פתוח. החלף מחסנית (R)' : 'אין כדור בבית הבליעה, והבריח פתוח. החלף מחסנית (R)');
     return;
   }
   const ctx = { mode: 'fire', mag: st.mag, chambered: true, feeds: st.mag > 0, lockBack: st.mag === 0, dustOpen: st.dustOpen, auto: st.auto && W.cyclicAuto, chain: false };
@@ -334,13 +360,15 @@ function endCycle() {
   if (c.mode === 'fire') {
     st.chambered = c.feeds; st.dustOpen = true;
     if (c.feeds) st.mag = c.mag - 1; else if (st.magIn) st.mag = 0;
-    st.locked = W.id === 'pistol' ? !!c.lockBack : !c.feeds;
-    st.cocked = !st.locked;
+    st.locked = W.kind === 'pistol' ? !!c.lockBack : !c.feeds;
+    st.cocked = W.firing === 'hammer' ? true : !st.locked;
   } else if (c.mode === 'release') {
     const feeds = st.magIn && st.mag > 0;
     if (feeds) st.mag -= 1;
     st.chambered = feeds; st.locked = false; st.cocked = true;
   } else if (c.mode === 'dry' && c.strikerFall) st.cocked = false;
+  else if (c.mode === 'decock') st.cocked = false;
+  else if (c.mode === 'cock') st.cocked = true;
   updateAmmo();
   if (c.mode === 'fire' && c.auto && triggerHeld && st.chambered && c.release == null) {
     const ctx = { mode: 'fire', mag: st.mag, chambered: true, feeds: st.mag > 0, lockBack: st.mag === 0, dustOpen: true, auto: true, chain: true };
@@ -358,7 +386,7 @@ function reload() {
   if (reloading || manualOn || (sim.ctx && !sim.done)) return;
   audio.ensure(); reloading = true; sim.ctx = null;
   const t0 = performance.now(), D = 420;
-  const pistol = W.id === 'pistol';
+  const pistol = W.kind === 'pistol';
   const insertOnly = !st.magIn;
   if (!insertOnly) audio.click(0.3, 1500);
   st.magIn = true;
@@ -482,18 +510,18 @@ function handleEvent(ev) {
     case 'sear': audio.click(0.18, 4200); break;
     case 'dryclick': audio.click(0.25, 3800); break;
     case 'deadtrigger': audio.click(0.06, 1800); break;
-    case 'shot': audio.shot(W.id, rate); break;
+    case 'shot': audio.shot(W.kind, rate); break;
     case 'muzzle': {
       const pos = W.muzzleWorld(new THREE.Vector3()), dir = W.boreDir(new THREE.Vector3());
-      fx.muzzleFlash(pos, dir, W.id === 'rifle' ? 1.25 : 0.8);
+      fx.muzzleFlash(pos, dir, W.kind === 'rifle' ? 1.25 : 0.8);
       recoils.push(simClock);
-      if (rate > 0.3) { shake = W.id === 'rifle' ? 2.2 : 3.2; buzz(W.id === 'rifle' ? 22 : 35); }
-      const sd = W.id === 'rifle' ? 0.00035 : 0.0011;
+      if (rate > 0.3) { shake = W.kind === 'rifle' ? 2.2 : 3.2; buzz(W.kind === 'rifle' ? 22 : 35); }
+      const sd = W.kind === 'rifle' ? 0.00035 : 0.0011;
       const gauss = () => (Math.random() + Math.random() + Math.random() - 1.5) * 1.15;
       const d = dir.clone(); d.y += gauss() * sd; d.z += gauss() * sd; d.normalize();
       const dist = (W.targetDist - pos.x) / d.x;
-      const cal = W.id === 'rifle' ? 5.7 : 9;
-      fx.launchBullet(flyGeo[W.id], M.copper, pos, d, W.ball.vMuzzle, dist, p => {
+      const cal = W.cal;
+      fx.launchBullet(flyGeo[wid], M.copper, pos, d, W.ball.vMuzzle, dist, p => {
         const hit = target.addHit(p, cal);
         $('#score').textContent = `${hit.score ? hit.score : 'MISS'} · ${target.hits.length}`;
         drawInset(); audio.hit();
@@ -512,8 +540,10 @@ function handleEvent(ev) {
     case 'gasvent': fx.ventGas(W.gasWorld(_v), _d.set(0, 0.2, 1)); break;
     case 'bufferhit': audio.clank(0.12); break;
     case 'battery': audio.clank(0.3); break;
-    case 'lockback': audio.clank(0.35); toast(W.id === 'pistol' ? 'המחסנית ריקה. עצר המחלק השאיר את המחלק פתוח' : 'המחסנית ריקה. עצר הבריח השאיר את הבריח פתוח'); break;
+    case 'lockback': audio.clank(0.35); toast(W.kind === 'pistol' ? 'המחסנית ריקה. עצר המחלק השאיר את המחלק פתוח' : 'המחסנית ריקה. עצר הבריח השאיר את הבריח פתוח'); break;
     case 'reset': audio.click(0.2, 5200); break;
+    case 'decock': audio.clank(0.18); buzz(12); toast('הפטיש ירד בבטחה. הירייה הבאה תהיה בפעולה כפולה (DA)', 2000); break;
+    case 'cocked': audio.click(0.3, 2600); toast('הפטיש דרוך. הירייה הבאה בפעולה יחידה (SA)', 1500); break;
   }
 }
 
@@ -543,6 +573,7 @@ cv.addEventListener('pointerdown', e => {
   audio.ensure();
   if (act === 'rack') {
     if (busy()) return;
+    if (st.safe) { toast('נצרת האגודל נועלת גם את המחלק. הורד אותה קודם'); return; }
     scene.updateMatrixWorld(true);
     const [a, b] = W.slideAxis(), pa = toScreen(a, r), pb = toScreen(b, r);
     const d = pb.clone().sub(pa), pxmm = d.length() / 10;
@@ -556,14 +587,35 @@ cv.addEventListener('pointerdown', e => {
     grab = { id: e.pointerId, trigger: true };
     cv.setPointerCapture(e.pointerId);
     triggerHeld = true; pullTrigger();
+  } else { downAt = null; doAction(act); }
+}, { capture: true });
+
+function doAction(act) {
+  if (false) {
   } else if (act === 'slidestop') {
     if (st.locked) releaseSlide(); else toast('עצר המחלק מורם רק כשהמחלק נשאר פתוח');
     downAt = null;
   } else if (act === 'magcatch') {
     if (st.magIn) dropMag(); else toast('אין מחסנית. לחץ על "הכנס מחסנית" (R)');
     downAt = null;
+  } else if (act === 'hammer') {
+    downAt = null;
+    if (busy()) return;
+    if (st.locked) toast('המחלק פתוח, והפטיש כבר דרוך');
+    else if (st.cocked) toast('הפטיש כבר דרוך. ' + (W.safety === 'decocker' ? 'כדי להוריד אותו בבטחה, לחץ על מפרק הפטיש שעל המחלק' : 'לחיצה על ההדק תירה'));
+    else { audio.click(0.2, 2200); startCycle({ ...restCtx(), mode: 'cock' }); }
+  } else if (act === 'safety') {
+    downAt = null;
+    if (busy()) return;
+    if (!st.cocked && !st.safe) toast('בדגם הזה אפשר להפעיל נצרה רק כשהפטיש דרוך');
+    else { st.safe = !st.safe; audio.click(0.25, 3000); updateAmmo(); toast(st.safe ? 'נצור: הצלב והמחלק נעולים' : 'אש: הנצרה למטה', 1200); }
+  } else if (act === 'decock') {
+    downAt = null;
+    if (busy()) return;
+    if (!st.cocked || st.locked) toast('הפטיש כבר למטה');
+    else { audio.click(0.25, 2200); startCycle({ ...restCtx(), mode: 'decock' }); }
   }
-}, { capture: true });
+}
 
 cv.addEventListener('pointermove', e => {
   if (grab && grab.id === e.pointerId && !grab.trigger) {
@@ -667,8 +719,27 @@ new ResizeObserver(resize).observe(stage);
 // ── Main loop ──────────────────────────────────────────────────────────────
 let last = performance.now(), frame = 0;
 const aim = { y: 0, p: 0 };
+// ── Adaptive quality: keep the frame rate up on weak phones / laptops ───────
+const PR_MAX = Math.min(devicePixelRatio, COARSE ? 2 : 1.75);
+const perf = { acc: 0, n: 0, pr: PR_MAX, settled: 0 };
+function adapt(dtRaw) {
+  if (document.hidden || dtRaw > 250) return;          // tab switches are not slowness
+  perf.acc += dtRaw; perf.n++;
+  if (perf.n < 60) return;
+  const avg = perf.acc / perf.n; perf.acc = perf.n = 0;
+  if (avg > 38 && (useAO || perf.pr > 1)) {            // < ~26 fps: AO first, then resolution
+    if (useAO) useAO = false; else perf.pr = Math.max(1, perf.pr - 0.25);
+    renderer.setPixelRatio(perf.pr); resize(); perf.settled = 0;
+  } else if (avg < 17 && perf.pr < PR_MAX && ++perf.settled > 3) {
+    perf.pr = Math.min(PR_MAX, perf.pr + 0.25); renderer.setPixelRatio(perf.pr); resize(); perf.settled = 0;
+  }
+}
+// GPU reset (mobile background tabs, driver hiccups): reload cleanly instead of a black canvas
+renderer.domElement.addEventListener('webglcontextlost', e => { e.preventDefault(); toast('הגרפיקה אופסה. טוען מחדש…', 3000); setTimeout(() => location.reload(), 1200); });
+
 function loop(now) {
   requestAnimationFrame(loop);
+  adapt(now - last);
   const realDt = Math.min(50, now - last); last = now; frame++;
   let simDt = 0;
   if (sim.ctx && sim.playing) {
@@ -703,7 +774,7 @@ function loop(now) {
   if (view === 'range') { aim.y += (-ndc.x * 0.045 - aim.y) * 0.15; aim.p += (ndc.y * 0.03 - aim.p) * 0.15; }
   else { aim.y = aim.p = 0; }
   mount.rotation.set(0, aim.y, aim.p + flip);
-  mount.position.set(W.grip.x - flip * (W.id === 'rifle' ? 40 : 60), W.grip.y, W.grip.z);
+  mount.position.set(W.grip.x - flip * (W.kind === 'rifle' ? 40 : 60), W.grip.y, W.grip.z);
 
   fx.update(simDt, realDt);
   if (view !== 'range') controls.update();
@@ -760,6 +831,6 @@ selectWeapon('pistol');
 setRender('normal');
 resize();
 requestAnimationFrame(t => { last = t; loop(t); setTimeout(() => $('#loading').classList.add('off'), 250); });
-window.__lab = { toggleExplode, setFinish, setImmersive, dismissCoach, get manualOn() { return manualOn; }, composer, gtao, set useAO(v) { useAO = v; }, toScreen: (v) => toScreen(v, cv.getBoundingClientRect()), dropMag, releaseSlide,
+window.__lab = { perf, get useAO() { return useAO; }, doAction, toggleExplode, setFinish, setImmersive, dismissCoach, get manualOn() { return manualOn; }, composer, gtao, set useAO(v) { useAO = v; }, toScreen: (v) => toScreen(v, cv.getBoundingClientRect()), dropMag, releaseSlide,
   sim, weapons, get W() { return W; }, get st() { return st; }, setRender, selectWeapon, pullTrigger, releaseTrigger, reload, setView, camera, controls, fx, scene, renderer, xr,
   setT: (t) => { if (sim.ctx) { sim.t = t; sim.playing = false; } }, set speed(v) { speedSel = v; } };
