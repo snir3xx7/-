@@ -51,6 +51,24 @@ function gripStipple(g, GRIP_PANEL) {
 function slideGrain(g) {    // fine horizontal machining marks for the slide's roughness
   g.fillStyle = 'rgb(105,105,105)'; g.fillRect(MM.x0, MM.y0, MM.x1 - MM.x0, MM.y1 - MM.y0);
   for (let i = 0; i < 2400; i++) { const v = 85 + Math.random() * 45; g.strokeStyle = `rgba(${v},${v},${v},.7)`; g.lineWidth = 0.08 + Math.random() * 0.12; const y = MM.y0 + Math.random() * 160, x = MM.x0 + Math.random() * 220; g.beginPath(); g.moveTo(x, y); g.lineTo(x + 6 + Math.random() * 40, y); g.stroke(); }
+  // handling marks: oily fingerprints read glossier than the matte finish (darker = smoother)
+  const print = (cx, cy, rot) => {
+    g.save(); g.translate(cx, cy); g.rotate(rot); g.scale(1, 1.35);
+    for (let r = 1.2; r < 7.5; r += 0.42 + Math.random() * 0.08) {
+      g.strokeStyle = `rgba(55,55,55,${0.35 * (1 - r / 8)})`; g.lineWidth = 0.16;
+      g.beginPath(); g.ellipse(0, 0, r, r * 0.92, 0, Math.random() * 0.6, Math.PI * 2 - Math.random() * 0.6); g.stroke();
+    }
+    g.restore();
+  };
+  print(-112, 6, 0.4); print(-96, 3, -0.3); print(-60, 10, 0.9); print(-20, 4, 0.2); print(30, 8, -0.7);
+  // soft smudges + the slight polish where the hand racks the slide (rear serrations)
+  for (let i = 0; i < 18; i++) {
+    const x = MM.x0 + Math.random() * 220, y = MM.y0 + 80 + Math.random() * 80, r = 4 + Math.random() * 12, dark = Math.random() < 0.6;
+    const gr = g.createRadialGradient(x, y, 0, x, y, r); gr.addColorStop(0, dark ? 'rgba(60,60,60,.28)' : 'rgba(160,160,160,.22)'); gr.addColorStop(1, 'rgba(105,105,105,0)');
+    g.fillStyle = gr; g.fillRect(x - r, y - r, 2 * r, 2 * r);
+  }
+  const wear = g.createLinearGradient(-135, 0, -100, 0); wear.addColorStop(0, 'rgba(50,50,50,.45)'); wear.addColorStop(1, 'rgba(50,50,50,0)');
+  g.fillStyle = wear; g.fillRect(-135, MM.y0, 35, 160);
 }
 
 export function createMaterials() {

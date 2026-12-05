@@ -218,6 +218,7 @@ body.immersive .hud,body.immersive .phasebig,body.immersive #tFull{display:none}
 .gtools{position:absolute;top:10px;inset-inline-start:10px;z-index:4;display:flex;gap:5px;flex-wrap:wrap;align-items:center}
 .gtools button,.gclips .btn,.glab{border:1.5px solid var(--ink);background:var(--panel);font-weight:800;font-size:12.5px;padding:5px 10px}
 .gtools button.on{background:var(--ink);color:var(--bg)}
+.gtools select{border:1.5px solid var(--ink);background:var(--panel);color:var(--ink);font:inherit;font-weight:800;font-size:12.5px;padding:4px 6px;max-width:170px}
 .gview.nomodel .gtools,.gview.nomodel .ghint{display:none}
 .gtools [hidden]{display:none}
 #gStep{font-weight:900;color:var(--hot);font-size:13px}
@@ -381,6 +382,7 @@ body.immersive .hud,body.immersive .phasebig,body.immersive #tFull{display:none}
     <div class="gload"><span></span>טוען מודל…</div>
     <div class="gtools">
      <button id="gExplode">פירוק</button><button id="gAssemble">הרכבה</button><button id="gXray">רנטגן</button><button id="gReset">איפוס מבט</button>
+     <select id="gBg" aria-label="רקע"><option value="studio">רקע: סטודיו</option><option value="photo">רקע: סטודיו צילום 360°</option><option value="workshop">רקע: סדנה 360°</option><option value="desert">רקע: מדבר 360°</option></select>
      <span id="gStep" class="mono"></span>
     </div>
     <div class="gclips" id="gClips"></div>
@@ -419,6 +421,7 @@ body.immersive .hud,body.immersive .phasebig,body.immersive #tFull{display:none}
    <li><b>M60</b> מאת Kingy · CC BY-NC 4.0, לשימוש לא מסחרי בלבד</li>
    <li><b>M67 Grenade</b> מאת Sean Thomas · CC BY 4.0</li>
   </ul>
+  <p>רקעי ה־360° ותאורת המעבדה הם צילומי HDRI של <a href="https://polyhaven.com" target="_blank" rel="noopener">Poly Haven</a>, ברישיון CC0: Brown Photostudio 02 ו־Empty Workshop מאת Sergej Majboroda, ו־Goegap מאת Greg Zaal.</p>
   <p>מודלי המעבדה (חמשת האקדחים ורובה ה־M4 המכני) נבנו מאפס בקוד. הנתונים הטכניים לקוחים ממפרטי יצרן ומקורות פומביים.</p>
  </section>
 

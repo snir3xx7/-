@@ -111,8 +111,15 @@ async function getViewer() {
         $('#gStep').textContent = e > 0 && e < 1 ? `${i + 1}/${stepsOf(item).length}` : '';
         $('#gExplode').classList.toggle('on', to > 0);
       },
-      onState: s => { $('#gView').classList.toggle('loading', s === 'loading'); },
+      onState: s => {
+        if (s === 'loading' || s === 'ready' || s === 'error') $('#gView').classList.toggle('loading', s === 'loading');
+        if (s === 'bg-loading') $('#gView').classList.add('loading');
+        if (s === 'bg-ready' || s === 'bg-error') $('#gView').classList.remove('loading');
+        if (s === 'bg-error') { $('#gBg').value = 'studio'; $('#gStep').textContent = 'הרקע לא נטען'; }
+      },
     });
+    const saved = localStorage.getItem('guideBg');
+    if (saved && saved !== 'studio') { $('#gBg').value = saved; viewer.setBackdrop(saved).catch(() => {}); }
     return viewer;
   });
   return viewerP;
@@ -123,6 +130,11 @@ function markPart(i) {
   $('#gPick').textContent = p ? p.n : ''; $('#gPick').classList.toggle('on', !!p);
 }
 
+function realLen(it) {
+  const row = it.s.find(r => r[0] === 'אורך כולל');
+  const mm = row && parseFloat(String(row[1]).replace(/[^\d.]/g, ' ').trim().split(/\s+/)[0]);
+  return mm > 50 ? mm / 1000 : it.c === 'gren' ? 0.11 : it.c === 'pistol' || it.c === 'glock' || it.c === 'sw' ? 0.19 : 0.9;
+}
 async function select(id, push = true) {
   item = byId[id] || ITEMS[0]; cat = item.c;
   renderCats(); renderInfo();
@@ -140,7 +152,7 @@ async function select(id, push = true) {
   const v = await getViewer();
   if (item.id !== id && byId[id]) return;
   try {
-    await v.load({ ...M, f: './' + M.f, parts: item.m ? M.parts : [], steps: M.steps });
+    await v.load({ ...M, f: './' + M.f, parts: item.m ? M.parts : [], steps: M.steps, realLen: realLen(item.px ? byId[item.px] : item) });
   } catch (err) {
     // file missing / offline / blocked: show the silhouette and say so instead of an empty box
     console.warn('model failed', M.f, err);
@@ -177,6 +189,11 @@ root.addEventListener('click', e => {
     window.dispatchEvent(new CustomEvent('lab:select', { detail: item.lab }));
     $('#stage').scrollIntoView({ behavior: 'smooth', block: 'center' });
   }
+});
+$('#gBg').addEventListener('change', e => {
+  localStorage.setItem('guideBg', e.target.value);
+  $('#gStep').textContent = '';
+  viewer?.setBackdrop(e.target.value).catch(() => {});
 });
 $$('[data-go]').forEach(b => b.onclick = () => document.getElementById(b.dataset.go).scrollIntoView({ behavior: 'smooth', block: 'start' }));
 

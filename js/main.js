@@ -27,7 +27,16 @@ stage.prepend(renderer.domElement);
 const scene = new THREE.Scene();
 const pmrem = new THREE.PMREMGenerator(renderer);
 scene.environment = studioEnvironment(renderer); scene.environmentIntensity = 1.35;
-pmrem.dispose();
+// then swap in a photographed studio (HDRI, Poly Haven CC0): real soft boxes and room bounce in every reflection.
+// The synthetic studio stays if the file can't load (offline, or a host that won't serve .hdr).
+import('../vendor/jsm/loaders/HDRLoader.js').then(({ HDRLoader }) => new HDRLoader().loadAsync('./hdri/brown_photostudio_02_1k.hdr'))
+  .then(tex => {
+    tex.mapping = THREE.EquirectangularReflectionMapping;
+    scene.environment = pmrem.fromEquirectangular(tex).texture; scene.environmentIntensity = 1.1;
+    scene.environmentRotation.set(0, -0.6, 0);
+    tex.dispose(); pmrem.dispose();
+  })
+  .catch(() => pmrem.dispose());
 // backdrop gradients (opaque canvas: needed by the post-processing chain)
 const gradTex = (stops) => {
   const c = document.createElement('canvas'); c.width = 4; c.height = 512; const g = c.getContext('2d');
