@@ -44,8 +44,11 @@ if [ ! -x "$VENV/bin/python" ] || ! "$VENV/bin/python" -c 'import fastapi, uvico
   say "  פייתון: $PY ($("$PY" --version 2>&1))"
   read -r -p "להתקין? (y/n) " ans
   if [ "$ans" != "y" ] && [ "$ans" != "Y" ]; then say "בוטל. דבר לא הותקן."; exit 1; fi
+  rm -rf "$VENV"
   "$PY" -m venv "$VENV" || { say "יצירת הסביבה נכשלה."; read -r -p "Enter" _; exit 1; }
-  "$VENV/bin/python" -m pip install --disable-pip-version-check -q -r requirements.txt || { say "ההתקנה נכשלה (בדוק חיבור לאינטרנט)."; read -r -p "Enter" _; exit 1; }
+    # only ready-made packages (wheels): never compile from source, never install Rust or compilers
+  "$VENV/bin/python" -m pip install --disable-pip-version-check --only-binary=:all: -r requirements.txt || {
+    rm -rf "$VENV"; say "ההתקנה נכשלה (בדוק חיבור לאינטרנט). לא הותקן דבר מחוץ לתיקייה."; read -r -p "Enter" _; exit 1; }
 fi
 
 if ! command -v ffmpeg >/dev/null 2>&1 && [ ! -x /opt/homebrew/bin/ffmpeg ] && [ ! -x /usr/local/bin/ffmpeg ]; then
