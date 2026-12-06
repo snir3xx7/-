@@ -1,0 +1,1183 @@
+"""HTTP API + static UI for the local studio. Run with:  python -m backend.app"""
+import json
+import os
+import secrets
+import shutil
+import signal
+import threading
+import time
+from pathlib import Path
+from typing import Any, Dict, List, Optional
+
+from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTextResponse, RedirectResponse, Response
+from pydantic import BaseModel
+
+from . import (approvals, bridge, comfy, config, db, editor, exports, jobs, llm, media, mlx_adapter, orchestrator,
+               pipeline, planner, projects, security, skills, syscheck, tools)
+
+app = FastAPI(title="אולפן הפקה AI", docs_url=None, redoc_url=None, openapi_url=None)
+TOKEN = ""
+
+
+# ---------------------------------------------------------------- security middleware
+
+@app.middleware("http")
+async def guard(request: Request, call_next):
+    port = config.PORT
+    host = request.headers.get("host", "")
+    if host not in security.allowed_hosts(port):
+        return PlainTextResponse("Host not allowed", status_code=403)
+    path = request.url.path
+    if path.startswith("/api/"):
+        tok = request.cookies.get(security.COOKIE) or request.headers.get("x-studio-token") or ""
+        if not tok or not secrets.compare_digest(tok, TOKEN):
+            return JSONResponse({"error": "נדרש סשן מקומי. פתח את האולפן דרך Start-Studio."}, status_code=401)
+        if request.method not in ("GET", "HEAD", "OPTIONS"):
+            origin = request.headers.get("origin")
+            if origin not in security.allowed_origins(port):
+                security.audit("unknown", "request.blocked_origin", path, {"origin": origin}, ok=False)
+                return JSONResponse({"error": "בקשה ממקור לא מורשה נחסמה"}, status_code=403)
+    resp = await call_next(request)
+    resp.headers["X-Frame-Options"] = "DENY"
+    resp.headers["X-Content-Type-Options"] = "nosniff"
+    resp.headers["Referrer-Policy"] = "no-referrer"
+    resp.headers["Content-Security-Policy"] = ("default-src 'self'; img-src 'self' data: blob:; media-src 'self' blob:; "
+                                               "style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'; "
+                                               "frame-ancestors 'none'")
+    return resp
+
+
+def err(status: int, msg: str):
+    raise HTTPException(status_code=status, detail=msg)
+
+
+@app.exception_handler(projects.NotFound)
+async def _nf(_, e):
+    return JSONResponse({"error": f"לא נמצא: {e}"}, status_code=404)
+
+
+@app.exception_handler(projects.Conflict)
+async def _cf(_, e):
+    return JSONResponse({"error": str(e)}, status_code=409)
+
+
+@app.exception_handler(security.PathError)
+async def _pe(_, e):
+    security.audit("user", "path.blocked", "", {"error": str(e)}, ok=False)
+    return JSONResponse({"error": str(e)}, status_code=400)
+
+
+@app.exception_handler(ValueError)
+async def _ve(_, e):
+    return JSONResponse({"error": str(e)}, status_code=400)
+
+
+@app.exception_handler(tools.ToolError)
+async def _te(_, e):
+    return JSONResponse({"error": str(e), "kind": e.kind}, status_code=422)
+
+
+@app.exception_handler(HTTPException)
+async def _he(_, e):
+    return JSONResponse({"error": e.detail}, status_code=e.status_code)
+
+
+# ---------------------------------------------------------------- session / system
+
+@app.get("/launch")
+def launch(token: str = ""):
+    if not token or not secrets.compare_digest(token, TOKEN):
+        return HTMLResponse("<h3 dir=rtl>קישור הפתיחה אינו תקף. הפעל מחדש את Start-Studio.</h3>", status_code=401)
+    r = RedirectResponse("/", status_code=303)
+    r.set_cookie(security.COOKIE, TOKEN, httponly=True, samesite="strict", path="/")
+    return r
+
+
+@app.get("/api/session")
+def session():
+    return {"ok": True, "data_dir": str(config.DATA_DIR), "url": f"http://127.0.0.1:{config.PORT}",
+            "llm": llm.status(), "approval_mode": config.load_settings()["approval_mode"]}
+
+
+@app.post("/api/shutdown")
+def shutdown():
+    security.audit("user", "server.shutdown", "")
+    threading.Timer(0.5, lambda: os.kill(os.getpid(), signal.SIGTERM)).start()
+    return {"ok": True, "he": "השרת נכבה. אפשר לסגור את הלשונית."}
+
+
+@app.get("/api/system/check")
+def system_check():
+    return syscheck.full_check()
+
+
+@app.get("/api/settings")
+def get_settings():
+    return config.load_settings()
+
+
+ALLOWED_SETTINGS = {"comfyui", "llm", "cloud", "mlx", "tools", "queue", "approval_mode", "uploads", "allowed_folders",
+                    "video_engine"}
+
+
+@app.patch("/api/settings")
+def patch_settings(body: Dict[str, Any]):
+    bad = set(body) - ALLOWED_SETTINGS
+    if bad:
+        err(400, "הגדרות לא מוכרות: " + ", ".join(bad))
+    if "approval_mode" in body and body["approval_mode"] not in ("milestones", "concept_test_roughcut", "auto"):
+        err(400, "מצב אישור לא חוקי")
+    if "mlx" in body and body["mlx"].get("command"):
+        envs = syscheck.mlx_envs()
+        allowed = {os.path.join(e["bin"], c) for e in envs for c in e["commands"]}
+        if body["mlx"]["command"] not in allowed:
+            err(400, "אפשר לבחור רק פקודת MLX שנמצאה בבדיקת המערכת")
+    if "tools" in body:
+        for name, p in body["tools"].items():
+            if name not in ("ffmpeg", "ffprobe") or (p and p not in tools.find_all(name)):
+                err(400, "אפשר לבחור רק התקנה שנמצאה בבדיקה")
+    if "comfyui" in body and body["comfyui"].get("url"):
+        from urllib.parse import urlparse
+        if urlparse(body["comfyui"]["url"]).hostname not in ("127.0.0.1", "localhost"):
+            err(400, "כתובת ComfyUI חייבת להיות מקומית (127.0.0.1)")
+    if "llm" in body and body["llm"].get("base_url"):
+        from urllib.parse import urlparse
+        host = urlparse(body["llm"]["base_url"]).hostname
+        if host not in ("127.0.0.1", "localhost") and not config.load_settings()["cloud"].get("enabled"):
+            err(400, "כתובת מודל לא מקומית דורשת הפעלה מפורשת של מסלול הענן")
+    if "allowed_folders" in body:
+        for f in body["allowed_folders"]:
+            if not os.path.isabs(f) or not os.path.isdir(f) or os.path.realpath(f) in ("/", str(Path.home())):
+                err(400, f"תיקייה לא מתאימה: {f}")
+    if "queue" in body:
+        hc = int(body["queue"].get("heavy_concurrency", 1))
+        if not 1 <= hc <= 4:
+            err(400, "רנדר כבד במקביל: 1–4")
+    s = config.save_settings(body)
+    tools._filters_cache = None
+    security.audit("user", "settings.update", ",".join(body.keys()))
+    return s
+
+
+@app.post("/api/connections/test/{name}")
+def test_connection(name: str):
+    if name == "comfyui":
+        return comfy.test_connection()
+    if name == "mlx":
+        return mlx_adapter.test_connection()
+    if name == "llm":
+        return llm.status()
+    if name == "ffmpeg":
+        try:
+            rc, out, _ = tools.run([tools.ffmpeg(), "-version"], timeout=10)
+            return {"ok": rc == 0, "version": out.splitlines()[0]}
+        except tools.ToolError as e:
+            return {"ok": False, "error": str(e)}
+    err(404, "כלי לא מוכר")
+
+
+# ---------------------------------------------------------------- projects
+
+class NewProject(BaseModel):
+    name: str
+
+
+@app.get("/api/projects")
+def list_projects():
+    return projects.list_all()
+
+
+@app.post("/api/projects")
+def new_project(body: NewProject):
+    name = body.name.strip()[:120]
+    if not name:
+        err(400, "שם חסר")
+    return projects.create(name)
+
+
+@app.get("/api/projects/{pid}")
+def get_project(pid: str):
+    doc = projects.get(pid)
+    doc["_timing"] = projects.timing_report(doc)
+    return doc
+
+
+class DocPatch(BaseModel):
+    section: str
+    value: Any
+    base_version: Optional[int] = None
+    label: Optional[str] = None
+
+
+EDITABLE_SECTIONS = {"brief", "script", "continuity", "name", "approval_mode", "music_sections", "music_map",
+                     "lyrics", "timeline", "workflow_id"}
+
+
+@app.patch("/api/projects/{pid}")
+def patch_project(pid: str, body: DocPatch):
+    if body.section not in EDITABLE_SECTIONS:
+        err(400, "סעיף לא ניתן לעריכה ישירה")
+    with projects.project_lock(pid):
+        doc = projects.clone_doc(projects.get(pid))
+        if body.section == "brief":
+            doc["brief"].update({k: v for k, v in body.value.items() if k != "source"})
+            doc["brief"]["source"] = "user"
+        elif body.section == "script":
+            doc["script"].update(body.value)
+            doc["script"]["source"] = "user"
+        elif body.section == "continuity":
+            old = {k["id"]: k for k in doc.get("continuity", [])}
+            new = body.value
+            for k in new:
+                o = old.get(k.get("id"))
+                if o and o.get("locked") and k.get("locked") and k.get("text") != o.get("text"):
+                    err(409, "דגש נעול — בטל נעילה לפני שינוי")
+            removed = [o for i, o in old.items() if o.get("locked") and i not in {k.get("id") for k in new}]
+            if removed:
+                err(409, "אי אפשר למחוק דגש נעול")
+            doc["continuity"] = new
+        elif body.section == "name":
+            doc["name"] = str(body.value)[:120]
+        elif body.section == "approval_mode":
+            if body.value not in ("milestones", "concept_test_roughcut", "auto"):
+                err(400, "מצב לא חוקי")
+            doc["approval_mode"] = body.value
+        elif body.section == "music_sections":
+            m = doc.get("music") or {}
+            secs = body.value
+            dur = (m.get("analysis") or {}).get("duration") or 0
+            for s in secs:
+                if not (0 <= s["start"] < s["end"] <= dur + 0.01):
+                    err(400, "גבולות מקטע לא חוקיים")
+                s["label_source"] = s.get("label_source") or "user"
+            m["analysis"]["sections"] = secs
+            doc["music"] = m
+        elif body.section == "music_map":
+            doc["music"]["map"] = body.value
+        elif body.section == "lyrics":
+            doc.setdefault("music", {})["lyrics"] = str(body.value)
+        elif body.section == "timeline":
+            tl = body.value
+            old = doc.get("timeline") or {}
+            oldv = {c["id"]: c for c in old.get("video", [])}
+            for c in tl.get("video", []):
+                o = oldv.get(c["id"])
+                if o and o.get("locked") and c.get("locked") and json.dumps(o, sort_keys=True) != json.dumps(c, sort_keys=True):
+                    err(409, f"הקליפ {c['shot_id']} נעול בציר הזמן")
+            editor.retime(tl)
+            doc["timeline"] = tl
+        elif body.section == "workflow_id":
+            doc["workflow_id"] = body.value
+        return projects.save(pid, doc, body.label or f"עריכת {body.section}", "user", body.base_version)
+
+
+class ItemPatch(BaseModel):
+    patch: Dict[str, Any]
+    base_version: Optional[int] = None
+
+
+@app.patch("/api/projects/{pid}/items/{coll}/{iid}")
+def patch_item(pid: str, coll: str, iid: str, body: ItemPatch):
+    if coll not in ("shots", "characters", "scenes", "references", "takes"):
+        err(400, "אוסף לא מוכר")
+    if coll == "takes":
+        allowed = {"user_approved", "user_note"}
+        if set(body.patch) - allowed:
+            err(400, "בטייק אפשר לשנות רק אישור/הערה")
+    with projects.project_lock(pid):
+        doc = projects.clone_doc(projects.get(pid))
+        projects.update_item(doc, coll, iid, dict(body.patch))
+        if coll == "shots" and "selected_take" in body.patch:
+            s = projects.find(doc, "shots", iid)
+            t = next((t for t in doc["takes"] if t["id"] == body.patch["selected_take"]), None)
+            if body.patch["selected_take"] and (not t or t["shot_id"] != iid):
+                err(400, "הטייק לא שייך לשוט")
+            s["status"] = "take_selected" if t else s.get("status")
+        lab = f"{coll}/{iid}: " + ", ".join(body.patch.keys())
+        return projects.save(pid, doc, lab, "user", body.base_version)
+
+
+@app.post("/api/projects/{pid}/items/{coll}")
+def add_item(pid: str, coll: str, body: Dict[str, Any]):
+    if coll not in ("shots", "characters", "scenes"):
+        err(400, "אוסף לא מוכר")
+    with projects.project_lock(pid):
+        doc = projects.clone_doc(projects.get(pid))
+        if coll == "shots":
+            n = max([s["n"] for s in doc["shots"]] or [0]) + 1
+            base = {"id": f"S{n:02d}", "n": n, "order": n, "duration": float(body.get("duration") or 3),
+                    "frame_size": "Medium shot", "angle": "Eye level", "camera_move": "Static",
+                    "lighting": "Soft key light", "composition": "", "action": body.get("action", ""),
+                    "action_en": body.get("action_en", ""), "audio": "", "character_ids": [], "ref_ids": [],
+                    "model_target": "generic-video", "status": "planned", "priority": 5, "locked": False,
+                    "takes": [], "selected_take": None, "prompt": None, "source": "user", "notes": ""}
+        elif coll == "characters":
+            base = {"id": db.new_id("c"), "kind": body.get("kind", "character"), "name": body.get("name", "דמות"),
+                    "look": "", "wardrobe": "", "props": "", "constants": [], "ref_ids": [], "shots": [],
+                    "locked": False, "source": "user"}
+        else:
+            base = {"id": db.new_id("sc"), "title": body.get("title", "סצנה"), "location": "", "time": "",
+                    "action": "", "emotion": "", "sound": "", "transition": "חיתוך נקי", "shots": [], "locked": False}
+        doc[coll].append(base)
+        return projects.save(pid, doc, f"הוספת {coll}", "user")
+
+
+class Confirm(BaseModel):
+    confirm: bool = False
+
+
+@app.post("/api/projects/{pid}/items/{coll}/{iid}/delete")
+def delete_item(pid: str, coll: str, iid: str, body: Confirm):
+    if not body.confirm:
+        err(400, "מחיקה דורשת אישור מפורש")
+    with projects.project_lock(pid):
+        doc = projects.clone_doc(projects.get(pid))
+        it = projects.find(doc, coll, iid)
+        if it.get("locked"):
+            err(409, "פריט נעול")
+        doc[coll] = [x for x in doc[coll] if x["id"] != iid]
+        if coll == "shots":
+            for i, s in enumerate(sorted(doc["shots"], key=lambda x: x.get("order", 0)), 1):
+                s["order"] = i
+        return projects.save(pid, doc, f"מחיקת {coll}/{iid} (שחזור אפשרי מגרסה קודמת)", "user")
+
+
+class Reorder(BaseModel):
+    order: List[str]
+
+
+@app.post("/api/projects/{pid}/shots/reorder")
+def reorder(pid: str, body: Reorder):
+    with projects.project_lock(pid):
+        doc = projects.clone_doc(projects.get(pid))
+        ids = [s["id"] for s in doc["shots"]]
+        if sorted(ids) != sorted(body.order):
+            err(400, "רשימה לא תואמת")
+        for s in doc["shots"]:
+            new = body.order.index(s["id"]) + 1
+            if s.get("locked") and s.get("order") != new:
+                err(409, f"{s['id']} נעול — מיקומו לא משתנה")
+            s["order"] = new
+        return projects.save(pid, doc, "שינוי סדר שוטים", "user")
+
+
+@app.get("/api/projects/{pid}/versions")
+def versions(pid: str):
+    return projects.versions(pid)
+
+
+@app.get("/api/projects/{pid}/versions/{v}")
+def version(pid: str, v: int):
+    old = projects.version_doc(pid, v)
+    cur = projects.get(pid)
+    return {"doc": old, "diff_to_current": projects.diff_summary(old, cur)}
+
+
+@app.post("/api/projects/{pid}/versions/{v}/restore")
+def restore(pid: str, v: int):
+    security.audit("user", "project.restore", pid, {"version": v})
+    return projects.restore(pid, v)
+
+
+# ---------------------------------------------------------------- uploads & files
+
+REF_ROLES = {"object", "character", "lighting", "style", "location", "color", "composition", "motion"}
+
+
+@app.post("/api/projects/{pid}/upload")
+async def upload(pid: str, file: UploadFile = File(...), role: str = Form("auto")):
+    projects.get(pid)
+    name = security.sanitize_filename(file.filename or "file")
+    ext = os.path.splitext(name)[1].lower()
+    kind = security.kind_for_ext(ext)
+    if not kind:
+        err(415, f"סוג קובץ לא נתמך: {ext or 'ללא סיומת'}")
+    limit = int(config.load_settings()["uploads"]["max_mb"]) * 1024 * 1024
+    sub = {"image": "refs", "video": "media", "audio": "audio", "text": "media"}[kind]
+    d = projects.assets_dir(pid, sub)
+    stem, e = os.path.splitext(name)
+    dst = security.safe_join(d, name)
+    i = 1
+    while dst.exists():
+        dst = security.safe_join(d, f"{stem}-{i}{e}")
+        i += 1
+    total = 0
+    fd = os.open(str(dst), os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o644)
+    try:
+        with os.fdopen(fd, "wb") as f:
+            while True:
+                chunk = await file.read(1024 * 1024)
+                if not chunk:
+                    break
+                total += len(chunk)
+                if total > limit:
+                    raise OverflowError
+                f.write(chunk)
+    except OverflowError:
+        dst.unlink(missing_ok=True)
+        security.audit("user", "upload.too_large", name, {"limit_mb": limit // 1048576}, ok=False)
+        err(413, f"הקובץ גדול מהמגבלה ({limit // 1048576}MB). אפשר לשנות בהגדרות.")
+    meta: Dict[str, Any] = {"size": total}
+    thumb = None
+    if kind in ("image", "video", "audio"):
+        try:
+            meta.update(media.probe(dst))
+        except tools.ToolError as ex:
+            dst.unlink(missing_ok=True)
+            err(422, f"הקובץ לא נקרא כ{ {'image': 'תמונה', 'video': 'וידאו', 'audio': 'אודיו'}[kind]}: {ex}")
+        if kind == "image" and not meta.get("width"):
+            dst.unlink(missing_ok=True)
+            err(422, "התמונה לא נקראה")
+        if kind == "video" and not meta.get("has_video"):
+            dst.unlink(missing_ok=True)
+            err(422, "אין ערוץ וידאו בקובץ")
+        if kind == "audio" and not meta.get("has_audio"):
+            dst.unlink(missing_ok=True)
+            err(422, "אין ערוץ אודיו בקובץ")
+        try:
+            tdir = projects.assets_dir(pid, "thumbs")
+            tp = tdir / (dst.stem + "_thumb.jpg")
+            if kind == "image":
+                media.image_thumb(dst, tp)
+                thumb = str(tp.relative_to(projects.project_dir(pid)))
+            elif kind == "video":
+                media.frame_at(dst, min(1.0, (meta.get("duration") or 0) / 3), tp)
+                thumb = str(tp.relative_to(projects.project_dir(pid)))
+        except tools.ToolError:
+            pass
+    rel = str(dst.relative_to(projects.project_dir(pid)))
+
+    created: Dict[str, str] = {}
+
+    def mut(doc):
+        a = projects.add_asset(doc, rel, kind, name, "upload", meta)
+        created["id"] = a["id"]
+        a["thumb"] = thumb
+        r_role = role
+        if r_role == "auto":
+            r_role = {"image": "style", "audio": "song", "video": "footage"}.get(kind, "")
+        if kind == "image":
+            doc["references"].append({"id": db.new_id("r_"), "asset_id": a["id"], "role": r_role if r_role in REF_ROLES
+                                      else "style", "match": {}, "avoid": "", "notes": "", "shot_ids": [],
+                                      "used_visually": False, "created": db.now()})
+        if kind == "audio" and r_role in ("song", "soundtrack"):
+            doc["music"] = {**(doc.get("music") or {}), "asset_id": a["id"], "analysis": None,
+                            "map": [], "kind": "song"}
+        if kind == "audio" and r_role in ("vo", "sfx"):
+            tl = doc.get("timeline")
+            if tl is not None:
+                tl.setdefault("audio", []).append({"id": db.new_id("a_"), "asset_id": a["id"], "role": r_role,
+                                                   "start": 0.0, "in": 0.0, "dur": meta.get("duration") or 1,
+                                                   "volume": 1.0, "fade_in": 0.0, "fade_out": 0.0})
+    doc = projects.mutate(pid, mut, f"העלאה: {name}", "user")
+    aid = created.get("id")
+    security.audit("user", "upload", name, {"bytes": total, "kind": kind})
+    return {"asset_id": aid, "kind": kind, "meta": meta, "project": doc}
+
+
+@app.get("/api/data/{path:path}")
+def data_file(path: str):
+    if not path.startswith("projects/"):
+        err(403, "גישה רק לקבצי פרויקטים")
+    p = security.safe_join(config.DATA_DIR, path)
+    if not p.is_file():
+        err(404, "קובץ לא נמצא")
+    return FileResponse(str(p))
+
+
+# ---------------------------------------------------------------- references
+
+@app.post("/api/projects/{pid}/references/{rid}/compare")
+def ref_compare(pid: str, rid: str):
+    doc = projects.get(pid)
+    ref = projects.find(doc, "references", rid)
+    rows = []
+    labels = {"color": "צבע", "lighting": "תאורה", "angle": "זווית", "composition": "קומפוזיציה", "pace": "קצב",
+              "character": "מראה דמות"}
+    for k, lab in labels.items():
+        if ref.get("match", {}).get(k):
+            rows.append({"attribute": lab, "how": {
+                "color": "פלטת הצבע של הרפרנס נכנסת לשדה color בפרומפט ולהשוואת צבע בעריכה",
+                "lighting": "שוטים מקושרים מקבלים 'Match lighting reference' בשדה התאורה",
+                "angle": "זווית המצלמה בשוטים המקושרים תואמת לרפרנס",
+                "composition": "חלוקת הפריים והמיקום של הנושא לפי הרפרנס",
+                "pace": "משכי שוטים/קצב חיתוך לפי הרפרנס",
+                "character": "פרטי הדמות הקבועים נעולים בדף הדמות"}[k],
+                         "different": ref.get("avoid") or "—"})
+    asset = projects.find(doc, "assets", ref["asset_id"])
+    meta = asset.get("meta") or {}
+    stats = None
+    try:
+        stats = media.luma_stats(projects.asset_path(pid, asset), 0, 0.1) if asset["type"] == "image" else None
+    except Exception:
+        stats = None
+    return {"rows": rows, "measured": {"width": meta.get("width"), "height": meta.get("height"), **(stats or {})},
+            "used_visually": ref.get("used_visually", False),
+            "usage_he": "שימוש חזותי בפועל (נשלח כקלט תמונה למודל)" if ref.get("used_visually") else
+            "שימוש כתיאור טקסטואלי בלבד — אף מודל לא קיבל את התמונה עצמה"}
+
+
+# ---------------------------------------------------------------- prompts
+
+class PromptReq(BaseModel):
+    profile: Optional[str] = None
+    locked_words: Optional[List[str]] = None
+
+
+@app.post("/api/projects/{pid}/shots/{sid}/prompt")
+def make_prompt(pid: str, sid: str, body: PromptReq):
+    def mut(d):
+        s = projects.find(d, "shots", sid)
+        if s.get("locked"):
+            raise projects.Conflict(f"{sid} נעול")
+        if body.profile:
+            if body.profile not in planner.MODEL_PROFILES:
+                raise ValueError("פרופיל מודל לא מוכר")
+            s["model_target"] = body.profile
+        old = s.get("prompt")
+        if body.locked_words is not None and old is not None:
+            old["locked_words"] = body.locked_words
+        p = planner.build_prompt(d, s, s.get("model_target") or "generic-video")
+        hist = ((old or {}).get("history") or []) + ([{k: v for k, v in old.items() if k != "history"}] if old else [])
+        p["history"] = hist[-30:]
+        p["version"] = len(p["history"]) + 1
+        p["reason_he"] = "החלפת מודל יעד" if body.profile else "יצירה מחדש"
+        s["prompt"] = p
+    return projects.mutate(pid, mut, f"פרומפט {sid}", "user")
+
+
+class PromptEdit(BaseModel):
+    main: str
+    reason: str = ""
+
+
+@app.post("/api/projects/{pid}/shots/{sid}/prompt/edit")
+def edit_prompt(pid: str, sid: str, body: PromptEdit):
+    def mut(d):
+        s = projects.find(d, "shots", sid)
+        if s.get("locked"):
+            raise projects.Conflict(f"{sid} נעול")
+        old = s.get("prompt") or {}
+        missing = [w for w in old.get("locked_words") or [] if w.lower() not in body.main.lower()]
+        if missing:
+            raise ValueError("חסרות מילים נעולות: " + ", ".join(missing))
+        hist = (old.get("history") or []) + [{k: v for k, v in old.items() if k != "history"}]
+        new = dict(old)
+        new.update({"main": body.main, "history": hist[-30:], "version": len(hist) + 1,
+                    "reason_he": body.reason or "עריכה ידנית", "source": "user", "created": db.now()})
+        s["prompt"] = new
+    return projects.mutate(pid, mut, f"עריכת פרומפט {sid}", "user")
+
+
+@app.post("/api/projects/{pid}/shots/{sid}/prompt/restore/{v}")
+def restore_prompt(pid: str, sid: str, v: int):
+    def mut(d):
+        s = projects.find(d, "shots", sid)
+        if s.get("locked"):
+            raise projects.Conflict(f"{sid} נעול")
+        old = s.get("prompt") or {}
+        hist = old.get("history") or []
+        target = next((h for h in hist if h.get("version") == v), None)
+        if not target:
+            raise ValueError("גרסה לא קיימת")
+        new = dict(target)
+        new["history"] = (hist + [{k: x for k, x in old.items() if k != "history"}])[-30:]
+        new["version"] = len(new["history"]) + 1
+        new["reason_he"] = f"שחזור גרסה {v}"
+        s["prompt"] = new
+    return projects.mutate(pid, mut, f"שחזור פרומפט {sid} v{v}", "user")
+
+
+@app.get("/api/models/profiles")
+def profiles():
+    return planner.MODEL_PROFILES
+
+
+# ---------------------------------------------------------------- shot actions
+
+class ShotAction(BaseModel):
+    action: str
+    engine: Optional[str] = None
+    take_id: Optional[str] = None
+    count: int = 2
+    seed: Optional[int] = None
+    ab_variable: Optional[str] = None
+    params: Dict[str, Any] = {}
+
+
+@app.post("/api/projects/{pid}/shots/{sid}/action")
+def shot_action(pid: str, sid: str, body: ShotAction):
+    doc = projects.get(pid)
+    shot = projects.find(doc, "shots", sid)
+    a = body.action
+    if a in ("render", "alternatives", "ab_test") and shot.get("locked"):
+        err(409, f"{sid} נעול — לא שולחים לעיבוד שוט נעול")
+    if a == "render":
+        eng = body.engine or config.load_settings().get("video_engine") or ""
+        if eng not in pipeline.ENGINES:
+            err(400, "בחר מנוע: demo / footage / comfyui / mlx")
+        if eng == "comfyui" and not comfy.test_connection()["ok"]:
+            err(503, "ComfyUI לא זמין")
+        jid = jobs.enqueue(pid, "render_take", f"טייק {sid} ({eng})",
+                           {"shot_id": sid, "engine": eng, "seed": body.seed, "workflow_id": doc.get("workflow_id"),
+                            **{k: v for k, v in body.params.items() if k in ("fail_times",)}},
+                           heavy=eng in ("comfyui", "mlx", "demo"))
+        return {"job_id": jid}
+    if a == "alternatives":
+        def mut(d):
+            s = projects.find(d, "shots", sid)
+            base = planner.build_prompt(d, s, s.get("model_target") or "generic-video")
+            alts = list(base["variants"])
+            alts.append({"name": "קצב איטי", "text": base["main"] + " Slow, deliberate motion, longer hold.",
+                         "why_he": "אותו מפרט, הדגשת קצב איטי"})
+            s.setdefault("alternatives", []).append({"created": db.now(), "variants": alts[: max(2, body.count + 1)]})
+        return projects.mutate(pid, mut, f"חלופות ל־{sid}", "user")
+    if a == "ab_test":
+        if body.engine not in ("comfyui", "mlx"):
+            err(400, "מבחן A/B אפשרי רק עם מנוע רנדר אמיתי שתומך ב־Seed קבוע (ComfyUI ממופה או MLX)")
+        seed = body.seed or 1234
+        var = body.ab_variable or "prompt_variant"
+        j1 = jobs.enqueue(pid, "render_take", f"A/B {sid} A", {"shot_id": sid, "engine": body.engine, "seed": seed,
+                                                                "ab": "A", "ab_variable": var}, heavy=True)
+        j2 = jobs.enqueue(pid, "render_take", f"A/B {sid} B", {"shot_id": sid, "engine": body.engine, "seed": seed,
+                                                                "ab": "B", "ab_variable": var}, heavy=True)
+        return {"jobs": [j1, j2], "note_he": f"שינוי אחד בלבד: {var}; Seed קבוע {seed}"}
+    if a == "replace_take":
+        if shot.get("locked"):
+            err(409, f"{sid} נעול")
+        t = projects.find(doc, "takes", body.take_id)
+        if t["shot_id"] != sid:
+            err(400, "הטייק לא שייך לשוט")
+
+        def mut(d):
+            s = projects.find(d, "shots", sid)
+            s["selected_take"] = body.take_id
+            s["selection_reason"] = "נבחר ידנית"
+            s["status"] = "take_selected"
+        return projects.mutate(pid, mut, f"החלפת טייק {sid}", "user")
+    if a in ("lock", "unlock"):
+        return projects.mutate(pid, lambda d: projects.update_item(d, "shots", sid, {"locked": a == "lock"}),
+                               f"{'נעילת' if a == 'lock' else 'ביטול נעילת'} {sid}", "user")
+    err(400, "פעולה לא מוכרת")
+
+
+# ---------------------------------------------------------------- chat / orchestration
+
+class ChatIn(BaseModel):
+    text: str
+
+
+@app.get("/api/projects/{pid}/messages")
+def get_messages(pid: str):
+    return orchestrator.messages(pid)
+
+
+@app.post("/api/projects/{pid}/chat")
+def chat(pid: str, body: ChatIn):
+    projects.get(pid)
+    if not body.text.strip():
+        err(400, "הודעה ריקה")
+    return orchestrator.handle_chat(pid, body.text.strip()[:4000])
+
+
+@app.post("/api/projects/{pid}/messages/{mid}/apply")
+def apply_proposal(pid: str, mid: int):
+    return orchestrator.apply_proposal(pid, mid)
+
+
+@app.post("/api/projects/{pid}/plan")
+def plan_template(pid: str, body: Dict[str, Any]):
+    req = planner.parse_request(body.get("text", ""))
+    return orchestrator.plan(pid, {**req, "intent": "plan"}, force_template=bool(body.get("force_template")))
+
+
+@app.post("/api/projects/{pid}/prompts/regenerate")
+def regen_prompts(pid: str):
+    orchestrator.regenerate_prompts(pid)
+    return projects.get(pid)
+
+
+@app.get("/api/projects/{pid}/runs")
+def runs(pid: str):
+    rs = db.q("SELECT * FROM runs WHERE project_id=? ORDER BY created DESC LIMIT 30", (pid,))
+    for r in rs:
+        r["plan"] = db.jload(r["plan"], [])
+        r["tasks"] = db.q("SELECT * FROM tasks WHERE run_id=? ORDER BY created", (r["id"],))
+        for t in r["tasks"]:
+            t["output"] = db.jload(t["output"], None)
+            t["input"] = db.jload(t["input"], None)
+        r["handoffs"] = db.q("SELECT * FROM handoffs WHERE run_id=? ORDER BY created", (r["id"],))
+        for h in r["handoffs"]:
+            h["files"] = db.jload(h["files"], [])
+    return rs
+
+
+# ---------------------------------------------------------------- agents
+
+@app.get("/api/agents")
+def agents_list():
+    return {"agents": orchestrator.list_agents(), "tools": orchestrator.TOOL_CATALOG,
+            "limits": {"max_depth": orchestrator.MAX_DEPTH, "max_tasks": orchestrator.MAX_TASKS}}
+
+
+@app.post("/api/agents")
+def agent_create(body: Dict[str, Any]):
+    return orchestrator.save_agent(None, body)
+
+
+@app.patch("/api/agents/{aid}")
+def agent_update(aid: str, body: Dict[str, Any]):
+    cur = orchestrator.get_agent(aid)
+    if not cur:
+        err(404, "סוכן לא נמצא")
+    return orchestrator.save_agent(aid, {**cur, **body})
+
+
+@app.post("/api/agents/{aid}/duplicate")
+def agent_dup(aid: str):
+    cur = orchestrator.get_agent(aid)
+    if not cur:
+        err(404, "סוכן לא נמצא")
+    return orchestrator.save_agent(None, {**cur, "name": cur["name"] + " (עותק)"})
+
+
+@app.post("/api/agents/{aid}/delete")
+def agent_delete(aid: str, body: Confirm):
+    r = db.q1("SELECT builtin FROM agents WHERE id=?", (aid,))
+    if not r:
+        err(404, "סוכן לא נמצא")
+    if r["builtin"]:
+        err(400, "סוכן מובנה אפשר רק להשבית")
+    if not body.confirm:
+        err(400, "נדרש אישור")
+    db.x("DELETE FROM agents WHERE id=?", (aid,))
+    return {"ok": True}
+
+
+# ---------------------------------------------------------------- music / video analysis
+
+class AssetRef(BaseModel):
+    asset_id: str
+    threshold: float = 0.3
+
+
+@app.post("/api/projects/{pid}/music/analyze")
+def music_analyze(pid: str, body: AssetRef):
+    doc = projects.get(pid)
+    a = projects.find(doc, "assets", body.asset_id)
+    if a["type"] not in ("audio", "video"):
+        err(400, "נדרש קובץ אודיו")
+
+    def mut(d):
+        d["music"] = {**(d.get("music") or {}), "asset_id": a["id"]}
+    projects.mutate(pid, mut, "בחירת שיר", "user")
+    return {"job_id": jobs.enqueue(pid, "analyze_audio", f"ניתוח {a['filename']}", {"asset_id": a["id"]})}
+
+
+@app.post("/api/projects/{pid}/music/board")
+def music_board(pid: str, body: Dict[str, Any]):
+    doc = projects.get(pid)
+    if not (doc.get("music") or {}).get("analysis"):
+        err(400, "אין ניתוח שיר")
+    return orchestrator.plan(pid, {"intent": "plan", "raw": "מפת בימוי לפי השיר", "from_music": True,
+                                   "shots": body.get("min_shots", 5)})
+
+
+@app.post("/api/projects/{pid}/video/analyze")
+def video_analyze(pid: str, body: AssetRef):
+    doc = projects.get(pid)
+    a = projects.find(doc, "assets", body.asset_id)
+    if a["type"] != "video":
+        err(400, "נדרש קובץ וידאו")
+    return {"job_id": jobs.enqueue(pid, "analyze_video", f"ניתוח {a['filename']}",
+                                   {"asset_id": a["id"], "threshold": body.threshold})}
+
+
+# ---------------------------------------------------------------- timeline / production
+
+@app.post("/api/projects/{pid}/timeline/build")
+def timeline_build(pid: str):
+    doc = projects.get(pid)
+    tl = editor.build_timeline(pid, doc)
+
+    def mut(d):
+        d["timeline"] = tl
+    return projects.mutate(pid, mut, "בניית ציר זמן (עורך)", "agent:film_editor")
+
+
+@app.post("/api/projects/{pid}/timeline/preview")
+def timeline_preview(pid: str):
+    if not projects.get(pid).get("timeline"):
+        err(400, "אין ציר זמן")
+    return {"job_id": jobs.enqueue(pid, "render_preview", "תצוגה קלה", {})}
+
+
+class RenderReq(BaseModel):
+    aspect: Optional[str] = None
+
+
+@app.post("/api/projects/{pid}/timeline/render")
+def timeline_render(pid: str, body: RenderReq):
+    doc = projects.get(pid)
+    tl = doc.get("timeline")
+    if not tl:
+        err(400, "אין ציר זמן")
+    if body.aspect == "9:16" and tl.get("aspect") != "9:16":
+        nr = [c["shot_id"] for c in tl["video"] if not c.get("reframe_reviewed")]
+        if nr:
+            err(409, "לא אושר מסגור אנכי לשוטים: " + ", ".join(nr))
+    return {"job_id": jobs.enqueue(pid, "render_film", "ייצוא גרסה" + (" אנכית" if body.aspect == "9:16" else ""),
+                                   {"aspect": body.aspect or tl.get("aspect")}, heavy=True)}
+
+
+@app.post("/api/projects/{pid}/timeline/reframe-previews")
+def reframe_previews(pid: str):
+    doc = projects.get(pid)
+    if not doc.get("timeline"):
+        err(400, "אין ציר זמן")
+    return editor.reframe_previews(pid, doc, doc["timeline"])
+
+
+@app.post("/api/projects/{pid}/animatic")
+def animatic(pid: str, body: Dict[str, Any]):
+    return {"job_id": jobs.enqueue(pid, "animatic", "אנימטיק", {"use_clips": bool(body.get("use_clips"))})}
+
+
+class ProduceReq(BaseModel):
+    engine: str
+    workflow_id: Optional[str] = None
+    job_params: Dict[str, Any] = {}
+
+
+@app.post("/api/projects/{pid}/produce")
+def produce(pid: str, body: ProduceReq):
+    return pipeline.start(pid, body.engine, {"workflow_id": body.workflow_id, "job_params": body.job_params})
+
+
+@app.post("/api/projects/{pid}/produce/stop")
+def produce_stop(pid: str):
+    pipeline.stop(pid)
+    return projects.get(pid)["production"]
+
+
+@app.post("/api/projects/{pid}/produce/resume")
+def produce_resume(pid: str):
+    pipeline.resume(pid)
+    return projects.get(pid)["production"]
+
+
+@app.get("/api/engines")
+def engines():
+    return pipeline.ENGINES
+
+
+# ---------------------------------------------------------------- exports
+
+@app.get("/api/projects/{pid}/export/{kind}")
+def export(pid: str, kind: str):
+    doc = projects.get(pid)
+    projects.recompute_timing(doc)
+    fn = (doc["name"] or "project").replace(" ", "_")
+    if kind == "storyboard.html":
+        return HTMLResponse(exports.storyboard_html(pid, doc))
+    if kind == "shots.csv":
+        return Response(exports.shots_csv(doc), media_type="text/csv; charset=utf-8",
+                        headers={"Content-Disposition": f"attachment; filename*=UTF-8''shots.csv"})
+    if kind == "shots.json":
+        return Response(exports.shots_json(doc), media_type="application/json",
+                        headers={"Content-Disposition": "attachment; filename=shots.json"})
+    if kind == "prompts.md":
+        return Response(exports.prompts_md(doc), media_type="text/markdown; charset=utf-8",
+                        headers={"Content-Disposition": "attachment; filename=prompts.md"})
+    if kind == "timeline.json":
+        return Response(exports.timeline_json(doc), media_type="application/json",
+                        headers={"Content-Disposition": "attachment; filename=timeline.json"})
+    if kind == "edit.edl":
+        return Response(exports.edl(doc), media_type="text/plain",
+                        headers={"Content-Disposition": "attachment; filename=edit.edl"})
+    if kind == "backup.zip":
+        p = projects.backup_zip(pid)
+        return FileResponse(str(p), filename=p.name)
+    err(404, "ייצוא לא מוכר")
+
+
+# ---------------------------------------------------------------- jobs / approvals
+
+@app.get("/api/jobs")
+def jobs_list(project_id: Optional[str] = None):
+    js = jobs.list_jobs(project_id)
+    return {"jobs": js, "paused": config.load_settings()["queue"]["paused"]}
+
+
+@app.post("/api/jobs/{jid}/{action}")
+def job_action(jid: str, action: str):
+    if action == "cancel":
+        return jobs.cancel(jid)
+    if action == "retry":
+        return jobs.retry(jid)
+    if action in ("hold", "release"):
+        return jobs.hold(jid, action == "hold")
+    if action in ("up", "down"):
+        jobs.move(jid, -1 if action == "up" else 1)
+        return {"ok": True}
+    err(400, "פעולה לא מוכרת")
+
+
+@app.post("/api/queue/{action}")
+def queue_action(action: str):
+    if action not in ("pause", "resume"):
+        err(400, "פעולה לא מוכרת")
+    jobs.set_paused(action == "pause")
+    return {"paused": action == "pause"}
+
+
+@app.get("/api/approvals")
+def approvals_list(project_id: Optional[str] = None, status: Optional[str] = None):
+    return approvals.list_for(project_id, status)
+
+
+class Decide(BaseModel):
+    approve: bool
+    note: str = ""
+
+
+@app.post("/api/approvals/{aid}/decide")
+def approvals_decide(aid: str, body: Decide):
+    r = approvals.decide(aid, body.approve, body.note)
+    if r.get("kind") == "missing_take" and body.approve and r.get("project_id"):
+        pipeline.approve_review_takes(r["project_id"], r)
+    if r.get("project_id"):
+        threading.Thread(target=pipeline.advance, args=(r["project_id"],), daemon=True).start()
+    return r
+
+
+@app.get("/api/status")
+def production_status():
+    """Studio-wide 'production status' page data."""
+    out = []
+    for p in projects.list_all():
+        doc = projects.get(p["id"])
+        js = jobs.list_jobs(p["id"])
+        out.append({"id": p["id"], "name": p["name"], "production": doc.get("production"),
+                    "running": [j for j in js if j["status"] == "running"],
+                    "failed": [j for j in js if j["status"] == "failed"],
+                    "queued": len([j for j in js if j["status"] == "queued"]),
+                    "done": len([j for j in js if j["status"] == "succeeded"]),
+                    "pending_approvals": approvals.list_for(p["id"], "pending"),
+                    "recent_outputs": (doc.get("exports") or [])[-3:]})
+    return out
+
+
+# ---------------------------------------------------------------- comfy workflows
+
+class WorkflowIn(BaseModel):
+    name: str
+    workflow: Dict[str, Any]
+
+
+@app.post("/api/workflows")
+def wf_import(body: WorkflowIn):
+    desc = comfy.describe(body.workflow)
+    wid = db.new_id("wf_")
+    api = body.workflow.get("prompt") if comfy.detect_format(body.workflow) == "api_wrapped" else body.workflow
+    data = {"original": body.workflow, "format": desc["format"], "api": api if desc["format"] == "api" else None,
+            "mapping": desc.get("suggested_mapping") or {}, "mapping_confirmed": False}
+    db.x("INSERT INTO workflows(id,name,data,created) VALUES(?,?,?,?)", (wid, body.name[:80], db.jdump(data), db.now()))
+    security.audit("user", "workflow.import", wid, {"format": desc["format"], "nodes": len(desc["nodes"])})
+    return {"id": wid, **desc}
+
+
+@app.get("/api/workflows")
+def wf_list():
+    out = []
+    for r in db.q("SELECT * FROM workflows ORDER BY created DESC"):
+        d = db.jload(r["data"], {})
+        out.append({"id": r["id"], "name": r["name"], "format": d.get("format"), "mapping": d.get("mapping"),
+                    "mapping_confirmed": d.get("mapping_confirmed"), "describe": comfy.describe(d["original"])})
+    return out
+
+
+@app.get("/api/workflows/{wid}/original")
+def wf_original(wid: str):
+    r = db.q1("SELECT * FROM workflows WHERE id=?", (wid,))
+    if not r:
+        err(404, "לא נמצא")
+    return Response(json.dumps(db.jload(r["data"])["original"], ensure_ascii=False, indent=2),
+                    media_type="application/json", headers={"Content-Disposition": f"attachment; filename={wid}.json"})
+
+
+@app.patch("/api/workflows/{wid}/mapping")
+def wf_mapping(wid: str, body: Dict[str, Any]):
+    r = db.q1("SELECT * FROM workflows WHERE id=?", (wid,))
+    if not r:
+        err(404, "לא נמצא")
+    d = db.jload(r["data"], {})
+    if d.get("format") != "api":
+        err(400, "אפשר למפות רק workflow בפורמט API")
+    for k, v in body.items():
+        if k not in ("prompt", "negative", "seed", "width", "height", "image", "frames"):
+            err(400, f"שדה מיפוי לא מוכר: {k}")
+        if v and (str(v.get("node")) not in d["api"] or v.get("field") not in d["api"][str(v["node"])].get("inputs", {})):
+            err(400, f"השדה {v} לא קיים ב־workflow")
+    d["mapping"] = {k: v for k, v in body.items() if v}
+    d["mapping_confirmed"] = True
+    db.x("UPDATE workflows SET data=? WHERE id=?", (db.jdump(d), wid))
+    return {"ok": True, "mapping": d["mapping"]}
+
+
+@app.post("/api/workflows/{wid}/validate")
+def wf_validate(wid: str):
+    r = db.q1("SELECT * FROM workflows WHERE id=?", (wid,))
+    d = db.jload(r["data"], {})
+    if d.get("format") != "api":
+        return {"ok": False, "kind": "bad_workflow", "error": "workflow של העורך — נדרש ייצוא API"}
+    try:
+        return comfy.validate(d["api"])
+    except comfy.ComfyError as e:
+        return {"ok": False, "kind": e.kind, "error": str(e)}
+
+
+# ---------------------------------------------------------------- skills
+
+@app.get("/api/skills")
+def skills_list():
+    return skills.list_skills()
+
+
+@app.post("/api/skills/search")
+def skills_search(body: Dict[str, Any]):
+    term = str(body.get("term", ""))[:100]
+    if body.get("web"):
+        return {"source": "web", "network_he": "החיפוש נשלח ל־api.github.com (מונח החיפוש בלבד)",
+                "results": skills.search_web(term)}
+    return {"source": "local", "results": skills.search_local(term)}
+
+
+@app.post("/api/skills/import")
+def skills_import(body: Dict[str, Any]):
+    if body.get("url"):
+        return skills.fetch_url(body["url"])
+    if body.get("text"):
+        return skills.import_text(body["text"], body.get("source") or "הדבקה ידנית")
+    err(400, "נדרש url או text")
+
+
+@app.get("/api/skills/{sid}/versions/{v}")
+def skills_version(sid: str, v: str):
+    return skills.read_version(sid, v)
+
+
+@app.post("/api/skills/{sid}/{action}")
+def skills_action(sid: str, action: str, body: Dict[str, Any]):
+    if action == "export":
+        return {"path": skills.export_to_project(sid, body["project_id"])}
+    if action not in ("approve", "disable", "enable", "rollback", "remove"):
+        err(400, "פעולה לא מוכרת")
+    if action in ("approve", "remove") and not body.get("confirm"):
+        err(400, "נדרש אישור מפורש")
+    return skills.set_state(sid, action, body.get("version"))
+
+
+# ---------------------------------------------------------------- bridge / audit
+
+class BridgeReq(BaseModel):
+    action: str
+    project_id: str
+    path: str = ""
+    confirm: bool = False
+
+
+@app.post("/api/bridge")
+def bridge_act(body: BridgeReq):
+    if not body.confirm:
+        security.audit("user", "bridge.refused", body.action, {"reason": "no confirm"}, ok=False)
+        err(403, "פעולת מערכת דורשת אישור מפורש")
+    return bridge.act(body.action, body.project_id, body.path)
+
+
+@app.get("/api/audit")
+def audit(limit: int = 300):
+    rows = db.q("SELECT * FROM audit ORDER BY id DESC LIMIT ?", (min(limit, 2000),))
+    for r in rows:
+        r["detail"] = db.jload(r["detail"], r["detail"])
+    return rows
+
+
+# ---------------------------------------------------------------- demo helpers (clearly labelled)
+
+@app.post("/api/demo/assets")
+def demo_assets(body: Dict[str, Any]):
+    pid = body["project_id"]
+    kind = body.get("kind")
+    d = projects.assets_dir(pid, "refs" if kind in ("object", "lighting") else "audio")
+    if kind in ("object", "lighting"):
+        p = media.demo_image(d / f"DEMO_{kind}.png", kind)
+        meta = media.probe(p)
+        rel = str(p.relative_to(projects.project_dir(pid)))
+
+        def mut(doc):
+            a = projects.add_asset(doc, rel, "image", p.name, "demo", meta, label="תמונת דמו סינתטית")
+            a["thumb"] = rel
+            doc["references"].append({"id": db.new_id("r_"), "asset_id": a["id"], "role": kind, "match": {},
+                                      "avoid": "", "notes": "", "shot_ids": [], "used_visually": False})
+        return projects.mutate(pid, mut, f"רפרנס דמו ({kind})", "user")
+    if kind == "song":
+        p = media.demo_song(d / "DEMO_test_signal.wav", float(body.get("duration", 24)))
+        meta = media.probe(p)
+        rel = str(p.relative_to(projects.project_dir(pid)))
+
+        def mut(doc):
+            a = projects.add_asset(doc, rel, "audio", p.name, "demo", meta, label="אות בדיקה סינתטי, לא שיר אמיתי")
+            doc["music"] = {"asset_id": a["id"], "analysis": None, "map": [], "kind": "song"}
+        return projects.mutate(pid, mut, "אודיו בדיקה", "user")
+    err(400, "סוג לא מוכר")
+
+
+# ---------------------------------------------------------------- static UI
+
+@app.get("/{full_path:path}")
+def spa(full_path: str):
+    dist = config.FRONTEND_DIST
+    if full_path and not full_path.startswith("api/"):
+        try:
+            p = security.safe_join(dist, full_path)
+            if p.is_file():
+                return FileResponse(str(p))
+        except security.PathError:
+            pass
+    idx = dist / "index.html"
+    if idx.exists():
+        return FileResponse(str(idx), headers={"Cache-Control": "no-store"})
+    return HTMLResponse("<h3 dir=rtl>ממשק לא נבנה. הרץ: cd frontend && npm run build</h3>")
+
+
+# ---------------------------------------------------------------- startup
+
+def startup() -> str:
+    global TOKEN
+    db.init()
+    TOKEN = security.load_or_create_token()
+    orchestrator.seed_agents()
+    jobs.worker.start()
+    for p in projects.list_all():
+        d = projects.get(p["id"])
+        if (d.get("production") or {}).get("active"):
+            threading.Thread(target=pipeline.advance, args=(p["id"],), daemon=True).start()
+    security.audit("system", "server.start", f"127.0.0.1:{config.PORT}")
+    return TOKEN
+
+
+def main() -> None:
+    import uvicorn
+    tok = startup()
+    url = f"http://127.0.0.1:{config.PORT}/launch?token={tok}"
+    (config.DATA_DIR / ".launch-url").write_text(url)
+    os.chmod(config.DATA_DIR / ".launch-url", 0o600)
+    (config.DATA_DIR / ".server.pid").write_text(str(os.getpid()))
+    print(f"\n  אולפן הפקה AI פועל:  http://127.0.0.1:{config.PORT}\n  קישור פתיחה (סשן מקומי): {url}\n", flush=True)
+    uvicorn.run(app, host=config.HOST, port=config.PORT, log_level="warning", access_log=False)
+
+
+if __name__ == "__main__":
+    main()

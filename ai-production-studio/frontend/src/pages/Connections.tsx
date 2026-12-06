@@ -1,0 +1,270 @@
+import React, { useEffect, useState } from "react";
+import { api } from "../api";
+import { Badge, Blocker, run, toast } from "../ui";
+
+function WorkflowPanel() {
+  const [wfs, setWfs] = useState<any[]>([]);
+  const [sel, setSel] = useState<any>(null);
+  const [val, setVal] = useState<any>(null);
+  const load = async () => setWfs(await api.get("/api/workflows"));
+  useEffect(() => {
+    load();
+  }, []);
+  const importFile = async (f: File) => {
+    let json: any;
+    try {
+      json = JSON.parse(await f.text());
+    } catch {
+      return toast("הקובץ אינו JSON תקין", "err");
+    }
+    const r: any = await run(api.post("/api/workflows", { name: f.name.replace(/\.json$/, ""), workflow: json }), "workflow יובא");
+    if (r) {
+      await load();
+      setSel(r.id);
+    }
+  };
+  const w = wfs.find((x) => x.id === sel);
+  const fields = ["prompt", "negative", "seed", "width", "height", "image", "frames"];
+  const setMap = async (k: string, v: string) => {
+    const m = { ...(w.mapping || {}) };
+    if (!v) delete m[k];
+    else {
+      const [node, field] = v.split("::");
+      m[k] = { node, field };
+    }
+    await run(api.patch(`/api/workflows/${w.id}/mapping`, m), "מיפוי נשמר");
+    load();
+  };
+  const opts = w?.describe?.nodes?.flatMap((n: any) => (n.fields || []).filter((f: any) => !f.linked).map((f: any) => ({ v: `${n.id}::${f.name}`, l: `${n.id} ${n.title} · ${f.name}` }))) || [];
+  return (
+    <div className="panel">
+      <h3>ComfyUI workflows</h3>
+      <p className="muted">ייבא קובץ JSON. רק ייצוא API (Workflow → Export (API)) ניתן להרצה; קובץ עורך (nodes+links) מזוהה ומוסבר. לא מותקנים custom nodes, ופרטי רשת/credentials נחסמים.</p>
+      <input type="file" accept=".json,application/json" aria-label="ייבוא workflow" onChange={(e) => e.target.files?.[0] && importFile(e.target.files[0])} />
+      <div className="row" style={{ marginTop: 6 }}>
+        {wfs.map((x) => (
+          <button key={x.id} className={sel === x.id ? "primary" : ""} onClick={() => { setSel(x.id); setVal(null); }}>
+            {x.name} · {x.format === "api" ? "API" : x.format === "editor" ? "עורך" : "לא מוכר"}
+          </button>
+        ))}
+      </div>
+      {w && (
+        <div className="col" style={{ marginTop: 8 }}>
+          <div className="note">{w.describe.explain_he}</div>
+          {w.describe.problems?.map((p: string) => <div key={p} className="blocker">{p}</div>)}
+          {w.format === "api" && (
+            <>
+              <table>
+                <thead><tr><th>שדה באולפן</th><th>שדה קיים ב־workflow</th></tr></thead>
+                <tbody>
+                  {fields.map((k) => (
+                    <tr key={k}>
+                      <td>{k}</td>
+                      <td>
+                        <select aria-label={`מיפוי ${k}`} value={w.mapping?.[k] ? `${w.mapping[k].node}::${w.mapping[k].field}` : ""} onChange={(e) => setMap(k, e.target.value)}>
+                          <option value="">— לא ממופה —</option>
+                          {opts.map((o: any) => <option key={o.v} value={o.v}>{o.l}</option>)}
+                        </select>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+              <div className="muted">{w.mapping_confirmed ? "המיפוי אושר על ידך." : "מיפוי מוצע אוטומטית — בדוק ושמור כדי לאשר."}</div>
+              <div className="row">
+                <button onClick={async () => setVal(await api.post(`/api/workflows/${w.id}/validate`))}>אמת צמתים ומודלים מול ComfyUI</button>
+                <a href={`/api/workflows/${w.id}/original`}><button>הורד workflow מקורי</button></a>
+              </div>
+              {val && (
+                <div className={val.ok ? "note" : "blocker"}>
+                  {val.ok ? "✓ כל הצמתים והמודלים קיימים בשרת." : val.kind === "unavailable" ? `שרת לא זמין: ${val.error}` : (
+                    <>
+                      {val.missing_nodes?.length > 0 && <div>צמתים חסרים: {val.missing_nodes.map((n: any) => n.class_type).join(", ")}</div>}
+                      {val.missing_models?.length > 0 && <div>מודלים חסרים: {val.missing_models.map((m: any) => m.value).join(", ")}</div>}
+                      {val.error && <div>{val.error}</div>}
+                    </>
+                  )}
+                </div>
+              )}
+            </>
+          )}
+          <details>
+            <summary>צמתים ושדות ({w.describe.nodes.length})</summary>
+            <table>
+              <tbody>
+                {w.describe.nodes.map((n: any) => (
+                  <tr key={n.id}><td>{n.id}</td><td className="ltr">{n.class_type}</td><td className="ltr mono">{(n.fields || []).map((f: any) => f.name + (f.linked ? "↔" : "")).join(", ")}</td></tr>
+                ))}
+              </tbody>
+            </table>
+          </details>
+        </div>
+      )}
+    </div>
+  );
+}
+
+export default function Connections() {
+  const [chk, setChk] = useState<any>(null);
+  const [s, setS] = useState<any>(null);
+  const [tests, setTests] = useState<any>({});
+  const load = async () => {
+    setChk(null);
+    setChk(await api.get("/api/system/check"));
+    setS(await api.get("/api/settings"));
+  };
+  useEffect(() => {
+    load();
+  }, []);
+  const test = async (n: string) => setTests({ ...tests, [n]: await api.post(`/api/connections/test/${n}`) });
+  const save = async (patch: any) => {
+    const r = await run(api.patch("/api/settings", patch), "נשמר");
+    if (r) setS(r);
+  };
+  if (!chk || !s) return <div className="muted">בודק את המחשב (קריאה בלבד, בלי התקנות)…</div>;
+  const sys = chk.system;
+  const ff = chk.ffmpeg;
+  const missing: string[] = [];
+  if (!ff.ffmpeg.selected) missing.push("FFmpeg");
+  if (chk.comfyui.status !== "connected") missing.push("ComfyUI");
+  if (!chk.mlx.length) missing.push("סביבת MLX");
+  if (!chk.llm.length) missing.push("מודל שיחה מקומי");
+  return (
+    <div className="col">
+      <div className="row">
+        <h2 className="grow">חיבורים</h2>
+        <button onClick={load}>בדוק שוב</button>
+      </div>
+      <div className="note">{chk.policy_he}</div>
+      {missing.length > 0 && (
+        <Blocker title={`חסר: ${missing.join(", ")}`}>
+          האולפן ממשיך לעבוד עם מה שקיים. לכל רכיב חסר מופיע למטה מה הוא מאפשר ואיך לחבר אותו. האולפן לא מתקין דבר בעצמו.
+        </Blocker>
+      )}
+      <div className="grid2">
+        <div className="panel">
+          <h3>המחשב</h3>
+          <div>{sys.note_he}</div>
+          <table>
+            <tbody>
+              <tr><td>מערכת</td><td>{sys.os} {sys.macos_version || ""}</td></tr>
+              <tr><td>שבב</td><td>{sys.chip} ({sys.machine})</td></tr>
+              <tr><td>זיכרון</td><td>{sys.memory_gb ?? "—"} GB</td></tr>
+              <tr><td>אחסון פנוי</td><td>{sys.disk_free_gb} GB מתוך {sys.disk_total_gb} GB</td></tr>
+              <tr><td>תיקיית נתונים</td><td className="mono">{sys.data_dir}</td></tr>
+              <tr><td>Python</td><td className="mono">{chk.python.map((p: any) => `${p.version} (${p.path})`).join(" · ") || "לא נמצא"}</td></tr>
+              <tr><td>Node</td><td className="mono">{chk.node.map((p: any) => `${p.version} (${p.path})`).join(" · ") || "לא נמצא (לא נדרש להפעלה)"}</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <div className="panel">
+          <h3>FFmpeg / FFprobe</h3>
+          {["ffmpeg", "ffprobe"].map((n) => (
+            <div key={n} className="field">
+              <label>{n}</label>
+              {ff[n].options.length === 0 ? (
+                <span className="muted">לא נמצא</span>
+              ) : (
+                <select dir="ltr" aria-label={n} value={s.tools[n] || ff[n].selected || ""} onChange={(e) => save({ tools: { [n]: e.target.value } })}>
+                  {ff[n].options.map((o: any) => <option key={o.path} value={o.path}>{o.path} — {o.version.slice(0, 40)}</option>)}
+                </select>
+              )}
+            </div>
+          ))}
+          {ff.ffmpeg.features && (
+            <div className="chips">
+              {Object.entries(ff.ffmpeg.features).map(([k, v]: any) => <span key={k} className={`chip ${v ? "b-pass" : "b-fail"}`}>{k} {v ? "✓" : "✗"}</span>)}
+            </div>
+          )}
+          {!ff.ffmpeg.selected && (
+            <Blocker title="FFmpeg חסר">
+              בלעדיו אין ניתוח וידאו/אודיו, אנימטיק ורנדר סרט. התקנה (לבחירתך, לא אוטומטית): <code>brew install ffmpeg</code> (Homebrew, ~100MB). אחרי ההתקנה לחץ ״בדוק שוב״.
+            </Blocker>
+          )}
+          <button onClick={() => test("ffmpeg")}>בדיקת חיבור</button> {tests.ffmpeg && <span>{tests.ffmpeg.ok ? "✓ " + tests.ffmpeg.version : tests.ffmpeg.error}</span>}
+        </div>
+        <div className="panel">
+          <h3>ComfyUI <Badge s={chk.comfyui.status} kind={chk.comfyui.status} /></h3>
+          <div className="field">
+            <label>כתובת מקומית</label>
+            <input dir="ltr" defaultValue={s.comfyui.url} aria-label="כתובת ComfyUI" onBlur={(e) => e.target.value !== s.comfyui.url && save({ comfyui: { url: e.target.value } })} />
+          </div>
+          {chk.comfyui.status === "connected" ? (
+            <div>גרסה {chk.comfyui.version || "?"} · {chk.comfyui.devices?.join(", ")}</div>
+          ) : (
+            <Blocker title="ComfyUI לא עונה">
+              {chk.comfyui.hint_he}
+              {chk.comfyui.installs_seen?.length > 0 && <div>נמצאה תיקייה: <code>{chk.comfyui.installs_seen.join(", ")}</code></div>}
+              <div>בלי ComfyUI: אפשר תכנון, פרומפטים, אנימטיק, עריכה מחומר שהעלית ונכסי דמו — אבל לא יצירת וידאו במודל.</div>
+            </Blocker>
+          )}
+          <button onClick={() => test("comfyui")}>בדיקת חיבור (לא מפעיל רנדר)</button>{" "}
+          {tests.comfyui && <span>{tests.comfyui.ok ? `✓ מחובר · בתור ${tests.comfyui.queue_pending}` : tests.comfyui.error}</span>}
+        </div>
+        <div className="panel">
+          <h3>MLX (״Turbo MLX״)</h3>
+          {chk.mlx.length === 0 ? (
+            <Blocker title="לא נמצאה סביבת MLX">
+              נבדקו מיקומים מקובלים (pipx, uv tools, pyenv, conda, Homebrew Python). אם התקנת MFLUX במקום אחר, אפשר להתקין/לחבר אותו בעצמך ולבדוק שוב. האולפן לא מוריד משקולות בלי אישור.
+            </Blocker>
+          ) : (
+            chk.mlx.map((e: any) => (
+              <div key={e.python} className="panel" style={{ marginBottom: 6 }}>
+                <div className="mono">{e.python}</div>
+                <div>חבילות: {Object.entries(e.packages).map(([k, v]) => `${k} ${v}`).join(", ")}</div>
+                <div>יכולות: {e.capabilities.join(", ") || "—"} {e.z_image_turbo && "· Z-Image-Turbo (תמונות בלבד)"}</div>
+                {e.commands.map((c: string) => (
+                  <label key={c} className="row">
+                    <input type="radio" name="mlxcmd" checked={s.mlx.command === `${e.bin}/${c}`} onChange={() => save({ mlx: { command: `${e.bin}/${c}`, python: e.python } })} />
+                    <code>{c}</code>
+                  </label>
+                ))}
+              </div>
+            ))
+          )}
+          <div className="field">
+            <label>מודל (אופציונלי)</label>
+            <input dir="ltr" defaultValue={s.mlx.model} aria-label="מודל MLX" onBlur={(e) => save({ mlx: { model: e.target.value } })} />
+          </div>
+          <button onClick={() => test("mlx")}>בדיקת חיבור (קורא --help בלבד)</button>{" "}
+          {tests.mlx && <span>{tests.mlx.ok ? `✓ ${tests.mlx.note_he} · דגלים: ${tests.mlx.flags.join(" ")}` : tests.mlx.error}</span>}
+          <p className="muted">מנוע תמונות: סטילס, רפרנסים וסטוריבורד. לא מוצג כמנוע וידאו.</p>
+        </div>
+        <div className="panel">
+          <h3>מודל שיחה מקומי</h3>
+          {chk.llm.length === 0 && <Blocker title="לא נמצא שרת מודל מקומי">נבדקו Ollama (11434) ו־LM Studio (1234). בלי מודל — האולפן עובד במצב ידני/תבניות ומסמן זאת.</Blocker>}
+          {chk.llm.map((l: any) => (
+            <div key={l.name}>
+              <b>{l.name}</b> <span className="mono">{l.base_url}</span>
+              <div className="row">
+                {l.models.map((m: string) => (
+                  <button key={m} className={s.llm.model === m ? "primary" : ""} onClick={() => save({ llm: { enabled: true, base_url: l.base_url, model: m } })}>{m}</button>
+                ))}
+              </div>
+            </div>
+          ))}
+          <div className="row">
+            <label><input type="checkbox" checked={!!s.llm.enabled} onChange={(e) => save({ llm: { enabled: e.target.checked } })} /> פעיל</label>
+            <label><input type="checkbox" checked={!!s.llm.vision} onChange={(e) => save({ llm: { vision: e.target.checked } })} /> המודל תומך בתמונות (ניתוח חזותי)</label>
+          </div>
+          <div className="field"><label>כתובת</label><input dir="ltr" defaultValue={s.llm.base_url} onBlur={(e) => save({ llm: { base_url: e.target.value } })} /></div>
+          <div className="field"><label>מודל</label><input dir="ltr" defaultValue={s.llm.model} onBlur={(e) => save({ llm: { model: e.target.value } })} /></div>
+          <button onClick={() => test("llm")}>בדיקת חיבור</button> {tests.llm && <span>{tests.llm.available ? "✓ זמין" : tests.llm.reason_he}</span>}
+          <p className="muted">מנוי Claude Code אינו נותן API לאפליקציה. המודל כאן הוא מה שרץ אצלך מקומית.</p>
+        </div>
+        <div className="panel">
+          <h3>מסלול ענן (כבוי כברירת מחדל)</h3>
+          <p>כשכבוי — שום מדיה או טקסט לא יוצאים מהמחשב, ואין מעבר אוטומטי לענן אם מודל מקומי לא זמין.</p>
+          <label className="row">
+            <input type="checkbox" checked={!!s.cloud.enabled} onChange={(e) => {
+              if (e.target.checked && !confirm("הפעלת מסלול ענן: טקסט הבקשות וחלקי הפרויקט שנשלחים לסוכנים ייצאו מהמחשב לכתובת שתגדיר, ועלולה להיות עלות לפי הספק. להמשיך?")) return;
+              save({ cloud: { enabled: e.target.checked } });
+            }} />
+            אפשר כתובת מודל לא מקומית
+          </label>
+        </div>
+      </div>
+      <WorkflowPanel />
+    </div>
+  );
+}

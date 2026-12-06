@@ -1,0 +1,280 @@
+"""ComfyUI adapter. Talks to an already-running ComfyUI at the configured
+local URL. Never installs or changes ComfyUI, never installs custom nodes.
+
+Workflow import: only the *API format* can be submitted. Editor-format JSON
+(with "nodes"/"links") is detected and explained. Mappings are explicit: the
+user chooses which existing node input receives the prompt, seed, size, image.
+"""
+import json
+import random
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+import uuid
+from pathlib import Path
+from typing import Any, Callable, Dict, List, Optional
+
+from . import config, security
+
+
+class ComfyError(RuntimeError):
+    def __init__(self, msg: str, kind: str):
+        super().__init__(msg)
+        self.kind = kind  # unavailable | missing_node | missing_model | render_failed | bad_workflow | cancelled
+
+
+MODEL_INPUT_NAMES = {"ckpt_name", "unet_name", "vae_name", "clip_name", "clip_name1", "clip_name2", "lora_name",
+                     "model_name", "control_net_name", "upscale_model"}
+FORBIDDEN_KEYS = ("http://", "https://", "api_key", "token", "password", "secret")
+
+
+def base_url() -> str:
+    return config.load_settings()["comfyui"]["url"].rstrip("/")
+
+
+def _req(path: str, data: Optional[bytes] = None, headers: Optional[Dict[str, str]] = None, timeout: float = 10,
+         raw: bool = False):
+    url = base_url() + path
+    host = urllib.parse.urlparse(url).hostname
+    if host not in ("127.0.0.1", "localhost", "::1"):
+        raise ComfyError("כתובת ComfyUI חייבת להיות מקומית", "unavailable")
+    req = urllib.request.Request(url, data=data, headers=headers or {})
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            body = r.read()
+            return body if raw else json.loads(body.decode() or "null")
+    except urllib.error.HTTPError as e:
+        body = e.read().decode("utf-8", "replace")
+        try:
+            j = json.loads(body)
+        except Exception:
+            j = {"error": body[:500]}
+        raise ComfyError(json.dumps(j, ensure_ascii=False)[:1500], "rejected")
+    except (urllib.error.URLError, ConnectionError, TimeoutError, OSError) as e:
+        raise ComfyError(f"שרת ComfyUI לא זמין ב־{base_url()} ({e.__class__.__name__})", "unavailable")
+
+
+def test_connection() -> Dict[str, Any]:
+    """Connection test only: reads /system_stats and /queue. Starts no render."""
+    try:
+        stats = _req("/system_stats", timeout=3)
+        queue = _req("/queue", timeout=3)
+        return {"ok": True, "system": stats.get("system", {}), "devices": stats.get("devices", []),
+                "queue_running": len(queue.get("queue_running", [])), "queue_pending": len(queue.get("queue_pending", []))}
+    except ComfyError as e:
+        return {"ok": False, "kind": e.kind, "error": str(e)}
+
+
+def detect_format(wf: Any) -> str:
+    if isinstance(wf, dict) and "nodes" in wf and "links" in wf:
+        return "editor"
+    if isinstance(wf, dict) and wf and all(isinstance(v, dict) and "class_type" in v for v in wf.values()):
+        return "api"
+    if isinstance(wf, dict) and isinstance(wf.get("prompt"), dict):
+        return "api_wrapped"
+    return "unknown"
+
+
+def describe(wf: Dict[str, Any]) -> Dict[str, Any]:
+    fmt = detect_format(wf)
+    if fmt == "api_wrapped":
+        wf = wf["prompt"]
+        fmt = "api"
+    if fmt == "editor":
+        return {"format": "editor", "nodes": [{"id": n.get("id"), "class_type": n.get("type"),
+                                               "title": (n.get("title") or n.get("type"))} for n in wf["nodes"]],
+                "explain_he": "זהו קובץ workflow של העורך (nodes + links). כדי להריץ צריך את ייצוא ה־API: "
+                              "ב־ComfyUI בחר Workflow → Export (API). הייצוא מכיל לכל צומת class_type ו־inputs "
+                              "עם ערכים בפועל, ללא מיקומים גרפיים."}
+    if fmt != "api":
+        return {"format": "unknown", "nodes": [], "explain_he": "הקובץ אינו workflow מוכר של ComfyUI."}
+    nodes = []
+    for nid, n in wf.items():
+        fields = []
+        for k, v in (n.get("inputs") or {}).items():
+            linked = isinstance(v, list) and len(v) == 2 and isinstance(v[1], int)
+            fields.append({"name": k, "value": None if linked else v, "linked": linked,
+                           "type": type(v).__name__})
+        nodes.append({"id": nid, "class_type": n.get("class_type"),
+                      "title": (n.get("_meta") or {}).get("title") or n.get("class_type"), "fields": fields})
+    suggestions = suggest_mapping(wf)
+    problems = scan_forbidden(wf)
+    return {"format": "api", "nodes": nodes, "suggested_mapping": suggestions, "problems": problems,
+            "explain_he": "workflow בפורמט API — אפשר למפות שדות ולהריץ."}
+
+
+def scan_forbidden(wf: Dict[str, Any]) -> List[str]:
+    probs = []
+    for nid, n in wf.items():
+        for k, v in (n.get("inputs") or {}).items():
+            if isinstance(v, str) and any(f in v.lower() for f in FORBIDDEN_KEYS):
+                probs.append(f"צומת {nid}.{k} מכיל כתובת רשת או פרטי גישה — הוסר/נחסם בהרצה")
+    return probs
+
+
+def suggest_mapping(wf: Dict[str, Any]) -> Dict[str, Any]:
+    m: Dict[str, Any] = {}
+    for nid, n in wf.items():
+        ct = n.get("class_type", "")
+        ins = n.get("inputs") or {}
+        title = ((n.get("_meta") or {}).get("title") or "").lower()
+        if "text" in ins and isinstance(ins["text"], str) and "CLIPTextEncode" in ct:
+            if "neg" in title and "negative" not in m:
+                m["negative"] = {"node": nid, "field": "text"}
+            elif "prompt" not in m:
+                m["prompt"] = {"node": nid, "field": "text"}
+        for key in ("seed", "noise_seed"):
+            if key in ins and not isinstance(ins[key], list) and "seed" not in m:
+                m["seed"] = {"node": nid, "field": key}
+        if "width" in ins and "height" in ins and not isinstance(ins["width"], list) and "width" not in m:
+            m["width"] = {"node": nid, "field": "width"}
+            m["height"] = {"node": nid, "field": "height"}
+        if ct == "LoadImage" and "image" not in m:
+            m["image"] = {"node": nid, "field": "image"}
+        if ("length" in ins or "frames" in ins or "num_frames" in ins) and "frames" not in m:
+            k = "length" if "length" in ins else ("frames" if "frames" in ins else "num_frames")
+            if not isinstance(ins[k], list):
+                m["frames"] = {"node": nid, "field": k}
+    return m
+
+
+def validate(wf: Dict[str, Any]) -> Dict[str, Any]:
+    """Check node classes and model files against the running server's /object_info."""
+    info = _req("/object_info", timeout=20)
+    missing_nodes, missing_models = [], []
+    for nid, n in wf.items():
+        ct = n.get("class_type")
+        if ct not in info:
+            missing_nodes.append({"node": nid, "class_type": ct})
+            continue
+        spec = info[ct].get("input", {})
+        allspec = {**spec.get("required", {}), **spec.get("optional", {})}
+        for k, v in (n.get("inputs") or {}).items():
+            if k in MODEL_INPUT_NAMES and isinstance(v, str):
+                opts = allspec.get(k, [None])[0]
+                if isinstance(opts, list) and v not in opts:
+                    missing_models.append({"node": nid, "field": k, "value": v})
+    return {"ok": not missing_nodes and not missing_models, "missing_nodes": missing_nodes,
+            "missing_models": missing_models}
+
+
+def apply_mapping(wf: Dict[str, Any], mapping: Dict[str, Any], values: Dict[str, Any]) -> Dict[str, Any]:
+    out = json.loads(json.dumps(wf))
+    for key, val in values.items():
+        if val is None or key not in mapping:
+            continue
+        tgt = mapping[key]
+        node = out.get(str(tgt["node"]))
+        if node is None or tgt["field"] not in (node.get("inputs") or {}):
+            raise ComfyError(f"המיפוי של {key} מצביע לשדה שלא קיים ({tgt['node']}.{tgt['field']})", "bad_workflow")
+        node["inputs"][tgt["field"]] = val
+    for nid, n in out.items():
+        for k, v in list((n.get("inputs") or {}).items()):
+            if isinstance(v, str) and any(f in v.lower() for f in FORBIDDEN_KEYS):
+                raise ComfyError(f"הצומת {nid}.{k} מכיל כתובת רשת או פרטי גישה — ההרצה נחסמה", "bad_workflow")
+    return out
+
+
+def upload_image(path: Path) -> str:
+    boundary = uuid.uuid4().hex
+    data = path.read_bytes()
+    body = (f"--{boundary}\r\nContent-Disposition: form-data; name=\"image\"; filename=\"{path.name}\"\r\n"
+            f"Content-Type: application/octet-stream\r\n\r\n").encode() + data + \
+           f"\r\n--{boundary}\r\nContent-Disposition: form-data; name=\"overwrite\"\r\n\r\ntrue\r\n--{boundary}--\r\n".encode()
+    r = _req("/upload/image", data=body, headers={"Content-Type": f"multipart/form-data; boundary={boundary}"},
+             timeout=60)
+    return r.get("name") or path.name
+
+
+def submit(wf: Dict[str, Any], client_id: str) -> str:
+    body = json.dumps({"prompt": wf, "client_id": client_id}).encode()
+    try:
+        r = _req("/prompt", data=body, headers={"Content-Type": "application/json"}, timeout=30)
+    except ComfyError as e:
+        if e.kind == "rejected":
+            txt = str(e)
+            if "class_type" in txt or "not found" in txt.lower() and "node" in txt.lower():
+                raise ComfyError("צומת חסר: " + txt, "missing_node")
+            if "value_not_in_list" in txt or "not in list" in txt:
+                raise ComfyError("מודל או ערך חסר: " + txt, "missing_model")
+            raise ComfyError("ComfyUI דחה את העבודה: " + txt, "render_failed")
+        raise
+    if r.get("node_errors"):
+        raise ComfyError("שגיאות צמתים: " + json.dumps(r["node_errors"], ensure_ascii=False)[:800], "render_failed")
+    return r["prompt_id"]
+
+
+def history(prompt_id: str) -> Optional[Dict[str, Any]]:
+    h = _req("/history/" + urllib.parse.quote(prompt_id), timeout=10)
+    return h.get(prompt_id) if isinstance(h, dict) else None
+
+
+def in_queue(prompt_id: str) -> bool:
+    q = _req("/queue", timeout=10)
+    for item in q.get("queue_running", []) + q.get("queue_pending", []):
+        if len(item) > 1 and item[1] == prompt_id:
+            return True
+    return False
+
+
+def interrupt(prompt_id: str) -> None:
+    try:
+        if in_queue(prompt_id):
+            _req("/queue", data=json.dumps({"delete": [prompt_id]}).encode(),
+                 headers={"Content-Type": "application/json"})
+            _req("/interrupt", data=b"{}", headers={"Content-Type": "application/json"})
+    except ComfyError:
+        pass
+
+
+def wait(prompt_id: str, log: Callable[[str], None], cancel: Callable[[], bool], timeout: float) -> Dict[str, Any]:
+    """Polls /history (alternative to /ws). Returns the history entry."""
+    t0 = time.time()
+    last = ""
+    while True:
+        if cancel():
+            interrupt(prompt_id)
+            raise ComfyError("בוטל", "cancelled")
+        if time.time() - t0 > timeout:
+            raise ComfyError("חריגה מזמן ההמתנה לרנדר", "render_failed")
+        h = history(prompt_id)
+        if h:
+            st = h.get("status", {})
+            if st.get("status_str") == "error" or (st.get("completed") is False and st.get("messages")):
+                msgs = [m for m in st.get("messages", []) if m and m[0] == "execution_error"]
+                raise ComfyError("הרנדר נכשל: " + json.dumps(msgs, ensure_ascii=False)[:800], "render_failed")
+            return h
+        state = "בתור/רץ" if in_queue(prompt_id) else "ממתין לתוצאה"
+        if state != last:
+            log(f"ComfyUI: {state} (prompt_id={prompt_id})")
+            last = state
+        time.sleep(1.5)
+
+
+def outputs_of(h: Dict[str, Any]) -> List[Dict[str, str]]:
+    res = []
+    for nid, out in (h.get("outputs") or {}).items():
+        for key in ("images", "gifs", "videos", "video"):
+            for f in out.get(key, []) or []:
+                if isinstance(f, dict) and f.get("filename"):
+                    res.append({"node": nid, "filename": f["filename"], "subfolder": f.get("subfolder", ""),
+                                "type": f.get("type", "output")})
+    return res
+
+
+def download(item: Dict[str, str], dst_dir: Path) -> Path:
+    qs = urllib.parse.urlencode({"filename": item["filename"], "subfolder": item["subfolder"], "type": item["type"]})
+    data = _req("/view?" + qs, raw=True, timeout=300)
+    name = security.sanitize_filename(item["filename"])
+    dst = security.safe_join(dst_dir, name)
+    dst.write_bytes(data)
+    return dst
+
+
+def new_client_id() -> str:
+    return "studio-" + uuid.uuid4().hex[:10]
+
+
+def random_seed() -> int:
+    return random.randint(1, 2 ** 31 - 1)

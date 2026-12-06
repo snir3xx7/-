@@ -1,0 +1,7 @@
+.venv/
+.venv39/
+studio-data/
+frontend/node_modules/
+__pycache__/
+*.pyc
+test-output/

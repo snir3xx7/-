@@ -1,0 +1,77 @@
+import React, { useEffect, useState } from "react";
+import { api } from "../api";
+import { run } from "../ui";
+
+export default function Settings() {
+  const [s, setS] = useState<any>(null);
+  const [sess, setSess] = useState<any>(null);
+  const [folder, setFolder] = useState("");
+  useEffect(() => {
+    api.get("/api/settings").then(setS);
+    api.get("/api/session").then(setSess);
+  }, []);
+  const save = async (patch: any) => {
+    const r = await run(api.patch("/api/settings", patch), "נשמר");
+    if (r) setS(r);
+  };
+  if (!s) return <div className="muted">טוען…</div>;
+  return (
+    <div className="col" style={{ maxWidth: 900 }}>
+      <h2>הגדרות</h2>
+      <div className="panel">
+        <h3>מצב אישורים ברירת מחדל</h3>
+        {[
+          ["milestones", "אישור בכל אבן דרך"],
+          ["concept_test_roughcut", "אישור קונספט וטייק מבחן, ואז רק אישור עריכה גסה"],
+          ["auto", "אוטומטי בתוך התקציב המאושר"],
+        ].map(([k, l]) => (
+          <label key={k} className="row"><input type="radio" checked={s.approval_mode === k} onChange={() => save({ approval_mode: k })} /> {l}</label>
+        ))}
+        <p className="muted">גם במצב אוטומטי: חריגה מתקציב, התקנה, ענן, שינוי החלטה נעולה או טייק חסר הכרחי — דורשים אישור.</p>
+      </div>
+      <div className="panel">
+        <h3>תור עבודה</h3>
+        <div className="field">
+          <label>רנדר כבד במקביל</label>
+          <select value={s.queue.heavy_concurrency} onChange={(e) => save({ queue: { heavy_concurrency: Number(e.target.value) } })}>
+            {[1, 2, 3, 4].map((n) => <option key={n} value={n}>{n}{n === 1 ? " (מומלץ ל־Mac)" : " — רק אחרי בדיקה"}</option>)}
+          </select>
+        </div>
+        <div className="field">
+          <label>ניסיונות מרביים לשוט</label>
+          <input type="number" min={1} max={10} defaultValue={s.queue.max_attempts} onBlur={(e) => save({ queue: { max_attempts: Number(e.target.value) } })} />
+        </div>
+      </div>
+      <div className="panel">
+        <h3>קבצים</h3>
+        <div className="field">
+          <label>גודל העלאה מרבי (MB)</label>
+          <input type="number" min={1} defaultValue={s.uploads.max_mb} onBlur={(e) => save({ uploads: { max_mb: Number(e.target.value) } })} />
+        </div>
+        <div className="field"><label>תיקיית נתונים</label><code>{sess?.data_dir}</code></div>
+        <div className="field">
+          <label>תיקיות נוספות מאושרות</label>
+          <div className="col">
+            {(s.allowed_folders || []).map((f: string) => (
+              <div key={f} className="row"><code className="grow">{f}</code><button className="small" onClick={() => save({ allowed_folders: s.allowed_folders.filter((x: string) => x !== f) })}>הסר</button></div>
+            ))}
+            <div className="row">
+              <input dir="ltr" className="grow" placeholder="/Users/…/Movies/Studio" value={folder} onChange={(e) => setFolder(e.target.value)} aria-label="תיקייה נוספת" />
+              <button disabled={!folder} onClick={() => save({ allowed_folders: [...(s.allowed_folders || []), folder] }).then(() => setFolder(""))}>אשר תיקייה</button>
+            </div>
+            <span className="muted">רק תיקיות שבחרת במפורש. תיקיית הבית כולה לא מתקבלת.</span>
+          </div>
+        </div>
+      </div>
+      <div className="panel">
+        <h3>אבטחה ופרטיות</h3>
+        <ul>
+          <li>השרת מאזין רק ל־127.0.0.1 — לא נגיש מהרשת.</li>
+          <li>סשן מקומי + בדיקת Origin/Host: דפי אינטרנט אחרים לא יכולים לשלוח פקודות.</li>
+          <li>אין טלמטריה, אין העלאת מדיה, אין shell חופשי או sudo. רק כלים מאושרים עם ארגומנטים מובנים.</li>
+          <li>כל פעולת כלי נרשמת ביומן (בלי מפתחות).</li>
+        </ul>
+      </div>
+    </div>
+  );
+}

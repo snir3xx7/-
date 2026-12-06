@@ -1,0 +1,90 @@
+import React, { useEffect, useState } from "react";
+import { api } from "../api";
+import Chat from "../Chat";
+import { usePoll } from "../ui";
+import { currentPid, setCurrentPid } from "./Home";
+import { BriefTab, ScriptTab, CharactersTab, ScenesTab, VersionsTab } from "../tabs/Docs";
+import BoardTab from "../tabs/Board";
+import PromptsTab from "../tabs/Prompts";
+import { RefsTab, MediaTab } from "../tabs/Media";
+import MusicTab from "../tabs/Music";
+import EditTab from "../tabs/Edit";
+import { ProductionTab, QueueTab, ExportTab } from "../tabs/Production";
+
+const TABS: [string, string][] = [
+  ["brief", "בריף"],
+  ["script", "תסריט"],
+  ["characters", "דמויות"],
+  ["scenes", "סצנות"],
+  ["board", "לוח שוטים"],
+  ["prompts", "פרומפטים"],
+  ["refs", "רפרנסים"],
+  ["media", "מדיה"],
+  ["music", "מוזיקה"],
+  ["edit", "עריכה"],
+  ["production", "הפקה"],
+  ["queue", "תור עבודה"],
+  ["export", "ייצוא"],
+  ["versions", "גרסאות"],
+];
+
+export type TabProps = { pid: string; doc: any; reload: () => void };
+
+export default function ProjectPage({ pid: pidParam, tab }: { pid?: string; tab: string }) {
+  const pid = pidParam || currentPid();
+  const [showChat, setShowChat] = useState(true);
+  const [session, setSession] = useState<any>(null);
+  useEffect(() => {
+    if (pid) setCurrentPid(pid);
+    api.get("/api/session").then(setSession);
+  }, [pid]);
+  const [doc, reload] = usePoll(() => api.get(`/api/projects/${pid}`), 2500, [pid]);
+  if (!pid) return <div className="empty">בחר או צור פרויקט במסך הבית.</div>;
+  if (!doc) return <div className="muted">טוען פרויקט…</div>;
+  const props: TabProps = { pid, doc, reload };
+  return (
+    <div>
+      <div className="row" style={{ marginBottom: 8 }}>
+        <h2 style={{ margin: 0 }}>{doc.name}</h2>
+        <span className="muted">
+          גרסה {doc._version} · {doc.planned_duration ?? 0} ש׳ · {doc.shots.length} שוטים · {doc.brief.aspect}
+        </span>
+        {doc.production?.active && <span className="badge b-running">בהפקה: {doc.production.stage}</span>}
+        <span className="spacer" />
+        <button className="small" onClick={() => setShowChat(!showChat)}>
+          {showChat ? "הסתר צ׳אט" : "הצג צ׳אט מפיק"}
+        </button>
+      </div>
+      <nav className="tabs" aria-label="לשוניות פרויקט">
+        {TABS.map(([k, l]) => (
+          <button key={k} className={tab === k ? "on" : ""} onClick={() => (location.hash = `#/p/${pid}/${k}`)}>
+            {l}
+          </button>
+        ))}
+      </nav>
+      <div className={`proj-layout ${showChat ? "" : "nochat"}`}>
+        <div style={{ minWidth: 0 }}>
+          {tab === "brief" && <BriefTab {...props} />}
+          {tab === "script" && <ScriptTab {...props} />}
+          {tab === "characters" && <CharactersTab {...props} />}
+          {tab === "scenes" && <ScenesTab {...props} />}
+          {tab === "board" && <BoardTab {...props} />}
+          {tab === "prompts" && <PromptsTab {...props} />}
+          {tab === "refs" && <RefsTab {...props} />}
+          {tab === "media" && <MediaTab {...props} />}
+          {tab === "music" && <MusicTab {...props} />}
+          {tab === "edit" && <EditTab {...props} />}
+          {tab === "production" && <ProductionTab {...props} />}
+          {tab === "queue" && <QueueTab {...props} />}
+          {tab === "export" && <ExportTab {...props} />}
+          {tab === "versions" && <VersionsTab {...props} />}
+        </div>
+        {showChat && (
+          <div style={{ height: "calc(100vh - 170px)", position: "sticky", top: 0 }}>
+            <Chat pid={pid} llm={session?.llm} onChanged={reload} />
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}

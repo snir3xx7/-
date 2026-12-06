@@ -1,0 +1,97 @@
+import React, { useEffect, useState } from "react";
+import { api } from "./api";
+import { Toasts, run, toast } from "./ui";
+import Home from "./pages/Home";
+import ProjectPage from "./pages/Project";
+import StatusPage from "./pages/Status";
+import Connections from "./pages/Connections";
+import Agents from "./pages/Agents";
+import Skills from "./pages/Skills";
+import Settings from "./pages/Settings";
+import Audit from "./pages/Audit";
+
+function useHash() {
+  const [h, setH] = useState(location.hash || "#/home");
+  useEffect(() => {
+    const f = () => setH(location.hash || "#/home");
+    window.addEventListener("hashchange", f);
+    return () => window.removeEventListener("hashchange", f);
+  }, []);
+  return h;
+}
+
+export const go = (h: string) => (location.hash = h);
+
+export default function App() {
+  const hash = useHash();
+  const [session, setSession] = useState<any>(null);
+  const [authErr, setAuthErr] = useState("");
+  useEffect(() => {
+    api
+      .get("/api/session")
+      .then(setSession)
+      .catch((e) => setAuthErr(e.message));
+  }, []);
+  if (authErr)
+    return (
+      <div className="main" style={{ maxWidth: 640, margin: "60px auto" }}>
+        <h2>אולפן הפקה AI</h2>
+        <div className="blocker">
+          <b>אין סשן מקומי.</b>
+          <p>פתח את האולפן בלחיצה כפולה על Start-Studio.command — הוא פותח את הדפדפן עם קישור פתיחה מאובטח.</p>
+          <p className="muted">{authErr}</p>
+        </div>
+      </div>
+    );
+  if (!session) return <div className="main">טוען…</div>;
+  const parts = hash.replace(/^#\//, "").split("/");
+  if (parts[0] === "p" && !parts[1]) parts[1] = localStorage.getItem("pid") || "";
+  const known = ["home", "p", "status", "connections", "agents", "skills", "settings", "audit"];
+  // unknown route, or a project route with no project yet → home screen
+  const page = known.includes(parts[0]) && !(parts[0] === "p" && !parts[1]) ? parts[0] : "home";
+  const nav = (id: string, label: string) => (
+    <a className={`nav ${page === id ? "on" : ""}`} href={`#/${id}`}>
+      {label}
+    </a>
+  );
+  return (
+    <div className="app">
+      <header className="topbar">
+        <span className="brand">🎬 אולפן הפקה AI</span>
+        {nav("home", "צ׳אט מפיק")}
+        {nav("p", "פרויקט")}
+        {nav("status", "מצב הפקה")}
+        {nav("connections", "חיבורים")}
+        {nav("agents", "סוכנים")}
+        {nav("skills", "סקילים")}
+        {nav("settings", "הגדרות")}
+        {nav("audit", "יומן")}
+        <span className="spacer" />
+        <span className="muted" title="השרת מאזין רק למחשב הזה">
+          127.0.0.1 · {session.llm?.available ? `מודל: ${session.llm.model}` : "ללא מודל שיחה"}
+        </span>
+        <button
+          className="small danger"
+          onClick={async () => {
+            if (!confirm("לכבות את שרת האולפן? עבודות פתוחות ימשיכו מהשלב האחרון בהפעלה הבאה.")) return;
+            const r = await run(api.post("/api/shutdown"));
+            if (r) document.body.innerHTML = `<div style="padding:40px;font-family:sans-serif" dir="rtl"><h2>השרת כבוי</h2><p>אפשר לסגור את הלשונית. להפעלה מחדש: Start-Studio.command</p></div>`;
+          }}
+        >
+          כבה שרת
+        </button>
+      </header>
+      <main className="main">
+        {page === "home" && <Home session={session} />}
+        {page === "p" && <ProjectPage pid={parts[1]} tab={parts[2] || "brief"} />}
+        {page === "status" && <StatusPage />}
+        {page === "connections" && <Connections />}
+        {page === "agents" && <Agents />}
+        {page === "skills" && <Skills />}
+        {page === "settings" && <Settings />}
+        {page === "audit" && <Audit />}
+      </main>
+      <Toasts />
+    </div>
+  );
+}

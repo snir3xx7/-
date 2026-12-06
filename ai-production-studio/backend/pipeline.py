@@ -1,0 +1,888 @@
+"""Job handlers and the end-to-end production flow ("הפק סרט מוגמר").
+
+brief/song → creative plan → shot list → raw material (takes) → QC → edit →
+review/approval as needed → mix, render and file verification → delivery.
+
+``advance(pid)`` is idempotent: it inspects the saved state and does the
+next needed step, so the flow continues after a restart without repeating
+finished work.
+"""
+import math
+import os
+import time
+import traceback
+from pathlib import Path
+from typing import Any, Dict, List, Optional
+
+from . import approvals, comfy, config, db, editor, jobs, media, mlx_adapter, planner, projects, security, tools
+
+ENGINES = {
+    "demo": {"label": "נכסי דמו (וידאו סינתטי מסומן DEMO)", "kind": "video", "proves_he":
+             "מוכיח תכנון, עריכה, מיקס וייצוא — לא מוכיח יצירת וידאו במודל"},
+    "footage": {"label": "חומר וידאו שהעליתי", "kind": "video", "proves_he": "סרט ערוך מחומר אמיתי שהעלית"},
+    "comfyui": {"label": "ComfyUI (workflow וידאו ממופה ומאומת)", "kind": "video", "proves_he": "וידאו שנוצר במודל"},
+    "mlx": {"label": "MLX תמונות → אנימטיק מסטילס", "kind": "stills", "proves_he":
+            "סטילס שנוצרו במודל + תנועה פשוטה — אנימטיק, לא וידאו של מודל"},
+}
+
+
+def _shot(doc, sid):
+    return next(s for s in doc["shots"] if s["id"] == sid)
+
+
+def _spec(doc, shot) -> Dict[str, Any]:
+    w, h = planner.wh_for(doc["brief"].get("aspect", "16:9"), doc["brief"].get("resolution"))
+    return {"duration": shot["duration"], "width": w, "height": h, "fps": int(doc["brief"].get("fps") or 24)}
+
+
+# ---------------------------------------------------------------- render a take
+
+@jobs.handler("render_take")
+def h_render_take(job, ctx):
+    pid = job["project_id"]
+    p = job["params"]
+    if job["result"].get("take_id"):
+        ctx.log("הטייק כבר נוצר בעבר — לא מריץ שוב")
+        return {}
+    doc = projects.get(pid)
+    shot = _shot(doc, p["shot_id"])
+    spec = _spec(doc, shot)
+    engine = p["engine"]
+    handles = 1.0
+    take_dur = round(shot["duration"] + handles, 3)
+    prompt = (shot.get("prompt") or {}).get("main") or planner.build_prompt(doc, shot)["main"]
+    takes_dir = projects.assets_dir(pid, "takes")
+    tid = db.new_id("t_")
+    settings: Dict[str, Any] = {"engine": engine, "duration": take_dur, "width": spec["width"],
+                                "height": spec["height"], "fps": spec["fps"]}
+    seed = p.get("seed")
+    origin = engine
+    workflow_id = None
+    files: List[Path] = []
+    if p.get("fail_times") and job["attempts"] <= int(p["fail_times"]):
+        ctx.log("כשל מדומה לבדיקה (פרמטר בדיקה fail_times)")
+        time.sleep(0.3)
+        raise tools.ToolError("כשל מדומה באמצע עבודה (בדיקה)", "render_failed")
+    if engine == "demo":
+        hue = (hash(shot["id"]) & 0xFFFFFF) | 0x202020
+        out = takes_dir / f"{shot['id']}_{tid}_DEMO.mp4"
+        media.demo_clip(out, f"{shot['id']} take", take_dur, spec["width"], spec["height"], spec["fps"], hue,
+                        log=ctx.log, cancel=ctx.cancelled)
+        files = [out]
+        origin = "demo"
+    elif engine == "comfyui":
+        wf_row = db.q1("SELECT * FROM workflows WHERE id=?", (p.get("workflow_id") or doc.get("workflow_id"),))
+        if not wf_row:
+            raise tools.ToolError("לא נבחר workflow של ComfyUI לפרויקט", "not_configured")
+        wf = db.jload(wf_row["data"], {})
+        workflow_id = wf_row["id"]
+        mapping = wf.get("mapping") or {}
+        seed = seed if seed is not None else comfy.random_seed()
+        values: Dict[str, Any] = {"prompt": prompt, "seed": seed, "width": spec["width"], "height": spec["height"],
+                                  "negative": (shot.get("prompt") or {}).get("negative")}
+        if "frames" in mapping:
+            values["frames"] = int(math.ceil(take_dur * spec["fps"]))
+        if "image" in mapping and shot.get("ref_ids"):
+            ref = next((r for r in doc.get("references", []) if r["id"] == shot["ref_ids"][0]), None)
+            asset = next((a for a in doc["assets"] if ref and a["id"] == ref["asset_id"]), None)
+            if asset and asset["type"] == "image":
+                values["image"] = comfy.upload_image(projects.asset_path(pid, asset))
+                settings["image_ref_used"] = ref["id"]
+        settings.update({"seed": seed, "workflow": wf_row["name"]})
+        if not job.get("external_id"):
+            v = comfy.validate(wf["api"])
+            if not v["ok"]:
+                kind = "missing_node" if v["missing_nodes"] else "missing_model"
+                raise comfy.ComfyError(f"אימות נכשל: {v}", kind)
+            wf_ready = comfy.apply_mapping(wf["api"], mapping, values)
+            prompt_id = comfy.submit(wf_ready, comfy.new_client_id())
+            ctx.set_external(prompt_id)
+            ctx.log(f"נשלח ל־ComfyUI: prompt_id={prompt_id}")
+        else:
+            prompt_id = job["external_id"]
+            ctx.log(f"מתחבר מחדש לעבודה קיימת ב־ComfyUI: {prompt_id} (לא נשלחה שוב)")
+        h = comfy.wait(prompt_id, ctx.log, ctx.cancelled, config.load_settings()["comfyui"]["timeout_s"])
+        outs = comfy.outputs_of(h)
+        if not outs:
+            raise comfy.ComfyError("הרנדר הסתיים בלי קובצי פלט", "render_failed")
+        for o in outs:
+            files.append(comfy.download(o, takes_dir))
+        origin = "comfyui"
+    elif engine == "mlx":
+        out = projects.assets_dir(pid, "stills") / f"{shot['id']}_{tid}.png"
+        mlx_adapter.generate(prompt, out, seed=seed, width=spec["width"], height=spec["height"], log=ctx.log,
+                             cancel=ctx.cancelled, job_id=job["id"])
+        files = [out]
+        origin = "mlx-still"
+        settings["model"] = mlx_adapter.configured().get("model")
+    elif engine == "footage":
+        return _footage_take(pid, shot, tid, ctx)
+    else:
+        raise tools.ToolError("מנוע לא מוכר", "not_configured")
+    main = files[0]
+    kind = "image" if main.suffix.lower() in (".png", ".jpg", ".jpeg", ".webp") else "video"
+    meta = media.probe(main)
+    root = projects.project_dir(pid)
+    rel_path = str(main.relative_to(root))
+
+    def mut(d):
+        a = projects.add_asset(d, rel_path, kind, main.name, origin, meta,
+                               label=("DEMO — לא פלט של מודל" if origin == "demo" else ""))
+        t = {"id": tid, "shot_id": shot["id"], "asset_id": a["id"], "origin": origin,
+             "prompt_text": prompt, "prompt_version": (shot.get("prompt") or {}).get("version"),
+             "model": settings.get("model") or (settings.get("workflow") or engine), "workflow_id": workflow_id,
+             "settings": settings, "seed": seed, "created": db.now(), "job_id": job["id"], "qc": None,
+             "test": bool(p.get("test"))}
+        d["takes"].append(t)
+        s = _shot(d, shot["id"])
+        s.setdefault("takes", []).append(tid)
+        if s.get("status") in ("planned", "queued", "rendering", None, "failed"):
+            s["status"] = "take_ready"
+    projects.mutate(pid, mut, f"טייק חדש {shot['id']} ({origin})", "agent:video_operator")
+    ctx.set_partial({"take_id": tid})
+    qc = jobs.enqueue(pid, "qc_take", f"בקרת איכות {shot['id']}", {"take_id": tid, "shot_id": shot["id"]},
+                      heavy=False, priority=3, batch_id=job.get("batch_id"))
+    return {"take_id": tid, "qc_job": qc, "file": rel_path, "origin": origin}
+
+
+def _footage_take(pid, shot, tid, ctx):
+    doc = projects.get(pid)
+    vids = [a for a in doc["assets"] if a["type"] == "video" and a.get("origin") == "upload"]
+    assigned = [aid for aid in (shot.get("source_assets") or []) if any(v["id"] == aid for v in vids)]
+    if not vids:
+        raise tools.ToolError("לא הועלה חומר וידאו לפרויקט", "bad_input")
+    if assigned:
+        asset = next(v for v in vids if v["id"] == assigned[0])
+        src_in = float(shot.get("source_in") or 0)
+    else:
+        # spread shots across the uploaded material in order
+        idx = shot["n"] - 1
+        asset = vids[idx % len(vids)]
+        same = [s for s in doc["shots"] if (s["n"] - 1) % len(vids) == idx % len(vids)]
+        k = [s["id"] for s in same].index(shot["id"])
+        dur = (asset.get("meta") or {}).get("duration") or 0
+        src_in = round(max(0.0, min(dur - shot["duration"] - 0.5, k * (dur / max(1, len(same))))), 3)
+    ctx.log(f"שוט {shot['id']}: חומר מקור {asset['filename']} החל מ־{src_in:.2f} ש׳")
+
+    def mut(d):
+        t = {"id": tid, "shot_id": shot["id"], "asset_id": asset["id"], "origin": "upload", "src_in": src_in,
+             "prompt_text": None, "model": None, "settings": {"engine": "footage"}, "seed": None,
+             "created": db.now(), "qc": None}
+        d["takes"].append(t)
+        s = _shot(d, shot["id"])
+        s.setdefault("takes", []).append(tid)
+        s["status"] = "take_ready"
+    projects.mutate(pid, mut, f"טייק מחומר שהועלה {shot['id']}", "agent:video_operator")
+    qc = jobs.enqueue(pid, "qc_take", f"בקרת איכות {shot['id']}", {"take_id": tid, "shot_id": shot["id"]},
+                      priority=3)
+    return {"take_id": tid, "qc_job": qc, "origin": "upload"}
+
+
+# ---------------------------------------------------------------- QC
+
+@jobs.handler("qc_take")
+def h_qc(job, ctx):
+    pid = job["project_id"]
+    p = job["params"]
+    doc = projects.get(pid)
+    take = next(t for t in doc["takes"] if t["id"] == p["take_id"])
+    shot = _shot(doc, take["shot_id"])
+    asset = next(a for a in doc["assets"] if a["id"] == take["asset_id"])
+    path = projects.asset_path(pid, asset)
+    spec = _spec(doc, shot)
+    if asset["type"] == "image":
+        meta = media.probe(path)
+        tech = {"status": "pass", "checks": [{"name": "נפתח", "status": "pass", "detail": "תמונה תקינה"},
+                                             {"name": "יחס מסך", "status": "pass" if abs(
+                                                 meta["width"] / meta["height"] - spec["width"] / spec["height"]) < 0.03
+                                              else "warn", "detail": f"{meta['width']}x{meta['height']}"}],
+                "meta": meta}
+        luma = None
+    else:
+        src_in = float(take.get("src_in") or 0)
+        spec_q = dict(spec)
+        if take.get("origin") == "upload":
+            spec_q.pop("width", None)
+            spec_q.pop("height", None)
+            spec_q.pop("fps", None)
+            spec_q["duration"] = src_in + shot["duration"]
+        tech = media.technical_qc(path, spec_q, log=ctx.log)
+        st = media.luma_stats(path, src_in, min(shot["duration"], (tech.get("meta") or {}).get("duration") or 1))
+        luma = st.get("yavg")
+    vis_status = "not_performed"
+    vis_note = "לא בוצעה בדיקה חזותית — אין מודל חזותי מחובר. נדרש מבט אנושי בעריכה הגסה."
+    llm_s = config.load_settings()["llm"]
+    if llm_s.get("enabled") and llm_s.get("vision") and asset["type"] == "video":
+        try:
+            from . import llm
+            frames = []
+            for k, frac in enumerate((0.2, 0.5, 0.8)):
+                fp = projects.assets_dir(pid, "analysis") / f"qc_{take['id']}_{k}.jpg"
+                media.frame_at(path, (tech["meta"]["duration"] or 1) * frac, fp, 512)
+                frames.append(fp)
+            ans = llm.chat_json("You are a strict video QC reviewer. Answer JSON {action_ok:bool, "
+                                "character_match:bool, artifacts:[string], notes:string}.",
+                                f"Shot spec: {shot.get('action_en')}; {shot.get('frame_size')}; "
+                                f"{shot.get('camera_move')}. Frames at 20/50/80%.", images=frames, actor="qc")
+            vis_status = "pass" if ans.get("action_ok") and ans.get("character_match") and not ans.get(
+                "artifacts") else "needs_review"
+            vis_note = f"מודל חזותי (3 פריימים מדוגמים): {ans}"
+        except Exception as e:  # noqa: BLE001
+            vis_status, vis_note = "not_performed", f"בדיקה חזותית נכשלה ולכן לא בוצעה: {e}"
+    if tech["status"] == "fail":
+        verdict = "rejected"
+    elif tech["status"] == "warn" or vis_status == "needs_review":
+        verdict = "needs_review"
+    else:
+        verdict = "pass"
+    qc = {"technical": tech, "visual": {"status": vis_status, "note": vis_note}, "verdict": verdict,
+          "checked": db.now(),
+          "verdict_he": {"pass": "עבר", "needs_review": "דורש בדיקה אנושית", "rejected": "נפסל"}[verdict]}
+    if take.get("origin") == "demo":
+        qc["note_he"] = "טייק דמו: הבדיקה הטכנית אמיתית, אך התוכן סינתטי ואינו מייצג מודל."
+
+    def mut(d):
+        t = next(x for x in d["takes"] if x["id"] == take["id"])
+        t["qc"] = qc
+        t["luma"] = luma
+        s = _shot(d, take["shot_id"])
+        if verdict == "pass" and not s.get("selected_take") and not s.get("locked"):
+            s["selected_take"] = take["id"]
+            s["selection_reason"] = "הטייק הראשון שעבר את הבדיקות הנדרשות (טכנית" + (
+                "+חזותית" if vis_status == "pass" else "; חזותית לא בוצעה") + ")"
+            s["status"] = "take_selected"
+        elif verdict == "rejected":
+            s["status"] = "take_rejected"
+        elif verdict == "needs_review" and not s.get("selected_take"):
+            s["status"] = "needs_review"
+    projects.mutate(pid, mut, f"בקרת איכות {take['shot_id']}: {qc['verdict_he']}", "agent:qc")
+    ctx.log(f"תוצאה: {qc['verdict_he']}")
+    return {"verdict": verdict}
+
+
+# ---------------------------------------------------------------- analysis jobs
+
+@jobs.handler("analyze_audio")
+def h_analyze_audio(job, ctx):
+    pid = job["project_id"]
+    doc = projects.get(pid)
+    asset = next(a for a in doc["assets"] if a["id"] == job["params"]["asset_id"])
+    res = media.analyze_audio(projects.asset_path(pid, asset), log=ctx.log)
+
+    def mut(d):
+        m = d.get("music") or {}
+        m.update({"asset_id": asset["id"], "analysis": res, "lyrics": m.get("lyrics", ""),
+                  "map": m.get("map") or [], "kind": job["params"].get("kind", "song")})
+        d["music"] = m
+    projects.mutate(pid, mut, "ניתוח אודיו", "agent:sound_editor")
+    return {"bpm": res["tempo"]["bpm_median"], "sections": len(res["sections"])}
+
+
+@jobs.handler("analyze_video")
+def h_analyze_video(job, ctx):
+    pid = job["project_id"]
+    doc = projects.get(pid)
+    asset = next(a for a in doc["assets"] if a["id"] == job["params"]["asset_id"])
+    src = projects.asset_path(pid, asset)
+    meta = media.probe(src)
+    dur = meta.get("duration") or 0
+    adir = projects.assets_dir(pid, "analysis")
+    ctx.log("FFprobe: " + f"{meta.get('width')}x{meta.get('height')} {meta.get('fps')}fps {dur}s")
+    cuts = media.scene_cuts(src, float(job["params"].get("threshold", 0.3)), log=ctx.log, cancel=ctx.cancelled)
+    sheet = media.contact_sheet(src, adir / f"sheet_{asset['id']}.jpg", dur)
+    bounds = [0.0] + [c for c in cuts if 0.2 < c < dur - 0.2] + [dur]
+    shots = []
+    for i in range(len(bounds) - 1):
+        a, b = bounds[i], bounds[i + 1]
+        mid = (a + b) / 2
+        th = media.frame_at(src, mid, adir / f"v_{asset['id']}_{i + 1:03d}.jpg", 320)
+        st = media.luma_stats(src, a, min(b - a, 6))
+        obs, interp, rec = [], [], []
+        if st["yavg"] is not None:
+            obs.append(f"בהירות ממוצעת YAVG={st['yavg']:.0f}, רוויה={st['sat']:.0f}")
+            if st["yavg"] < 45:
+                interp.append("השוט כהה מאוד")
+                rec.append("לבדוק חשיפה או להוסיף אור מילוי; לוודא שהחושך מכוון")
+            elif st["yavg"] > 200:
+                interp.append("השוט בהיר מאוד, אולי שרוף")
+                rec.append("לבדוק אזורים שרופים בשמיים/חלונות")
+        if st["ydif"] is not None:
+            obs.append(f"שינוי ממוצע בין פריימים YDIF={st['ydif']:.1f}")
+            if st["ydif"] < 0.8:
+                interp.append("כמעט ללא תנועה")
+                rec.append("אם השוט ארוך — לשקול קיצור או תנועת מצלמה עדינה")
+            elif st["ydif"] > 18:
+                interp.append("תנועה חזקה/מהירה")
+                rec.append("לבדוק ריצוד או טשטוש תנועה")
+        if b - a > 8:
+            obs.append(f"משך {b - a:.1f} ש׳")
+            rec.append("שוט ארוך — לבדוק קצב")
+        shots.append({"n": i + 1, "start": round(a, 2), "end": round(b, 2), "thumb": tools.rel(th),
+                      "stats": st, "observations": obs, "interpretation": interp, "recommendations": rec})
+    audio = {"present": bool(meta.get("has_audio"))}
+    if meta.get("has_audio"):
+        try:
+            res = media.analyze_audio(src, log=ctx.log)
+            audio.update({"silences": res["silences"], "peak_dbfs": res["peak_dbfs"],
+                          "bpm_estimate": res["tempo"]["bpm_median"]})
+        except Exception as e:  # noqa: BLE001
+            audio["error"] = str(e)
+    vision = None
+    llm_s = config.load_settings()["llm"]
+    if llm_s.get("enabled") and llm_s.get("vision"):
+        try:
+            from . import llm
+            sel = [projects.project_dir(pid).parent.parent / s["thumb"] for s in shots[:6]]
+            sel = [config.DATA_DIR / s["thumb"] for s in shots[:6]]
+            vision = llm.chat([{"role": "user", "content": "Describe what happens in each of these frames, "
+                                                           "one line each, in Hebrew."}], images=sel,
+                              actor="video_analyst")
+        except Exception as e:  # noqa: BLE001
+            vision = f"לא בוצע: {e}"
+    report = {"asset_id": asset["id"], "meta": meta, "cuts": cuts, "shots": shots, "sheet": tools.rel(sheet),
+              "audio": audio, "vision": vision,
+              "what_was_analyzed_he": (
+                  "FFprobe: מטא־דאטה מלא. זיהוי מעברים: ציון שינוי סצנה על כל הפריימים המפוענחים (משוער, סף "
+                  f"{job['params'].get('threshold', 0.3)}). סטטיסטיקת בהירות/תנועה: 4 פריימים לשנייה עד 6 ש׳ לשוט. "
+                  "תמונה ממוזערת: פריים אחד מאמצע כל שוט. " +
+                  ("אודיו: פוענח לניתוח אנרגיה ושקטים בלבד — לא תומלל ולא נשמע דיאלוג. " if meta.get("has_audio")
+                   else "אין ערוץ אודיו. ") +
+                  ("מודל חזותי קיבל עד 6 תמונות ממוזערות." if vision and not str(vision).startswith("לא בוצע")
+                   else "לא נעשה שימוש במודל חזותי — אין הבנה של תוכן הפריים, רק מדדים.")),
+              "created": db.now()}
+
+    def mut(d):
+        d.setdefault("analyses", [])
+        d["analyses"] = [x for x in d["analyses"] if x.get("asset_id") != asset["id"]] + [report]
+    projects.mutate(pid, mut, f"ניתוח וידאו {asset['filename']}", "agent:video_analyst")
+    return {"shots": len(shots)}
+
+
+# ---------------------------------------------------------------- animatic / film
+
+@jobs.handler("animatic")
+def h_animatic(job, ctx):
+    pid = job["project_id"]
+    doc = projects.get(pid)
+    brief = doc["brief"]
+    w, h = planner.wh_for(brief.get("aspect", "16:9"), brief.get("resolution"))
+    fps = int(brief.get("fps") or 24)
+    clips = []
+    for s in sorted(doc["shots"], key=lambda x: x["start"]):
+        asset = None
+        sel = next((t for t in doc["takes"] if t["id"] == s.get("selected_take")), None)
+        if sel and job["params"].get("use_clips"):
+            asset = next((a for a in doc["assets"] if a["id"] == sel["asset_id"]), None)
+        if not asset:
+            img_id = s.get("start_frame") or next((t["asset_id"] for t in doc["takes"]
+                                                   if t["shot_id"] == s["id"] and t["origin"] == "mlx-still"), None)
+            if not img_id and s.get("ref_ids"):
+                ref = next((r for r in doc["references"] if r["id"] == s["ref_ids"][0]), None)
+                img_id = ref["asset_id"] if ref else None
+            asset = next((a for a in doc["assets"] if a["id"] == img_id and a["type"] == "image"), None)
+        if not asset:
+            raise tools.ToolError(f"לשוט {s['id']} אין תמונת סטוריבורד או רפרנס", "bad_input")
+        is_still = asset["type"] == "image"
+        clips.append({"id": "v_" + s["id"], "shot_id": s["id"], "asset_id": asset["id"],
+                      "origin": "still" if is_still else (sel or {}).get("origin"), "start": s["start"],
+                      "dur": s["duration"], "in": 0.0 if is_still else 0.3, "speed": 1.0,
+                      "src_dur": s["duration"] + 2, "still": is_still,
+                      "transition_in": {"type": "cut", "dur": 0, "reason": "אנימטיק"}, "exposure": 0})
+    audio = []
+    aid = job["params"].get("audio_asset_id") or (doc.get("music") or {}).get("asset_id")
+    if aid:
+        a = next((x for x in doc["assets"] if x["id"] == aid), None)
+        if a:
+            audio.append({"id": "a1", "asset_id": aid, "role": "song", "start": 0, "in": 0,
+                          "dur": sum(c["dur"] for c in clips), "volume": 1.0})
+    tl = {"fps": fps, "width": w, "height": h, "aspect": brief.get("aspect"), "video": clips, "audio": audio,
+          "duration": round(sum(c["dur"] for c in clips), 3), "end_fade": 0.5, "issues": []}
+    out = projects.assets_dir(pid, "exports") / f"animatic-v{doc['_version']}.mp4"
+    label = "ANIMATIC - STILLS" if all(c["still"] for c in clips) else "ANIMATIC - MIXED"
+    if any(c.get("origin") == "demo" for c in clips):
+        label += " - DEMO"
+    editor.render(pid, doc, tl, out, preview=False, label=label, log=ctx.log, cancel=ctx.cancelled,
+                  job_id=job["id"])
+    meta = media.probe(out)
+
+    def mut(d):
+        d.setdefault("exports", []).append({"id": db.new_id("e_"), "kind": "animatic", "path": tools.rel(out),
+                                            "label_he": "אנימטיק מסטילס" if "STILLS" in label else "אנימטיק",
+                                            "created": db.now(), "meta": meta})
+    projects.mutate(pid, mut, "אנימטיק", "agent:film_editor")
+    return {"path": tools.rel(out)}
+
+
+@jobs.handler("render_preview")
+def h_preview(job, ctx):
+    pid = job["project_id"]
+    doc = projects.get(pid)
+    tl = doc.get("timeline")
+    if not tl:
+        raise tools.ToolError("אין ציר זמן", "bad_input")
+    out = projects.assets_dir(pid, "renders") / f"preview-v{doc['_version']}.mp4"
+    label = "PREVIEW" + (" - DEMO FOOTAGE" if (tl.get("origin_summary") or {}).get("demo") else "")
+    editor.render(pid, doc, tl, out, preview=True, label=label, log=ctx.log, cancel=ctx.cancelled, job_id=job["id"])
+
+    def mut(d):
+        d.setdefault("production", {})["preview"] = {"path": tools.rel(out), "timeline_built": tl.get("built"),
+                                                     "doc_version": doc["_version"], "created": db.now()}
+    projects.mutate(pid, mut, "תצוגה מקדימה של העריכה", "agent:film_editor")
+    return {"path": tools.rel(out)}
+
+
+@jobs.handler("render_film")
+def h_render_film(job, ctx):
+    pid = job["project_id"]
+    p = job["params"]
+    doc = projects.get(pid)
+    tl = doc.get("timeline")
+    if not tl:
+        raise tools.ToolError("אין ציר זמן לרנדר", "bad_input")
+    aspect = p.get("aspect") or tl.get("aspect")
+    suffix = "-9x16" if aspect == "9:16" and tl.get("aspect") != "9:16" else ""
+    n = len([e for e in doc.get("exports", []) if e.get("kind") == "film"]) + 1
+    out = projects.assets_dir(pid, "exports") / f"film-v{doc['_version']}{suffix}-{n}.mp4"
+    origins = tl.get("origin_summary") or {}
+    label = "DEMO FOOTAGE" if origins.get("demo") else ""
+    r = editor.render(pid, doc, tl, out, aspect=aspect, preview=False, label=label, log=ctx.log,
+                      cancel=ctx.cancelled, job_id=job["id"])
+    ctx.log("בדיקת הקובץ המוגמר: פתיחה, פענוח מלא, משך, אודיו, סנכרון, קיום כל הקטעים")
+    ver = editor.verify(pid, doc, tl, out, vertical=r["vertical"], log=ctx.log)
+    post = editor.poster(pid, doc, tl, out, out.with_name(out.stem + "-poster.jpg"))
+    for c in ver["checks"]:
+        ctx.log(f"  {c['status']}: {c['name']} — {c['detail']}")
+    exp = {"id": db.new_id("e_"), "kind": "film", "path": tools.rel(out), "poster": tools.rel(post),
+           "aspect": aspect, "verification": ver, "origins": origins, "created": db.now(),
+           "doc_version": doc["_version"], "srt": tools.rel(Path(r["srt"])) if r.get("srt") else None,
+           "label_he": "סרט מוגמר" + (" — מבוסס נכסי דמו (לא וידאו של מודל)" if origins.get("demo") else "")}
+
+    def mut(d):
+        d.setdefault("exports", []).append(exp)
+        d.setdefault("production", {})["delivery"] = exp
+    projects.mutate(pid, mut, "רנדר סופי ומסירה", "agent:delivery")
+    if ver["status"] != "pass":
+        raise tools.ToolError("בדיקת הקובץ המוגמר נכשלה: " + "; ".join(
+            c["name"] for c in ver["checks"] if c["status"] == "fail"), "verify_failed")
+    return {"path": exp["path"], "verification": ver["status"]}
+
+
+@jobs.handler("sleep_test")
+def h_sleep(job, ctx):
+    """Light test job used by the queue tests (50-shot recovery)."""
+    for _ in range(int(job["params"].get("ticks", 3))):
+        if ctx.cancelled():
+            raise tools.Cancelled()
+        time.sleep(float(job["params"].get("tick", 0.2)))
+    return {"ok": True}
+
+
+# ---------------------------------------------------------------- production flow
+
+STEPS = [("plan", "תכנון יצירתי ולוח שוטים"), ("concept", "אישור קונספט"), ("test", "טייק מבחן"),
+         ("budget", "אישור תקציב הרצה"), ("rendering", "הפקת חומרי גלם + בקרת איכות"),
+         ("takes_review", "אישור טייקים"), ("edit", "עריכה גסה"), ("roughcut", "צפייה ואישור עריכה גסה"),
+         ("final", "מיקס, רנדר ובדיקת קובץ"), ("delivered", "מסירה")]
+
+
+def _needs(mode: str, step: str) -> bool:
+    if mode == "auto":
+        return step == "budget"
+    if mode == "milestones":
+        return step in ("concept", "budget", "takes_review", "roughcut")
+    return step in ("concept", "budget", "roughcut")  # default
+
+
+def start(pid: str, engine: str, opts: Dict[str, Any]) -> Dict[str, Any]:
+    if engine not in ENGINES:
+        raise ValueError("מנוע לא מוכר")
+    doc = projects.get(pid)
+    if engine == "comfyui":
+        wid = opts.get("workflow_id") or doc.get("workflow_id")
+        if not wid or not db.q1("SELECT id FROM workflows WHERE id=?", (wid,)):
+            raise ValueError("לא נבחר workflow של ComfyUI. ייבא workflow בפורמט API ומפה שדות במסך ״חיבורים״.")
+        t = comfy.test_connection()
+        if not t["ok"]:
+            raise ValueError("ComfyUI לא זמין: " + t.get("error", ""))
+    if engine == "mlx" and not mlx_adapter.test_connection()["ok"]:
+        raise ValueError("מנוע MLX לא מחובר")
+    if engine == "footage" and not any(a["type"] == "video" and a.get("origin") == "upload" for a in doc["assets"]):
+        raise ValueError("לא הועלה חומר וידאו")
+
+    def mut(d):
+        approvals.reset(pid, ["concept", "budget", "takes_review", "roughcut", "missing_take"])
+        d["production"] = {"active": True, "engine": engine, "stage": "plan", "started": db.now(),
+                           "options": opts, "steps": [{"key": k, "label": l, "status": "pending"} for k, l in STEPS],
+                           "notes": [], "engine_label": ENGINES[engine]["label"],
+                           "proves_he": ENGINES[engine]["proves_he"], "workflow_id": opts.get("workflow_id")}
+        if opts.get("workflow_id"):
+            d["workflow_id"] = opts["workflow_id"]
+    projects.mutate(pid, mut, "התחלת הפקת סרט מוגמר", "producer")
+    security.audit("user", "production.start", pid, {"engine": engine})
+    advance(pid)
+    return projects.get(pid)["production"]
+
+
+def stop(pid: str) -> None:
+    def mut(d):
+        d.setdefault("production", {})["active"] = False
+        d["production"]["stage_note"] = "נעצר על ידי המשתמש"
+    projects.mutate(pid, mut, "עצירת הפקה", "user")
+    for j in jobs.list_jobs(pid):
+        if j["status"] in ("queued", "held", "blocked"):
+            jobs.cancel(j["id"])
+
+
+def _set_step(d, key, status, detail=""):
+    for s in d["production"]["steps"]:
+        if s["key"] == key:
+            s["status"] = status
+            if detail:
+                s["detail"] = detail
+
+
+def _shot_jobs(pid: str) -> Dict[str, List[Dict[str, Any]]]:
+    res: Dict[str, List[Dict[str, Any]]] = {}
+    for j in jobs.list_jobs(pid):
+        if j["type"] == "render_take":
+            res.setdefault(j["params"]["shot_id"], []).append(j)
+    return res
+
+
+def _usable(doc, shot) -> bool:
+    t = next((x for x in doc["takes"] if x["id"] == shot.get("selected_take")), None)
+    return bool(t and editor.take_usable(t))
+
+
+_adv_lock = __import__("threading").RLock()
+
+
+def advance(pid: str) -> None:
+    with _adv_lock:
+        try:
+            _advance(pid)
+        except Exception as e:  # noqa: BLE001
+            traceback.print_exc()
+
+            def mut(d):
+                d["production"].setdefault("notes", []).append({"t": db.now(), "he": f"שגיאה בתזמור: {e}"})
+            projects.mutate(pid, mut, "שגיאת תזמור", "producer")
+
+
+def _advance(pid: str) -> None:
+    doc = projects.get(pid)
+    prod = doc.get("production") or {}
+    if not prod.get("active"):
+        return
+    mode = doc.get("approval_mode") or "concept_test_roughcut"
+    stage = prod["stage"]
+    engine = prod["engine"]
+    max_att = int(config.load_settings()["queue"]["max_attempts"])
+
+    def goto(new_stage, label):
+        def mut(d):
+            _set_step(d, stage, "done", label)
+            d["production"]["stage"] = new_stage
+            _set_step(d, new_stage, "active")
+        projects.mutate(pid, mut, label, "producer")
+
+    if stage == "plan":
+        music = doc.get("music") or {}
+        if music.get("asset_id") and not music.get("analysis"):
+            if not any(j["type"] == "analyze_audio" and j["status"] in ("queued", "running")
+                       for j in jobs.list_jobs(pid)):
+                jobs.enqueue(pid, "analyze_audio", "ניתוח השיר", {"asset_id": music["asset_id"]})
+            _mark(pid, "plan", "active", "מנתח את השיר לפני התכנון")
+            return
+        if not doc["shots"]:
+            from . import orchestrator
+            music = (doc.get("music") or {}).get("analysis")
+            orchestrator.plan(pid, {"intent": "plan", "raw": doc["brief"].get("concept") or "",
+                                    "from_music": bool(music)}, actor="producer")
+        goto("concept", "תכנון הושלם")
+        return _advance(pid)
+    if stage == "concept":
+        if _needs(mode, "concept"):
+            st = approvals.status_of(pid, "concept")
+            if st != "approved":
+                if st == "rejected":
+                    return _halt(pid, "הקונספט נדחה — עדכן בריף/שוטים והפעל שוב")
+                n = len(doc["shots"])
+                approvals.create(pid, "concept", "אישור קונספט ולוח שוטים",
+                                 f"{n} שוטים, {doc.get('planned_duration')} ש׳, {doc['brief'].get('aspect')}. "
+                                 f"מנוע: {ENGINES[engine]['label']}.", {"shots": n})
+                _mark(pid, "concept", "waiting", "ממתין לאישור שלך")
+                return
+        goto("test", "קונספט אושר")
+        return _advance(pid)
+    if stage == "test":
+        if engine == "footage":
+            goto("budget", "אין צורך בטייק מבחן")
+            return _advance(pid)
+        tjid = prod.get("test_job")
+        if not tjid:
+            target = next((s for s in doc["shots"] if not _usable(doc, s) and not s.get("locked")), None)
+            if target is None:
+                goto("budget", "לכל השוטים כבר יש טייק תקין")
+                return _advance(pid)
+            tjid = jobs.enqueue(pid, "render_take", f"טייק מבחן {target['id']}",
+                                {"shot_id": target["id"], "engine": engine, "test": True,
+                                 "workflow_id": prod.get("workflow_id"),
+                                 **(prod.get("options") or {}).get("job_params", {}).get(target["id"], {})},
+                                heavy=engine in ("comfyui", "mlx", "demo"), priority=2)
+
+            def mut(d):
+                d["production"]["test_job"] = tjid
+            projects.mutate(pid, mut, "טייק מבחן נשלח", "producer")
+            _mark(pid, "test", "active", f"מפיק טייק מבחן לשוט {target['id']}")
+            return
+        last = jobs.get(tjid)
+        if last["status"] in ("queued", "running", "held", "blocked"):
+            return
+        if last["status"] in ("failed", "cancelled"):
+            return _halt(pid, f"טייק המבחן נכשל: {last.get('error') or last['status']}. אפשר ״נסה שוב״ בתור ואז ״המשך הפקה״.")
+        qcj = last["result"].get("qc_job")
+        q = jobs.get(qcj) if qcj else None
+        if q and q["status"] not in ("succeeded", "failed", "cancelled"):
+            return
+        secs = (last["finished"] or 0) - (last["started"] or 0)
+        take = next((t for t in doc["takes"] if t["id"] == last["result"].get("take_id")), None)
+        asset = next((a for a in doc["assets"] if take and a["id"] == take["asset_id"]), None)
+        size = (asset or {}).get("meta", {}).get("size") or 0
+
+        def mut(d):
+            d["production"]["test"] = {"job": last["id"], "seconds": round(secs, 1), "bytes": size,
+                                       "take_id": take and take["id"], "verdict": (take or {}).get("qc", {}).get(
+                                           "verdict") if take else None}
+        projects.mutate(pid, mut, "תוצאת טייק מבחן", "producer")
+        goto("budget", "טייק מבחן הסתיים")
+        return _advance(pid)
+    if stage == "budget":
+        if engine != "footage":
+            st = approvals.status_of(pid, "budget")
+            if st != "approved":
+                if st == "rejected":
+                    return _halt(pid, "התקציב לא אושר")
+                remaining = [s for s in doc["shots"] if not _usable(doc, s)]
+                test = prod.get("test") or {}
+                est_s = test.get("seconds")
+                est_b = test.get("bytes")
+                n = len(remaining)
+                hc = int(config.load_settings()["queue"]["heavy_concurrency"])
+                detail = (f"{n} שוטים להפקה, עד {max_att} ניסיונות לשוט, רנדר כבד {hc} בכל פעם. " +
+                          (f"אומדן לפי טייק המבחן: ~{est_s * n / 60:.1f} דקות, ~{est_b * n / 1e6:.0f}MB "
+                           f"(במקרה הגרוע ×{max_att})." if est_s else "אין עדיין ריצת מבחן — זמן ושטח לא ידועים.") +
+                          " לא ידוע מראש: כמה טייקים ייפסלו בבקרת איכות.")
+                payload = {"shots": n, "max_attempts": max_att, "est_seconds": est_s and est_s * n,
+                           "est_bytes": est_b and est_b * n, "test": test, "engine": engine}
+                title = "אישור טייק מבחן ותקציב הרצה" if mode != "auto" else "אישור תקציב (מצב אוטומטי)"
+                approvals.create(pid, "budget", title, detail, payload)
+                _mark(pid, "budget", "waiting", "ממתין לאישור תקציב")
+                return
+        goto("rendering", "תקציב אושר — הפקת חומרי גלם")
+        return _advance(pid)
+    if stage == "rendering":
+        sj = _shot_jobs(pid)
+        busy = False
+        missing = []
+        for s in doc["shots"]:
+            if _usable(doc, s):
+                continue
+            if s.get("locked") and s.get("selected_take"):
+                continue
+            js = sj.get(s["id"], [])
+            active = [j for j in js if j["status"] in ("queued", "running", "held", "blocked")]
+            qc_active = False
+            for j in js:
+                qid = (j.get("result") or {}).get("qc_job")
+                if qid:
+                    q = jobs.get(qid)
+                    if q and q["status"] in ("queued", "running"):
+                        qc_active = True
+            if active or qc_active:
+                busy = True
+                continue
+            takes = [t for t in doc["takes"] if t["shot_id"] == s["id"]]
+            needs_review = [t for t in takes if (t.get("qc") or {}).get("verdict") == "needs_review"]
+            if needs_review:
+                missing.append({"shot": s["id"], "why": "דורש בדיקה אנושית", "takes": [t["id"] for t in needs_review]})
+                continue
+            # count every render attempt (a job may auto-retry), not just jobs
+            tries = sum(max(1, int(j.get("attempts") or 1)) for j in js if not j["params"].get("ab")) - int((prod.get("retry_base") or {}).get(s["id"], 0))
+            if tries < max_att:
+                jobs.enqueue(pid, "render_take", f"טייק {s['id']} (ניסיון {tries + 1}/{max_att})",
+                             {"shot_id": s["id"], "engine": engine, "workflow_id": prod.get("workflow_id"),
+                              **(prod.get("options") or {}).get("job_params", {}).get(s["id"], {})},
+                             heavy=engine in ("comfyui", "mlx", "demo"), priority=5,
+                             batch_id=prod.get("batch_id") or ("b_" + pid))
+                busy = True
+            else:
+                missing.append({"shot": s["id"], "why": f"מוצו {max_att} ניסיונות", "exhausted": True})
+        if busy:
+            _mark(pid, "rendering", "active", "מפיק טייקים ובודק אותם")
+            return
+        exhausted = [m for m in missing if m.get("exhausted")]
+        if exhausted:
+            # no silent substitution: stop and let the user retry only these shots
+            return _halt(pid, "מוצו הניסיונות ל־" + ", ".join(m["shot"] for m in exhausted) +
+                         " — בדוק את היומן, תקן ולחץ 'המשך' כדי להפיק מחדש רק את השוטים האלה")
+        if missing and approvals.status_of(pid, "missing_take") == "rejected":
+            return _halt(pid, "טייקים שדרשו בדיקה אנושית לא אושרו — בחר טייק, הפק שוב או קצר את השוט ולחץ 'המשך'")
+        if missing:
+            approvals.create(pid, "missing_take", "חסרים טייקים — נדרשת החלטה",
+                             "; ".join(f"{m['shot']}: {m['why']}" for m in missing) +
+                             ". 'אשר' = אישור ידני של הטייקים האלה אחרי שצפית בהם (טאב לוח שוטים ← טייקים); 'דחה' = עצירה כדי להפיק שוב או לבחור אחר.",
+                             {"missing": missing})
+            _mark(pid, "rendering", "waiting", "חסר טייק הכרחי — ממתין להחלטה")
+            return
+        approvals.reset(pid, ["missing_take"])
+        goto("takes_review", "כל השוטים עם טייק תקין")
+        return _advance(pid)
+    if stage == "takes_review":
+        if _needs(mode, "takes_review"):
+            st = approvals.status_of(pid, "takes_review")
+            if st != "approved":
+                if st == "rejected":
+                    return _halt(pid, "הטייקים לא אושרו")
+                approvals.create(pid, "takes_review", "אישור טייקים לפני עריכה",
+                                 f"{len(doc['shots'])} טייקים נבחרים מוכנים לעריכה", {})
+                _mark(pid, "takes_review", "waiting", "ממתין לאישור טייקים")
+                return
+        goto("edit", "טייקים מוכנים לעריכה")
+        return _advance(pid)
+    if stage == "edit":
+        pv = prod.get("preview_job")
+        if not pv:
+            tl = editor.build_timeline(pid, doc)
+            if tl["issues"]:
+                def mut(d):
+                    d["timeline"] = tl
+                projects.mutate(pid, mut, "עריכה גסה (עם בעיות פתוחות)", "agent:film_editor")
+                return _halt(pid, "בעיות בציר הזמן: " + "; ".join(i["he"] for i in tl["issues"]))
+            jid = jobs.enqueue(pid, "render_preview", "תצוגה מקדימה לעריכה גסה", {}, priority=3)
+
+            def mut(d):
+                d["timeline"] = tl
+                d["production"]["preview_job"] = jid
+            projects.mutate(pid, mut, "עריכה גסה", "agent:film_editor")
+            _mark(pid, "edit", "active", "מרנדר תצוגה קלה")
+            return
+        j = jobs.get(pv)
+        if j["status"] in ("queued", "running"):
+            return
+        if j["status"] != "succeeded":
+            return _halt(pid, "רנדר התצוגה המקדימה נכשל: " + (j.get("error") or ""))
+        goto("roughcut", "עריכה גסה מוכנה")
+        return _advance(pid)
+    if stage == "roughcut":
+        if _needs(mode, "roughcut"):
+            st = approvals.status_of(pid, "roughcut")
+            if st != "approved":
+                if st == "rejected":
+                    return _halt(pid, "העריכה הגסה לא אושרה — אפשר לבקש שינויים בצ׳אט ולהפעיל שוב")
+                approvals.create(pid, "roughcut", "צפייה ואישור עריכה גסה",
+                                 f"{len(doc['timeline']['video'])} קליפים, {doc['timeline']['duration']:.2f} ש׳",
+                                 {"preview": (prod.get("preview") or {}).get("path")})
+                _mark(pid, "roughcut", "waiting", "צפה בתצוגה המקדימה ואשר")
+                return
+        goto("final", "עריכה אושרה")
+        return _advance(pid)
+    if stage == "final":
+        fj = prod.get("final_job")
+        if not fj:
+            jid = jobs.enqueue(pid, "render_film", "רנדר סופי + בדיקת קובץ", {"aspect": doc["timeline"].get("aspect")},
+                               heavy=True, priority=2)
+
+            def mut(d):
+                d["production"]["final_job"] = jid
+            projects.mutate(pid, mut, "רנדר סופי", "producer")
+            _mark(pid, "final", "active", "מרנדר ובודק את הקובץ")
+            return
+        j = jobs.get(fj)
+        if j["status"] in ("queued", "running"):
+            return
+        if j["status"] != "succeeded":
+            return _halt(pid, "הרנדר הסופי או בדיקת הקובץ נכשלו: " + (j.get("error") or ""))
+
+        def mut(d):
+            _set_step(d, "final", "done")
+            _set_step(d, "delivered", "done", "MP4 נבדק ומוכן")
+            d["production"]["stage"] = "delivered"
+            d["production"]["active"] = False
+        projects.mutate(pid, mut, "סרט מוגמר נמסר", "agent:delivery")
+
+
+def _mark(pid, key, status, detail):
+    def mut(d):
+        cur = next((s for s in d["production"]["steps"] if s["key"] == key), None)
+        if cur and cur.get("status") == status and cur.get("detail") == detail:
+            return False
+        _set_step(d, key, status, detail)
+    projects.mutate(pid, mut, f"מצב הפקה: {detail}", "producer")
+
+
+def _halt(pid, why):
+    def mut(d):
+        stg = d["production"]["stage"]
+        _set_step(d, stg, "failed", why)
+        d["production"]["active"] = False
+        d["production"]["halted"] = why
+    projects.mutate(pid, mut, "ההפקה נעצרה: " + why[:60], "producer")
+
+
+def resume(pid: str) -> None:
+    def mut(d):
+        d["production"]["active"] = True
+        d["production"].pop("halted", None)
+        stg = d["production"]["stage"]
+        if stg == "edit":
+            d["production"].pop("preview_job", None)
+        if stg == "final":
+            d["production"].pop("final_job", None)
+        if stg == "test":
+            tj = d["production"].get("test_job")
+            if tj and (jobs.get(tj) or {}).get("status") in ("failed", "cancelled"):
+                d["production"].pop("test_job", None)
+        if stg == "rendering":
+            # allow a fresh set of attempts only for shots that still have no usable take
+            base = d["production"].setdefault("retry_base", {})
+            sj = _shot_jobs(pid)
+            for s in d["shots"]:
+                if not _usable(d, s):
+                    base[s["id"]] = sum(max(1, int(j.get("attempts") or 1)) for j in sj.get(s["id"], [])
+                                        if not j["params"].get("ab"))
+        _set_step(d, stg, "active", "ממשיך מהשלב האחרון")
+    projects.mutate(pid, mut, "המשך הפקה", "user")
+    approvals.reset(pid, ["missing_take"])
+    advance(pid)
+
+
+def _after_job(job: Dict[str, Any]) -> None:
+    if job.get("project_id"):
+        doc = projects.get(job["project_id"])
+        if (doc.get("production") or {}).get("active"):
+            advance(job["project_id"])
+
+
+jobs.AFTER_HOOKS.append(_after_job)
+
+
+def approve_review_takes(pid: str, approval: Dict[str, Any]) -> List[str]:
+    """User approved a 'missing_take' decision: mark the takes that needed human review as
+    manually approved and select them (locked shots keep their selection)."""
+    ids = [t for m in (approval.get("payload") or {}).get("missing", []) for t in (m.get("takes") or [])]
+    done: List[str] = []
+
+    def mut(d):
+        for s in d["shots"]:
+            cands = [t for t in d["takes"] if t["id"] in ids and t["shot_id"] == s["id"]]
+            if not cands:
+                continue
+            for t in cands:
+                t["user_approved"] = True
+            if not s.get("locked") and not _usable(d, s):
+                s["selected_take"] = cands[-1]["id"]
+            done.append(s["id"])
+    projects.mutate(pid, mut, "אישור ידני של טייקים לבדיקה", "user")
+    security.audit("user", "takes.manual_approve", pid, {"takes": ids})
+    return done

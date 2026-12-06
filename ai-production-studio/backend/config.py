@@ -1,0 +1,83 @@
+"""Paths and persistent settings for the studio.
+
+All data lives in an explicitly chosen data folder. By default that is
+``studio-data`` next to the app itself, so nothing is written to the rest of
+the user's home folder. ``STUDIO_DATA`` overrides it (used by tests).
+"""
+import json
+import os
+import threading
+from pathlib import Path
+from typing import Any, Dict
+
+APP_DIR = Path(__file__).resolve().parent.parent
+DATA_DIR = Path(os.environ.get("STUDIO_DATA", str(APP_DIR / "studio-data"))).resolve()
+PROJECTS_DIR = DATA_DIR / "projects"
+SKILLS_DIR = DATA_DIR / "skills"
+TEMPLATES_DIR = DATA_DIR / "templates"
+LOGS_DIR = DATA_DIR / "logs"
+DB_PATH = DATA_DIR / "studio.db"
+SETTINGS_PATH = DATA_DIR / "connections.json"
+FRONTEND_DIST = APP_DIR / "frontend" / "dist"
+
+HOST = "127.0.0.1"
+PORT = int(os.environ.get("STUDIO_PORT", "8765"))
+
+DEFAULT_SETTINGS: Dict[str, Any] = {
+    "comfyui": {"url": "http://127.0.0.1:8188", "enabled": True, "timeout_s": 900},
+    "llm": {
+        "enabled": False,
+        "base_url": "http://127.0.0.1:11434/v1",
+        "model": "",
+        "vision": False,
+        "timeout_s": 120,
+    },
+    "cloud": {"enabled": False, "provider": "", "base_url": "", "model": "", "note": "כבוי כברירת מחדל"},
+    "mlx": {"python": "", "command": "", "model": "", "label": "", "steps": 9},
+    "tools": {"ffmpeg": "", "ffprobe": ""},
+    "queue": {"heavy_concurrency": 1, "light_concurrency": 2, "max_attempts": 3, "paused": False},
+    "approval_mode": "concept_test_roughcut",  # milestones | concept_test_roughcut | auto
+    "uploads": {"max_mb": 4096},
+    "allowed_folders": [],
+    "video_engine": "",  # "" | "comfyui" | "demo"
+}
+
+_lock = threading.Lock()
+
+
+def ensure_dirs() -> None:
+    for d in (DATA_DIR, PROJECTS_DIR, SKILLS_DIR / "active", SKILLS_DIR / "review", SKILLS_DIR / "versions",
+              TEMPLATES_DIR, LOGS_DIR):
+        d.mkdir(parents=True, exist_ok=True)
+
+
+def _merge(base: Dict[str, Any], over: Dict[str, Any]) -> Dict[str, Any]:
+    out = dict(base)
+    for k, v in over.items():
+        if isinstance(v, dict) and isinstance(out.get(k), dict):
+            out[k] = _merge(out[k], v)
+        else:
+            out[k] = v
+    return out
+
+
+def load_settings() -> Dict[str, Any]:
+    with _lock:
+        if SETTINGS_PATH.exists():
+            try:
+                data = json.loads(SETTINGS_PATH.read_text("utf-8"))
+            except Exception:
+                data = {}
+        else:
+            data = {}
+        return _merge(DEFAULT_SETTINGS, data)
+
+
+def save_settings(patch: Dict[str, Any]) -> Dict[str, Any]:
+    current = load_settings()
+    merged = _merge(current, patch)
+    with _lock:
+        tmp = SETTINGS_PATH.with_suffix(".tmp")
+        tmp.write_text(json.dumps(merged, ensure_ascii=False, indent=2), "utf-8")
+        os.replace(tmp, SETTINGS_PATH)
+    return merged

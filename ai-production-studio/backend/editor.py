@@ -1,0 +1,501 @@
+"""The editor: builds an editable multi-track timeline from the shot list and
+the selected takes, renders it with FFmpeg exactly as stored, and verifies
+the delivered file.
+
+Editorial choices (in/out points, transitions, exposure matching) are made
+here as explicit, recorded decisions with a reason. FFmpeg only executes the
+timeline; it does not choose the cuts.
+"""
+import json
+import math
+import statistics
+from pathlib import Path
+from typing import Any, Callable, Dict, List, Optional, Tuple
+
+from . import db, media, planner, projects, security, tools
+
+Log = Callable[[str], None]
+
+
+class EditError(RuntimeError):
+    pass
+
+
+def _asset(doc, aid):
+    return next((a for a in doc.get("assets", []) if a["id"] == aid), None)
+
+
+def _take(doc, tid):
+    return next((t for t in doc.get("takes", []) if t["id"] == tid), None)
+
+
+def take_usable(t: Dict[str, Any]) -> bool:
+    qc = t.get("qc") or {}
+    return qc.get("verdict") == "pass" or t.get("user_approved") is True
+
+
+def build_timeline(pid: str, doc: Dict[str, Any], log: Optional[Log] = None,
+                   keep_locked: bool = True) -> Dict[str, Any]:
+    brief = doc["brief"]
+    w, h = planner.wh_for(brief.get("aspect", "16:9"), brief.get("resolution"))
+    fps = int(brief.get("fps") or 24)
+    old = doc.get("timeline") or {}
+    old_locked = {c["shot_id"]: c for c in old.get("video", []) if c.get("locked")} if keep_locked else {}
+    music = doc.get("music") or {}
+    analysis = music.get("analysis") or {}
+    sections = analysis.get("sections") or []
+    decisions: List[str] = []
+    issues: List[Dict[str, Any]] = []
+    clips: List[Dict[str, Any]] = []
+    lumas: Dict[str, float] = {}
+    shots = sorted(doc.get("shots", []), key=lambda s: s.get("start", 0))
+    for s in shots:
+        if s["id"] in old_locked:
+            c = dict(old_locked[s["id"]])
+            c["start"] = s["start"]
+            clips.append(c)
+            decisions.append(f"{s['id']}: נשמר כפי שננעל בציר הזמן")
+            continue
+        tid = s.get("selected_take")
+        t = _take(doc, tid) if tid else None
+        if not t:
+            issues.append({"shot": s["id"], "kind": "no_take", "he": f"לשוט {s['id']} אין טייק נבחר"})
+            continue
+        if not take_usable(t):
+            issues.append({"shot": s["id"], "kind": "take_not_approved",
+                           "he": f"הטייק הנבחר לשוט {s['id']} לא עבר בקרת איכות ולא אושר ידנית"})
+            continue
+        a = _asset(doc, t["asset_id"])
+        src_dur = float((a.get("meta") or {}).get("duration") or 0) if a else 0
+        is_still = a and a["type"] == "image"
+        slot = float(s["duration"])
+        if is_still:
+            src_dur = slot + 2.0
+        base_in = float(t.get("src_in") or 0)
+        src_abs = src_dur
+        src_dur = max(0.0, src_abs - base_in)
+        handle_in = 0.0
+        if src_dur >= slot + 0.6:
+            handle_in = round(min(0.4, (src_dur - slot) / 2), 3)
+            why = f"נקודת כניסה {handle_in} ש׳ — מדלג על תחילת הטייק ומשאיר חומר משני צדי החיתוך"
+        elif src_dur >= slot:
+            why = "הטייק באורך הנדרש בדיוק — אין עודף לחיתוך"
+        else:
+            issues.append({"shot": s["id"], "kind": "short_take",
+                           "he": f"הטייק של {s['id']} קצר ב־{slot - src_dur:.2f} ש׳ מהמשך המתוכנן. "
+                                 f"לא נמתח אוטומטית: בחר טייק חלופי, הפק טייק ארוך יותר או קצר את השוט."})
+            slot = round(src_dur, 3)
+            why = "קוצר לאורך הטייק בפועל (ללא מתיחה)"
+        clip = {"id": "v_" + s["id"], "shot_id": s["id"], "take_id": t["id"], "asset_id": t["asset_id"],
+                "origin": t.get("origin"), "start": s["start"], "dur": round(slot, 3), "in": round(base_in + handle_in, 3), "speed": 1.0,
+                "src_dur": round(src_abs, 3), "still": bool(is_still),
+                "transition_in": {"type": "cut", "dur": 0, "reason": "חיתוך נקי (ברירת מחדל)"},
+                "exposure": 0.0, "reason": why, "locked": False, "reframe_x": s.get("reframe_x", 0.5),
+                "reframe_reviewed": False}
+        if t.get("luma") is not None:
+            lumas[clip["id"]] = t["luma"]
+        clips.append(clip)
+    # transitions: fade in from black at start if the music opens quietly; dissolve into quiet sections
+    if clips:
+        first_quiet = bool(sections) and sections[0].get("label") in ("פתיחה",)
+        clips[0]["transition_in"] = {"type": "fade_from_black", "dur": 0.5 if first_quiet else 0.3,
+                                     "reason": "כניסה מהשחור — פתיחה שקטה" if first_quiet else "כניסה רכה לסרט"}
+    sec_by_start = {round(s_["start"], 2): s_ for s_ in sections}
+    emax = max([s_["energy"] for s_ in sections] or [1]) or 1
+    for i in range(1, len(clips)):
+        c, prev = clips[i], clips[i - 1]
+        sec = None
+        for s_ in sections:
+            if abs(s_["start"] - c["start"]) < 0.4:
+                sec = s_
+        if sec and sec["energy"] / emax < 0.5 and sec.get("label") in ("סיום", "גשר", "בית"):
+            tail_avail = prev["src_dur"] - (prev["in"] + prev["dur"])
+            d = 0.6 if prev.get("still") else round(min(0.6, tail_avail - 0.02), 3)
+            if prev.get("still") or d >= 0.3:
+                c["transition_in"] = {"type": "dissolve", "dur": d,
+                                      "reason": f"מעבר רך לכניסה ל{sec.get('label')} שקט יותר (ירידת אנרגיה)"}
+            else:
+                c["transition_in"]["reason"] = "חיתוך — אין מספיק חומר בסוף השוט הקודם למעבר רך"
+    # exposure match toward the median
+    if len(lumas) >= 2:
+        med = statistics.median(lumas.values())
+        for c in clips:
+            y = lumas.get(c["id"])
+            if y is not None and abs(y - med) > 14:
+                adj = max(-0.12, min(0.12, (med - y) / 255.0 * 0.8))
+                c["exposure"] = round(adj, 3)
+                decisions.append(f"{c['shot_id']}: תיקון חשיפה {adj:+.3f} (YAVG {y:.0f} מול חציון {med:.0f})")
+    total = round(sum(c["dur"] for c in clips), 3) if clips else 0.0
+    # audio
+    audio = []
+    if music.get("asset_id"):
+        ma = _asset(doc, music["asset_id"])
+        if ma:
+            sd = analysis.get("duration") or (ma.get("meta") or {}).get("duration") or total
+            audio.append({"id": "a_song", "asset_id": ma["id"], "role": "song", "start": 0.0, "in": 0.0,
+                          "dur": round(float(sd), 3), "volume": 1.0, "fade_in": 0.0, "fade_out": 0.0,
+                          "duck_under_vo": False, "mute": False,
+                          "note": "השיר המקורי ללא שינוי (ללא דעיכות/עיבוד). כל שינוי הוא בחירה נפרדת."})
+    for old_a in (old.get("audio") or []):
+        if old_a.get("role") in ("vo", "sfx") or (old_a.get("role") == "song" and not audio):
+            audio.append(old_a)
+        elif old_a.get("role") == "song" and audio:
+            # keep the user's mix choices for the song
+            for k in ("volume", "fade_in", "fade_out", "duck_under_vo", "mute", "in", "start"):
+                if k in old_a:
+                    audio[0][k] = old_a[k]
+    tl = {"version": 1, "fps": fps, "width": w, "height": h, "aspect": brief.get("aspect", "16:9"),
+          "video": clips, "audio": audio, "text": old.get("text") or [], "end_fade": 0.8,
+          "duration": total, "decisions": decisions, "issues": issues, "built": db.now(),
+          "subtitles": old.get("subtitles") or {"enabled": False, "burn": False},
+          "locked_ranges": old.get("locked_ranges") or []}
+    tl["origin_summary"] = origin_summary(clips)
+    return tl
+
+
+def origin_summary(clips: List[Dict[str, Any]]) -> Dict[str, int]:
+    out: Dict[str, int] = {}
+    for c in clips:
+        k = c.get("origin") or "unknown"
+        out[k] = out.get(k, 0) + 1
+    return out
+
+
+def retime(tl: Dict[str, Any]) -> None:
+    t = 0.0
+    for c in tl["video"]:
+        c["start"] = round(t, 3)
+        t += c["dur"]
+    tl["duration"] = round(t, 3)
+
+
+def propose_trim(tl: Dict[str, Any], part: str, seconds: float) -> Tuple[Dict[str, Any], List[str]]:
+    """'Shorten the opening by 1 s, keep everything else': trims the first clip's
+    head (or the last clip's tail) and keeps the song in sync."""
+    new = json.loads(json.dumps(tl))
+    lines: List[str] = []
+    if not new["video"]:
+        raise EditError("ציר הזמן ריק")
+    clip = new["video"][0] if part == "opening" else new["video"][-1]
+    if clip.get("locked"):
+        raise EditError(f"הקליפ {clip['shot_id']} נעול בציר הזמן — לא שיניתי דבר")
+    if seconds >= clip["dur"] - 0.3:
+        raise EditError("הקיצור ארוך מהשוט — לא שיניתי דבר")
+    if part == "opening":
+        clip["in"] = round(clip["in"] + seconds, 3)
+        clip["dur"] = round(clip["dur"] - seconds, 3)
+        lines.append(f"{clip['shot_id']}: נקודת כניסה {clip['in'] - seconds:.2f}→{clip['in']:.2f}, "
+                     f"משך {clip['dur'] + seconds:.2f}→{clip['dur']:.2f}")
+        for a in new["audio"]:
+            if a["role"] == "song" and not a.get("locked"):
+                a["in"] = round(a.get("in", 0) + seconds, 3)
+                a["dur"] = round(a["dur"] - seconds, 3)
+                lines.append(f"השיר יתחיל מ־{a['in']:.2f} ש׳ כדי לשמור על סנכרון החיתוכים (הקובץ המקורי לא משתנה)")
+    else:
+        clip["dur"] = round(clip["dur"] - seconds, 3)
+        lines.append(f"{clip['shot_id']}: משך {clip['dur'] + seconds:.2f}→{clip['dur']:.2f}")
+        for a in new["audio"]:
+            if a["role"] == "song":
+                a["dur"] = round(a["dur"] - seconds, 3)
+                a["fade_out"] = max(a.get("fade_out", 0), 1.0)
+                lines.append("השיר יקוצר באותה מידה עם דעיכה של שנייה בסוף")
+    retime(new)
+    lines.append(f"שאר {len(new['video']) - 1} הקליפים ללא שינוי בתוכן; זמני ההתחלה שלהם זזים ב־{seconds} ש׳.")
+    lines.append(f"אורך חדש: {new['duration']:.2f} ש׳ (היה {tl['duration']:.2f}).")
+    return new, lines
+
+
+# ---------------------------------------------------------------- rendering
+
+def _norm_chain(w: int, h: int, fps: int, vertical_from: Optional[float] = None) -> str:
+    if vertical_from is not None:
+        rx = max(0.0, min(1.0, vertical_from))
+        return (f"scale={w}:{h}:force_original_aspect_ratio=increase,crop={w}:{h}:(iw-{w})*{rx:.3f}:(ih-{h})/2,"
+                f"fps={fps},setsar=1,format=yuv420p")
+    return (f"scale={w}:{h}:force_original_aspect_ratio=decrease,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2:color=black,"
+            f"fps={fps},setsar=1,format=yuv420p")
+
+
+def render(pid: str, doc: Dict[str, Any], tl: Dict[str, Any], out: Path, *, aspect: Optional[str] = None,
+           preview: bool = False, label: str = "", log: Optional[Log] = None, cancel=None,
+           job_id: Optional[str] = None) -> Dict[str, Any]:
+    clips = tl["video"]
+    if not clips:
+        raise EditError("אין קליפים בציר הזמן")
+    if tl.get("issues"):
+        blocking = [i for i in tl["issues"] if i["kind"] in ("short_take",)]
+        if blocking and not preview:
+            raise EditError("יש בעיות פתוחות בציר הזמן: " + "; ".join(i["he"] for i in blocking))
+    fps = int(tl["fps"])
+    W, H = int(tl["width"]), int(tl["height"])
+    vertical = aspect == "9:16" and tl.get("aspect") != "9:16"
+    if vertical:
+        not_reviewed = [c["shot_id"] for c in clips if not c.get("reframe_reviewed")]
+        if not_reviewed:
+            raise EditError("לא אושר מסגור אנכי לשוטים: " + ", ".join(not_reviewed) +
+                            ". פתח ״ייצוא אנכי״, בדוק את החיתוך ואשר.")
+        W, H = 1080, 1920
+    if preview:
+        scale = 640 / max(W, H) if max(W, H) > 640 else 1
+        W, H = int(W * scale) // 2 * 2, int(H * scale) // 2 * 2
+    args = [tools.ffmpeg(), "-y", "-hide_banner", "-v", "error"]
+    filters: List[str] = []
+    inputs = 0
+    vlabels: List[Tuple[str, Dict[str, Any], float]] = []
+    for i, c in enumerate(clips):
+        a = _asset(doc, c["asset_id"])
+        if not a:
+            raise EditError(f"נכס חסר לקליפ {c['shot_id']}")
+        src = projects.asset_path(pid, a)
+        nxt = clips[i + 1] if i + 1 < len(clips) else None
+        ext = nxt["transition_in"]["dur"] if nxt and nxt["transition_in"]["type"] == "dissolve" else 0.0
+        seg = c["dur"] + ext
+        if c.get("still"):
+            args += ["-loop", "1", "-framerate", str(fps), "-t", f"{seg + 0.5:.3f}", "-i", str(src)]
+        else:
+            args += ["-i", str(src)]
+        idx = inputs
+        inputs += 1
+        chain = f"[{idx}:v]trim=start={c['in']:.3f}:duration={seg:.3f},setpts=PTS-STARTPTS"
+        if c.get("speed", 1.0) != 1.0:
+            chain += f",setpts=PTS/{float(c['speed']):.4f}"
+        chain += "," + _norm_chain(W, H, fps, c.get("reframe_x", 0.5) if vertical else None)
+        if c.get("still"):
+            chain += f",zoompan=z='min(zoom+0.0006,1.08)':d=1:s={W}x{H}:fps={fps}"
+        if c.get("exposure"):
+            chain += f",eq=brightness={c['exposure']:.3f}"
+        chain += ",settb=AVTB"
+        lab = f"v{i}"
+        filters.append(chain + f"[{lab}]")
+        vlabels.append((lab, c, seg))
+    cur = vlabels[0][0]
+    cur_len = vlabels[0][2]
+    for i in range(1, len(vlabels)):
+        lab, c, seg = vlabels[i]
+        out_lab = f"x{i}"
+        tr = c["transition_in"]
+        if tr["type"] == "dissolve" and tr["dur"] > 0:
+            off = c["start"]
+            filters.append(f"[{cur}][{lab}]xfade=transition=fade:duration={tr['dur']:.3f}:offset={off:.3f}[{out_lab}]")
+            cur_len = off + seg
+        else:
+            filters.append(f"[{cur}][{lab}]concat=n=2:v=1:a=0[{out_lab}]")
+            cur_len = cur_len + seg
+        cur = out_lab
+    total = float(tl["duration"])
+    post = []
+    first = clips[0]["transition_in"]
+    if first["type"] == "fade_from_black" and first["dur"] > 0:
+        post.append(f"fade=t=in:st=0:d={first['dur']:.3f}")
+    if tl.get("end_fade"):
+        post.append(f"fade=t=out:st={max(0, total - tl['end_fade']):.3f}:d={tl['end_fade']:.3f}")
+    if label and "drawtext" in tools.ffmpeg_filters():
+        post.append(media._label_filter(label, max(16, H // 30), "20").lstrip(","))
+    post.append(f"trim=duration={total:.3f}")
+    filters.append(f"[{cur}]" + ",".join(p for p in post if p) + "[vout]")
+    # audio
+    alabels = []
+    vo_ranges = [(a["start"], a["start"] + a["dur"]) for a in tl.get("audio", []) if a["role"] == "vo"
+                 and not a.get("mute")]
+    for a in tl.get("audio", []):
+        if a.get("mute"):
+            continue
+        asset = _asset(doc, a["asset_id"])
+        if not asset:
+            raise EditError("קובץ אודיו חסר בציר הזמן")
+        args += ["-i", str(projects.asset_path(pid, asset))]
+        idx = inputs
+        inputs += 1
+        ch = (f"[{idx}:a]atrim=start={a.get('in', 0):.3f}:duration={a['dur']:.3f},asetpts=PTS-STARTPTS,"
+              f"aresample=48000,aformat=channel_layouts=stereo")
+        if abs(float(a.get("volume", 1.0)) - 1.0) > 1e-6:
+            ch += f",volume={float(a['volume']):.3f}"
+        if a["role"] == "song" and a.get("duck_under_vo") and vo_ranges:
+            for s_, e_ in vo_ranges:
+                ch += f",volume=enable='between(t\\,{s_:.2f}\\,{e_:.2f})':volume=0.35"
+        if a.get("fade_in"):
+            ch += f",afade=t=in:st=0:d={a['fade_in']:.3f}"
+        if a.get("fade_out"):
+            ch += f",afade=t=out:st={max(0, a['dur'] - a['fade_out']):.3f}:d={a['fade_out']:.3f}"
+        if a.get("start", 0) > 0:
+            ms = int(a["start"] * 1000)
+            ch += f",adelay={ms}|{ms}"
+        lab = f"a{len(alabels)}"
+        filters.append(ch + f"[{lab}]")
+        alabels.append((lab, a))
+    has_audio = bool(alabels)
+    if has_audio:
+        if len(alabels) == 1:
+            only = alabels[0][1]
+            ch = f"[{alabels[0][0]}]apad,atrim=duration={total:.3f}"
+            if float(only.get("volume", 1)) > 1.0:
+                ch += ",alimiter=limit=0.95"
+            filters.append(ch + "[aout]")
+        else:
+            filters.append("".join(f"[{l}]" for l, _ in alabels) +
+                           f"amix=inputs={len(alabels)}:normalize=0:duration=longest,apad,"
+                           f"atrim=duration={total:.3f},alimiter=limit=0.95[aout]")
+    fc = ";".join(filters)
+    args += ["-filter_complex", fc, "-map", "[vout]"]
+    if has_audio:
+        args += ["-map", "[aout]", "-c:a", "aac", "-b:a", "192k" if preview else "256k", "-ar", "48000"]
+    subs = tl.get("subtitles") or {}
+    srt_path = None
+    if subs.get("enabled") and tl.get("text"):
+        srt_path = out.with_suffix(".srt")
+        write_srt(tl["text"], srt_path)
+    if preview:
+        args += ["-c:v", "libx264", "-preset", "ultrafast", "-crf", "30"]
+    else:
+        args += ["-c:v", "libx264", "-preset", "medium", "-crf", "18", "-profile:v", "high"]
+    args += ["-pix_fmt", "yuv420p", "-r", str(fps), "-t", f"{total:.3f}", "-movflags", "+faststart", str(out)]
+    out.parent.mkdir(parents=True, exist_ok=True)
+    if log:
+        log(f"רנדר {'תצוגה קלה' if preview else 'סופי'} {W}x{H}@{fps} — {len(clips)} קליפים, {len(alabels)} ערוצי אודיו, {total:.2f} ש׳")
+    rc, so, se = tools.run(args, job_id=job_id, timeout=7200, log=log, cancel_check=cancel, actor="editor")
+    if rc != 0 or not out.exists():
+        raise tools.ToolError("הרנדר נכשל: " + se[-1200:], "render_failed")
+    return {"path": str(out), "width": W, "height": H, "duration": total, "srt": str(srt_path) if srt_path else None,
+            "has_audio": has_audio, "vertical": vertical, "filter_complex": fc}
+
+
+def write_srt(items: List[Dict[str, Any]], path: Path) -> None:
+    def ts(t):
+        ms = int(round(t * 1000))
+        return f"{ms // 3600000:02d}:{ms // 60000 % 60:02d}:{ms // 1000 % 60:02d},{ms % 1000:03d}"
+    lines = []
+    for i, it in enumerate(sorted(items, key=lambda x: x["start"]), 1):
+        lines += [str(i), f"{ts(it['start'])} --> {ts(it['end'])}", it["text"], ""]
+    path.write_text("\n".join(lines), "utf-8")
+
+
+# ---------------------------------------------------------------- verification
+
+def _gray(src: Path, t: float, tmp: Path, *, crop: Optional[str] = None) -> Optional[bytes]:
+    vf = (crop + "," if crop else "") + "scale=32:18,format=gray"
+    rc, _, _ = tools.run([tools.ffmpeg(), "-y", "-v", "error", "-ss", f"{max(0, t):.3f}", "-i", str(src),
+                          "-frames:v", "1", "-vf", vf, "-f", "rawvideo", str(tmp)], timeout=60)
+    if rc != 0 or not tmp.exists():
+        return None
+    return tmp.read_bytes()
+
+
+def verify(pid: str, doc: Dict[str, Any], tl: Dict[str, Any], out: Path, *, vertical: bool = False,
+           log: Optional[Log] = None) -> Dict[str, Any]:
+    checks: List[Dict[str, Any]] = []
+
+    def add(name, ok, detail, warn=False):
+        checks.append({"name": name, "status": "pass" if ok else ("warn" if warn else "fail"), "detail": detail})
+
+    meta = media.probe(out)
+    add("הקובץ נפתח", True, f"{meta.get('vcodec')} {meta.get('width')}x{meta.get('height')} @ {meta.get('fps')}")
+    exp = float(tl["duration"])
+    add("משך", abs((meta.get("duration") or 0) - exp) <= 0.12, f"{meta.get('duration'):.2f} ש׳ (צפוי {exp:.2f})")
+    errs = media.decode_check(out, log)
+    add("פענוח מלא של וידאו ואודיו", not errs, "ללא שגיאות" if not errs else "; ".join(errs[:3]))
+    has_audio_tracks = any(not a.get("mute") for a in tl.get("audio", []))
+    if has_audio_tracks:
+        add("ערוץ אודיו קיים", bool(meta.get("has_audio")), meta.get("acodec") or "חסר")
+        if meta.get("audio_duration"):
+            add("סנכרון אורך אודיו/וידאו", abs(meta["audio_duration"] - (meta.get("duration") or 0)) <= 0.1,
+                f"אודיו {meta['audio_duration']:.2f} / קובץ {meta.get('duration'):.2f}")
+        rc, _, se = tools.run([tools.ffmpeg(), "-v", "info", "-hide_banner", "-i", str(out), "-vn", "-af",
+                               "volumedetect", "-f", "null", "-"], timeout=600)
+        peak = None
+        for line in se.splitlines():
+            if "max_volume" in line:
+                try:
+                    peak = float(line.split("max_volume:")[1].split("dB")[0])
+                except Exception:
+                    pass
+        add("ללא עיוות מעוצמה (שיא < 0dBFS)", peak is not None and peak < -0.05, f"שיא {peak} dBFS")
+    else:
+        add("אודיו", True, "לא הוגדר פסקול — הקובץ ללא אודיו", warn=True)
+    # every clip is present: compare a frame mid-clip with the source frame
+    tmpdir = projects.assets_dir(pid, "analysis")
+    present = 0
+    missing = []
+    for c in tl["video"]:
+        mid_tl = c["start"] + c["dur"] / 2
+        a = _asset(doc, c["asset_id"])
+        if not a or c.get("still"):
+            present += 1
+            continue
+        src_t = c["in"] + (mid_tl - c["start"]) * c.get("speed", 1.0)
+        crop = None
+        if vertical:
+            crop = (f"scale=1080:1920:force_original_aspect_ratio=increase,"
+                    f"crop=1080:1920:(iw-1080)*{c.get('reframe_x', 0.5):.3f}:(ih-1920)/2")
+        g1 = _gray(out, mid_tl, tmpdir / "_o.gray")
+        g2 = _gray(projects.asset_path(pid, a), src_t, tmpdir / "_s.gray", crop=crop)
+        if g1 and g2 and len(g1) == len(g2):
+            diff = sum(abs(x - y) for x, y in zip(g1, g2)) / len(g1)
+            if diff - abs(c.get("exposure", 0)) * 255 < 28:
+                present += 1
+            else:
+                missing.append(f"{c['shot_id']} (הפרש {diff:.0f})")
+        else:
+            missing.append(c["shot_id"])
+    add("כל הקטעים בציר הזמן קיימים בקובץ", not missing,
+        f"{present}/{len(tl['video'])} אומתו בהשוואת פריים" + (": חסר " + ", ".join(missing) if missing else ""))
+    srt = out.with_suffix(".srt")
+    if (tl.get("subtitles") or {}).get("enabled"):
+        add("כתוביות", srt.exists(), "קובץ SRT נוצר" if srt.exists() else "חסר")
+    blacks = media.detect_intervals(out, "black")
+    unintended = [b for b in blacks if b["start"] > 1.0 and b["end"] < exp - 1.2]
+    add("ללא שחור לא מתוכנן", not unintended, "לא נמצא" if not unintended else
+        ", ".join(f"{b['start']:.1f}-{b['end']:.1f}" for b in unintended), warn=True)
+    status = "fail" if any(c["status"] == "fail" for c in checks) else "pass"
+    return {"status": status, "checks": checks, "meta": meta}
+
+
+def poster(pid: str, doc: Dict[str, Any], tl: Dict[str, Any], out: Path, dst: Path) -> Path:
+    # a frame from the strongest musical moment, else one third in
+    t = tl["duration"] / 3
+    secs = ((doc.get("music") or {}).get("analysis") or {}).get("sections") or []
+    if secs:
+        best = max(secs, key=lambda s: s["energy"])
+        t = min(tl["duration"] - 0.5, best["start"] + 1.0)
+    return media.frame_at(out, t, dst, width=1280)
+
+
+def reframe_previews(pid: str, doc: Dict[str, Any], tl: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """Frame per clip with the 9:16 window drawn on it, for review before export."""
+    out = []
+    d = projects.assets_dir(pid, "thumbs")
+    for c in tl["video"]:
+        a = _asset(doc, c["asset_id"])
+        if not a:
+            continue
+        src = projects.asset_path(pid, a)
+        t = c["in"] + c["dur"] / 2 if not c.get("still") else 0
+        dst = d / f"reframe_{c['shot_id']}.jpg"
+        rx = c.get("reframe_x", 0.5)
+        vf = (f"scale=-2:480,drawbox=x=(iw-ih*9/16)*{rx:.3f}:y=0:w=ih*9/16:h=ih:color=yellow@0.9:t=4,"
+              f"drawbox=x=0:y=0:w=(iw-ih*9/16)*{rx:.3f}:h=ih:color=black@0.55:t=fill,"
+              f"drawbox=x=(iw-ih*9/16)*{rx:.3f}+ih*9/16:y=0:w=iw:h=ih:color=black@0.55:t=fill")
+        args = [tools.ffmpeg(), "-y", "-v", "error"]
+        if not c.get("still"):
+            args += ["-ss", f"{t:.3f}"]
+        args += ["-i", str(src), "-frames:v", "1", "-vf", vf, str(dst)]
+        tools.run(args, timeout=60)
+        out.append({"shot_id": c["shot_id"], "reframe_x": rx, "reviewed": c.get("reframe_reviewed", False),
+                    "path": tools.rel(dst)})
+    return out
+
+
+def export_edl(tl: Dict[str, Any], doc: Dict[str, Any]) -> str:
+    fps = int(tl["fps"])
+
+    def tc(t):
+        f = int(round(t * fps))
+        return f"{f // (3600 * fps):02d}:{f // (60 * fps) % 60:02d}:{f // fps % 60:02d}:{f % fps:02d}"
+    lines = [f"TITLE: {doc.get('name', 'studio')}", "FCM: NON-DROP FRAME", ""]
+    for i, c in enumerate(tl["video"], 1):
+        a = _asset(doc, c["asset_id"]) or {}
+        reel = (c["shot_id"] + "        ")[:8]
+        tr = "C   " if c["transition_in"]["type"] != "dissolve" else f"D {int(c['transition_in']['dur'] * fps):03d}"
+        lines.append(f"{i:03d}  {reel} V     {tr}  {tc(c['in'])} {tc(c['in'] + c['dur'])} {tc(c['start'])} "
+                     f"{tc(c['start'] + c['dur'])}")
+        lines.append(f"* FROM CLIP NAME: {a.get('filename', '')}")
+    return "\n".join(lines) + "\n"

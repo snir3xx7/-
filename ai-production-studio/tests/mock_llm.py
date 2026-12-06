@@ -1,0 +1,85 @@
+"""TEST DOUBLE of a local OpenAI-compatible chat server (stdlib only). Not a model.
+
+Returns schema-shaped JSON so the studio's agent path (input scoping, output
+validation, retry on invalid output, source labelling) can be exercised.
+Set {"invalid_next": N} via POST /mock/config to return N invalid outputs.
+"""
+import json
+import re
+import sys
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+STATE = {"calls": 0, "invalid_next": 0, "last_user": ""}
+
+
+def answer(system: str, user: str) -> dict:
+    if '"BriefOut"' in system or "title\": \"BriefOut" in system:
+        return {"concept": "MOCK: פתיחה מסתורית", "logline": "MOCK logline", "audience": "MOCK קהל", "tone": "MOCK טון",
+                "constraints": ["MOCK"], "deliverables": ["MP4"], "assumptions": []}
+    if "BoardOut" in system:
+        m = re.search(r"exactly (\d+) shots", system)
+        n = int(m.group(1)) if m else 5
+        try:
+            ts = json.loads(user).get("template_shots")
+            if ts:
+                n = len(ts)
+        except Exception:
+            pass
+        return {"shots": [{"title": f"MOCK {i + 1}", "duration": 4, "frame_size": "Wide shot", "angle": "Eye level",
+                           "camera_move": "Static", "lighting": "Soft key light", "composition": "Centered",
+                           "action": f"MOCK פעולה {i + 1}", "action_en": f"MOCK action {i + 1}", "audio": ""}
+                          for i in range(n)]}
+    if "ScriptOut" in system:
+        return {"structure": "MOCK מבנה", "text": "MOCK תסריט", "narration": "", "dialogue": ""}
+    if "PromptsOut" in system:
+        shots = json.loads(user).get("shots", [])
+        return {"prompts": [{"shot_id": s["id"], "main": f"MOCK {s.get('frame_size')} {s.get('camera_move')} prompt",
+                             "conservative": "MOCK c", "cinematic": "MOCK k", "explanation_he": "MOCK הסבר"}
+                            for s in shots]}
+    if "ShotPatchOut" in system:
+        return {"patch": {"frame_size": "Extreme close-up"}, "explanation_he": "MOCK"}
+    return {"text": "MOCK"}
+
+
+class H(BaseHTTPRequestHandler):
+    def log_message(self, *a):
+        pass
+
+    def _json(self, obj, code=200):
+        b = json.dumps(obj, ensure_ascii=False).encode()
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(b)))
+        self.end_headers()
+        self.wfile.write(b)
+
+    def do_GET(self):
+        if self.path.endswith("/models"):
+            return self._json({"data": [{"id": "mock-model"}]})
+        if self.path == "/mock/state":
+            return self._json(STATE)
+        self._json({}, 404)
+
+    def do_POST(self):
+        n = int(self.headers.get("Content-Length") or 0)
+        body = json.loads(self.rfile.read(n) or b"{}")
+        if self.path == "/mock/config":
+            STATE.update(body)
+            return self._json(STATE)
+        STATE["calls"] += 1
+        msgs = body.get("messages", [])
+        system = next((m["content"] for m in msgs if m["role"] == "system"), "")
+        user = next((m["content"] for m in reversed(msgs) if m["role"] == "user"), "")
+        STATE["last_user"] = user if isinstance(user, str) else "[multimodal]"
+        if STATE["invalid_next"] > 0:
+            STATE["invalid_next"] -= 1
+            content = '{"oops": true}'
+        elif body.get("response_format"):
+            content = json.dumps(answer(system, user if isinstance(user, str) else ""), ensure_ascii=False)
+        else:
+            content = "MOCK: תשובת מודל מקומי מדומה"
+        self._json({"choices": [{"message": {"role": "assistant", "content": content}}]})
+
+
+if __name__ == "__main__":
+    ThreadingHTTPServer(("127.0.0.1", int(sys.argv[1] if len(sys.argv) > 1 else 11999)), H).serve_forever()
