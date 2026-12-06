@@ -204,7 +204,8 @@ def _summ_video(doc, job) -> Tuple[str, Dict[str, Any]]:
     longs = [s["n"] for s in shots if s["end"] - s["start"] > 8]
     lines = [f"סיימתי לנתח את {a.get('filename', 'הסרטון')}.",
              f"• {m.get('width')}x{m.get('height')}, {m.get('fps')} פריימים לשנייה, אורך {fmt_dur(m.get('duration') or 0)}.",
-             f"• זיהיתי {len(shots)} שוטים ({len(an['cuts'])} מעברים משוערים)."]
+             (f"• זיהיתי {len(shots)} שוטים ({len(an['cuts'])} מעברים משוערים)." if len(shots) > 1 else
+              "• זה שוט אחד רציף, בלי חיתוכים.")]
     for lab, xs in (("כהים מאוד", dark), ("בהירים מאוד / אולי שרופים", bright), ("כמעט בלי תנועה", still),
                     ("עם תנועה חזקה (לבדוק ריצוד)", fast), ("ארוכים מ־8 שניות", longs)):
         if xs:
@@ -290,7 +291,7 @@ def _opinion(facts: Dict[str, Any], kind: str) -> Optional[str]:
     try:
         out = llm.chat([{"role": "system", "content":
                          "אתה מפיק ראשי מנוסה. קיבלת עובדות שחושבו בקוד. כתוב בעברית 2–3 משפטים: מה דעתך המקצועית "
-                         "ומה הצעד הבא המומלץ. אל תמציא מספרים או עובדות שלא מופיעים בנתונים, ואל תבטיח פעולות."},
+                         "ומה הצעד הבא המומלץ. כתוב בעברית בלבד, בלי מילים באנגלית. אל תמציא מספרים או עובדות שלא מופיעים בנתונים, ואל תבטיח פעולות."},
                         {"role": "user", "content": f"סוג עבודה: {kind}\nעובדות: "
                          + json.dumps(facts, ensure_ascii=False)[:3000]}], actor="producer")
         out = (out or "").strip()
