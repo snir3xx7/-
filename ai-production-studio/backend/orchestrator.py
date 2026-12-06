@@ -590,6 +590,18 @@ def handle_chat(pid: str, text: str) -> Dict[str, Any]:
                 a = vids[-1]
                 jobs.enqueue(pid, "analyze_video", f"ניתוח {a['filename']}", {"asset_id": a["id"]})
                 reply = f"מנתח את {a['filename']}: מטא־דאטה, מעברים משוערים, פריימים ודף תמונות."
+        elif intent == "moments":
+            vids = [a for a in doc["assets"] if a["type"] == "video" and a.get("origin") == "upload"]
+            if not vids:
+                reply = "עוד לא הועלו סרטונים. גרור את כולם לכאן יחד (סוג: חומר וידאו), ואז בקש שוב."
+            elif any(j["type"] == "scan_moments" and j["status"] in ("queued", "running") for j in jobs.list_jobs(pid)):
+                reply = "סריקת הרגעים כבר רצה. אפשר לעקוב בטאב ״רגעים״."
+            else:
+                jobs.enqueue(pid, "scan_moments", f"סריקת רגעים ב־{len(vids)} סרטונים",
+                             {"seg_len": 3.0, "per_video": 3, "use_vision": bool(llm_ok)}, heavy=True)
+                reply = (f"סורק {len(vids)} סרטונים ומחפש את הקטעים הטובים בכל אחד: חדות, חשיפה, יציבות וצבע"
+                         + (", ודירוג חזותי במודל המקומי." if llm_ok else ". אין מודל ראייה — הדירוג טכני בלבד.")
+                         + " התוצאות יופיעו בטאב ״רגעים״, ושם תאשר אילו קטעים ייכנסו לקליפ.")
         elif intent == "animatic":
             jobs.enqueue(pid, "animatic", "אנימטיק מסטילס", {}, heavy=False)
             reply = "מרכיב אנימטיק מסטילס (מסומן ״אנימטיק״, לא וידאו של מודל)."

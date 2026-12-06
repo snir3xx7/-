@@ -8,6 +8,7 @@ import BoardTab from "../tabs/Board";
 import PromptsTab from "../tabs/Prompts";
 import { RefsTab, MediaTab } from "../tabs/Media";
 import MusicTab from "../tabs/Music";
+import MomentsTab from "../tabs/Moments";
 import EditTab from "../tabs/Edit";
 import { ProductionTab, QueueTab, ExportTab } from "../tabs/Production";
 
@@ -20,6 +21,7 @@ const TABS: [string, string][] = [
   ["prompts", "פרומפטים"],
   ["refs", "רפרנסים"],
   ["media", "מדיה"],
+  ["moments", "רגעים"],
   ["music", "מוזיקה"],
   ["edit", "עריכה"],
   ["production", "הפקה"],
@@ -73,6 +75,7 @@ export default function ProjectPage({ pid: pidParam, tab }: { pid?: string; tab:
           {tab === "refs" && <RefsTab {...props} />}
           {tab === "media" && <MediaTab {...props} />}
           {tab === "music" && <MusicTab {...props} />}
+          {tab === "moments" && <MomentsTab {...props} />}
           {tab === "edit" && <EditTab {...props} />}
           {tab === "production" && <ProductionTab {...props} />}
           {tab === "queue" && <QueueTab {...props} />}

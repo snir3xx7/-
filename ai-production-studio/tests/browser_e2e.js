@@ -184,6 +184,63 @@ async function chat(page, text, expect) {
     ok("timeline has clips", (await page.locator(".tl .clip").count()) >= 6);
     await shot("09-edit");
 
+    // --- many videos → best moments → clip, all through the UI
+    const MV = path.join(WORK, "mvids");
+    fs.mkdirSync(MV, { recursive: true });
+    const gen = {
+      "a_sharp.mp4": ["-f", "lavfi", "-i", "testsrc2=s=640x360:r=25:d=7"],
+      "b_blurry.mp4": ["-f", "lavfi", "-i", "testsrc2=s=640x360:r=25:d=7", "-vf", "boxblur=10:2"],
+      "c_mandel.mp4": ["-f", "lavfi", "-i", "mandelbrot=s=640x360:r=25", "-t", "7"],
+      "d_frozen.mp4": ["-f", "lavfi", "-i", "color=c=0x446688:s=640x360:r=25:d=6"],
+      "e_life.mp4": ["-f", "lavfi", "-i", "life=s=640x360:mold=10:r=25:ratio=0.1:death_color=#C83232:life_color=#00ff00,scale=640:360", "-t", "7"],
+    };
+    for (const [n, a] of Object.entries(gen)) {
+      execFileSync("ffmpeg", ["-y", "-v", "error", ...a, "-pix_fmt", "yuv420p", "-c:v", "libx264", path.join(MV, n)]);
+    }
+    await page.goto(`http://127.0.0.1:${PORT}/#/home`);
+    await page.getByLabel("שם פרויקט חדש").fill("47 סרטונים (בדיקה עם 5)");
+    await page.getByRole("button", { name: "צור", exact: true }).click();
+    await page.getByText("פרויקט נוצר").waitFor();
+    const pid3 = await page.evaluate(() => localStorage.getItem("pid"));
+    await page.goto(`http://127.0.0.1:${PORT}/#/p/${pid3}/moments`);
+    await page.getByText("עוד אין סרטונים").waitFor();
+    await page.getByLabel("סוג הקובץ").first().selectOption("footage");
+    await page.locator('input[type="file"]').first().setInputFiles(Object.keys(gen).map((n) => path.join(MV, n)));
+    await page.getByRole("button", { name: "סרוק את כל הסרטונים" }).waitFor({ timeout: 60000 });
+    await page.getByLabel("סוג הקובץ").first().selectOption("song");
+    await page.locator('input[type="file"]').first().setInputFiles(path.join(INPUTS, "song.mp3"));
+    await page.getByText("הועלה: song.mp3").waitFor({ timeout: 30000 });
+    await page.getByRole("button", { name: "סרוק את כל הסרטונים" }).click();
+    await page.getByText(/^2\. בחירה/).waitFor({ timeout: 180000 });
+    await shot("15-moments-scanned");
+    const cards = await page.locator(".cards .panel").count();
+    ok("moment cards shown", cards >= 5, `${cards} cards`);
+    await page.getByRole("button", { name: "בחר אוטומטית את הטובים" }).click();
+    await page.waitForTimeout(1500);
+    if (await page.getByRole("button", { name: "נתח את השיר" }).last().isVisible()) {
+      await page.getByRole("button", { name: "נתח את השיר" }).last().click();
+      for (let i = 0; i < 120 && (await page.getByRole("button", { name: /^בנה והפק קליפ/ }).isDisabled()); i++) await page.waitForTimeout(1000);
+    }
+    await page.getByPlaceholder("למשל: קיץ 2026").fill("בדיקת רגעים");
+    await shot("16-moments-selected");
+    await page.getByRole("button", { name: /^בנה והפק קליפ/ }).click();
+    await page.waitForURL(/production/, { timeout: 30000 });
+    const t1 = Date.now();
+    let delivered3 = false;
+    while (Date.now() - t1 < 300000) {
+      const btn = page.locator(".panel").filter({ hasText: "נדרש אישור" }).getByRole("button", { name: /^אשר/ }).first();
+      if (await btn.isVisible().catch(() => false)) { await btn.click(); await page.waitForTimeout(1200); continue; }
+      if (await page.getByRole("button", { name: "פתח ב־Finder" }).isVisible().catch(() => false)) { delivered3 = true; break; }
+      if (await page.getByText("ההפקה נעצרה").isVisible().catch(() => false)) break;
+      await page.waitForTimeout(1500);
+    }
+    await shot("17-moments-delivery");
+    ok("moments clip delivered through the UI", delivered3);
+    const vsrc = await page.locator("video").first().getAttribute("src");
+    const vf = path.join(WORK, "moments-film.mp4");
+    fs.writeFileSync(vf, await (await page.request.get(new URL(vsrc, `http://127.0.0.1:${PORT}/`).toString())).body());
+    execFileSync("ffmpeg", ["-y", "-v", "error", "-ss", "1.8", "-i", vf, "-frames:v", "1", path.join(SHOTS, "18-moments-title-frame.png")]);
+
     // --- system action needs approval: the Finder button asks first, and we decline
     await page.goto(`http://127.0.0.1:${PORT}/#/p/${pid2}/production`);
     page.removeAllListeners("dialog");

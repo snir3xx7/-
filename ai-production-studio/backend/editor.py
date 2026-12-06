@@ -116,6 +116,43 @@ def build_timeline(pid: str, doc: Dict[str, Any], log: Optional[Log] = None,
                                       "reason": f"מעבר רך לכניסה ל{sec.get('label')} שקט יותר (ירידת אנרגיה)"}
             else:
                 c["transition_in"]["reason"] = "חיתוך — אין מספיק חומר בסוף השוט הקודם למעבר רך"
+    # user-chosen transition style (edit_prefs.transition); "auto" keeps the rules above
+    prefs = doc.get("edit_prefs") or {}
+    style = prefs.get("transition", "auto")
+    if style != "auto" and clips:
+        sec_starts = [s_["start"] for s_ in sections[1:]]
+        # each section change gets its transition on the cut closest to it
+        near = {}
+        for x in sec_starts:
+            j = min(range(1, len(clips)), key=lambda k: abs(clips[k]["start"] - x)) if len(clips) > 1 else None
+            if j is not None:
+                near[j] = next(s_ for s_ in sections if s_["start"] == x)
+        for i in range(1, len(clips)):
+            c, prev = clips[i], clips[i - 1]
+            at_section = i in near
+            tail_avail = 0.6 if prev.get("still") else prev["src_dur"] - (prev["in"] + prev["dur"]) - 0.02
+            if style == "cut":
+                c["transition_in"] = {"type": "cut", "dur": 0, "reason": "חיתוכים נקיים בלבד (בחירת סגנון)"}
+                continue
+            boundary = at_section or (not sections and i % 4 == 0)
+            if not boundary:
+                continue
+            sec = near.get(i)
+            loud = bool(sec) and sec["energy"] / emax >= 0.75
+            if style == "flash" and loud:
+                xs, d, why = "fadewhite", 0.25, "הבזק לבן קצר בכניסה לחלק אנרגטי"
+            elif style == "dip":
+                xs, d, why = "fadeblack", 0.5, "מעבר דרך שחור בין חלקים"
+            elif style == "slide":
+                xs, d, why = "smoothleft", 0.4, "החלקה בין חלקים"
+            else:
+                xs, d, why = "fade", 0.5, "דיזולב בין חלקים"
+            d = round(min(d, tail_avail), 3)
+            if d >= 0.2:
+                c["transition_in"] = {"type": "dissolve", "style": xs, "dur": d, "reason": why}
+            else:
+                c["transition_in"] = {"type": "cut", "dur": 0,
+                                      "reason": "חיתוך — אין מספיק חומר בסוף השוט הקודם למעבר"}
     # exposure match toward the median
     if len(lumas) >= 2:
         med = statistics.median(lumas.values())
@@ -145,12 +182,51 @@ def build_timeline(pid: str, doc: Dict[str, Any], log: Optional[Log] = None,
                 if k in old_a:
                     audio[0][k] = old_a[k]
     tl = {"version": 1, "fps": fps, "width": w, "height": h, "aspect": brief.get("aspect", "16:9"),
-          "video": clips, "audio": audio, "text": old.get("text") or [], "end_fade": 0.8,
+          "video": clips, "audio": audio, "text": _texts(old, prefs, total), "end_fade": 0.8,
           "duration": total, "decisions": decisions, "issues": issues, "built": db.now(),
           "subtitles": old.get("subtitles") or {"enabled": False, "burn": False},
           "locked_ranges": old.get("locked_ranges") or []}
     tl["origin_summary"] = origin_summary(clips)
     return tl
+
+
+def _texts(old: Dict[str, Any], prefs: Dict[str, Any], total: float) -> List[Dict[str, Any]]:
+    items = [t for t in (old.get("text") or []) if t.get("kind") != "title" or not prefs.get("title")]
+    if prefs.get("title") and total > 2:
+        items.insert(0, {"text": prefs["title"], "start": 0.4, "end": round(min(3.4, total - 0.5), 2),
+                         "kind": "title", "burn": True})
+    return items
+
+
+XFADE_STYLES = {"fade", "fadewhite", "fadeblack", "smoothleft", "smoothright", "circleopen", "wipeleft",
+                "slideleft", "dissolve"}
+
+
+def write_ass(items: List[Dict[str, Any]], path: Path, W: int, H: int) -> None:
+    """Burned-in text via libass (handles Hebrew right-to-left shaping)."""
+    def ts(t):
+        cs = int(round(t * 100))
+        return f"{cs // 360000}:{cs // 6000 % 60:02d}:{cs // 100 % 60:02d}.{cs % 100:02d}"
+
+    def clean(x):
+        return str(x).replace("{", "(").replace("}", ")").replace("\\", "/").replace("\n", "\\N")
+    head = [
+        "[Script Info]", "ScriptType: v4.00+", f"PlayResX: {W}", f"PlayResY: {H}", "WrapStyle: 0", "",
+        "[V4+ Styles]",
+        "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, "
+        "Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, "
+        "MarginR, MarginV, Encoding",
+        f"Style: Title,Arial,{max(24, H // 11)},&H00FFFFFF,&H00FFFFFF,&H64000000,&H80000000,1,0,0,0,100,100,1,0,1,"
+        f"{max(2, H // 300)},{max(1, H // 400)},5,40,40,40,1",
+        f"Style: Caption,Arial,{max(18, H // 20)},&H00FFFFFF,&H00FFFFFF,&H96000000,&H80000000,0,0,0,0,100,100,0,0,1,"
+        f"{max(2, H // 360)},1,2,60,60,{max(20, H // 14)},1",
+        "", "[Events]", "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text"]
+    ev = []
+    for it in sorted(items, key=lambda x: x["start"]):
+        st = "Title" if it.get("kind") == "title" else "Caption"
+        fade = "{\\fad(500,500)}" if st == "Title" else "{\\fad(150,150)}"
+        ev.append(f"Dialogue: 0,{ts(it['start'])},{ts(it['end'])},{st},,0,0,0,,{fade}{clean(it['text'])}")
+    path.write_text("\n".join(head + ev) + "\n", "utf-8")
 
 
 def origin_summary(clips: List[Dict[str, Any]]) -> Dict[str, int]:
@@ -276,7 +352,8 @@ def render(pid: str, doc: Dict[str, Any], tl: Dict[str, Any], out: Path, *, aspe
         tr = c["transition_in"]
         if tr["type"] == "dissolve" and tr["dur"] > 0:
             off = c["start"]
-            filters.append(f"[{cur}][{lab}]xfade=transition=fade:duration={tr['dur']:.3f}:offset={off:.3f}[{out_lab}]")
+            xs = tr.get("style") if tr.get("style") in XFADE_STYLES else "fade"
+            filters.append(f"[{cur}][{lab}]xfade=transition={xs}:duration={tr['dur']:.3f}:offset={off:.3f}[{out_lab}]")
             cur_len = off + seg
         else:
             filters.append(f"[{cur}][{lab}]concat=n=2:v=1:a=0[{out_lab}]")
@@ -289,6 +366,15 @@ def render(pid: str, doc: Dict[str, Any], tl: Dict[str, Any], out: Path, *, aspe
         post.append(f"fade=t=in:st=0:d={first['dur']:.3f}")
     if tl.get("end_fade"):
         post.append(f"fade=t=out:st={max(0, total - tl['end_fade']):.3f}:d={tl['end_fade']:.3f}")
+    burn = [t for t in (tl.get("text") or []) if t.get("burn") and t.get("text") and t["end"] > t["start"]]
+    ass_path = None
+    if burn and "ass" in tools.ffmpeg_filters():
+        ass_path = out.with_name(out.stem + "_text.ass")
+        out.parent.mkdir(parents=True, exist_ok=True)
+        write_ass(burn, ass_path, W, H)
+        post.append(f"ass={ass_path.name}")  # ffmpeg runs with cwd = output folder: no path escaping needed
+    elif burn and log:
+        log("אזהרה: ל־FFmpeg אין מסנן ass — הטקסט לא נצרב בווידאו (נשמר כקובץ SRT בלבד)")
     if label and "drawtext" in tools.ffmpeg_filters():
         post.append(media._label_filter(label, max(16, H // 30), "20").lstrip(","))
     post.append(f"trim=duration={total:.3f}")
@@ -352,11 +438,13 @@ def render(pid: str, doc: Dict[str, Any], tl: Dict[str, Any], out: Path, *, aspe
     out.parent.mkdir(parents=True, exist_ok=True)
     if log:
         log(f"רנדר {'תצוגה קלה' if preview else 'סופי'} {W}x{H}@{fps} — {len(clips)} קליפים, {len(alabels)} ערוצי אודיו, {total:.2f} ש׳")
-    rc, so, se = tools.run(args, job_id=job_id, timeout=7200, log=log, cancel_check=cancel, actor="editor")
+    rc, so, se = tools.run(args, job_id=job_id, timeout=7200, log=log, cancel_check=cancel, actor="editor",
+                           cwd=str(out.parent))
     if rc != 0 or not out.exists():
         raise tools.ToolError("הרנדר נכשל: " + se[-1200:], "render_failed")
     return {"path": str(out), "width": W, "height": H, "duration": total, "srt": str(srt_path) if srt_path else None,
-            "has_audio": has_audio, "vertical": vertical, "filter_complex": fc}
+            "has_audio": has_audio, "vertical": vertical, "filter_complex": fc,
+            "burned_text": len(burn) if ass_path else 0}
 
 
 def write_srt(items: List[Dict[str, Any]], path: Path) -> None:
@@ -422,7 +510,9 @@ def verify(pid: str, doc: Dict[str, Any], tl: Dict[str, Any], out: Path, *, vert
             present += 1
             continue
         src_t = c["in"] + (mid_tl - c["start"]) * c.get("speed", 1.0)
-        crop = None
+        # compare like with like: the source frame gets the same fit (bars) the render applied
+        crop = (f"scale={int(tl['width'])}:{int(tl['height'])}:force_original_aspect_ratio=decrease,"
+                f"pad={int(tl['width'])}:{int(tl['height'])}:(ow-iw)/2:(oh-ih)/2")
         if vertical:
             crop = (f"scale=1080:1920:force_original_aspect_ratio=increase,"
                     f"crop=1080:1920:(iw-1080)*{c.get('reframe_x', 0.5):.3f}:(ih-1920)/2")

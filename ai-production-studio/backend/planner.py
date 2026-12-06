@@ -87,6 +87,8 @@ def parse_request(text: str) -> Dict[str, Any]:
     elif "shot_n" in res and re.search(r"שנה|תשנה|עדכן|תעדכן|תקן|תהפוך|הפוך|רק", t):
         res["intent"] = "edit_shot"
         res["instruction"] = re.sub(r".*?שוט\s*(?:מספר\s*)?#?\d+\s*[:,\-–]?\s*", "", t, count=1)
+    elif re.search(r"רגעים|הכי טוב|הקטעים הטובים|הטובים ביותר|בחר.{0,20}(קטעים|סרטונים)", t):
+        res["intent"] = "moments"
     elif re.search(r"נתח|ניתוח", t) and re.search(r"וידאו|סרטון|קליפ|חומר", t):
         res["intent"] = "analyze_video"
     elif re.search(r"נתח|ניתוח", t) and re.search(r"שיר|אודיו|מוזיקה|פסקול", t):

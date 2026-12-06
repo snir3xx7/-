@@ -190,6 +190,7 @@ export default function Chat({ pid, onChanged, llm }: { pid: string; onChanged?:
     "הפק סרט מוגמר",
     "הפק מזה קליפ מלא",
     "נתח את השיר",
+    "מצא את הרגעים הכי טובים",
     "נתח את הוידאו",
     "אנימטיק",
   ];

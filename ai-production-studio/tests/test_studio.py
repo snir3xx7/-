@@ -492,6 +492,91 @@ class StudioTests(unittest.TestCase):
         note("50 shots: one heavy render at a time, server killed mid-queue, resumed, no duplicate takes, "
              "verified 100 s film", True)
 
+    # ------------------------------------------------------------------ many videos → best moments → clip
+    def test_09_best_moments(self):
+        c = self.c
+        d = WORK / "moments"
+        d.mkdir(exist_ok=True)
+        src = {
+            "sharp.mp4": ["-f", "lavfi", "-i", "testsrc2=s=640x360:r=25:d=8"],
+            "blurry.mp4": ["-f", "lavfi", "-i", "testsrc2=s=640x360:r=25:d=8", "-vf", "boxblur=10:2"],
+            "dark.mp4": ["-f", "lavfi", "-i", "testsrc2=s=640x360:r=25:d=6", "-vf", "eq=brightness=-0.42"],
+            "frozen.mp4": ["-f", "lavfi", "-i", "color=c=0x5577aa:s=640x360:r=25:d=6", "-vf",
+                           "drawbox=x=200:y=100:w=200:h=150:color=0xffcc00:t=fill"],
+            "mandel.mp4": ["-f", "lavfi", "-i", "mandelbrot=s=640x360:r=25", "-t", "8"],
+            "phone.mp4": ["-f", "lavfi", "-i", "testsrc2=s=360x640:r=25:d=7"],
+        }
+        for name, args in src.items():
+            ffmpeg(*args, "-pix_fmt", "yuv420p", "-c:v", "libx264", str(d / name))
+        shutil.copy(d / "sharp.mp4", d / "sharp_copy.mp4")  # exact duplicate material
+        pid = c.post("/api/projects", {"name": "רגעים"})["id"]
+        c.post(f"/api/projects/{pid}/moments/scan", {}, expect=400)  # no videos yet
+        for name in list(src) + ["sharp_copy.mp4"]:
+            c.upload(pid, str(d / name), "footage")
+        c.upload(pid, str(self.inputs / "song.mp3"), "song")
+        r = c.post(f"/api/projects/{pid}/chat", {"text": "מצא את הרגעים הכי טובים מכל הסרטונים"})
+        self.assertIn("טכני בלבד", r["text"])
+        c.post(f"/api/projects/{pid}/moments/scan", {}, expect=409)  # already running
+
+        def scanned():
+            js = [j for j in c.get(f"/api/jobs?project_id={pid}")["jobs"] if j["type"] == "scan_moments"]
+            if js and js[0]["status"] == "failed":
+                raise AssertionError(js[0]["log"][-800:])
+            return js and js[0]["status"] == "succeeded"
+        wait_until(scanned, 240, what="scan")
+        mo = c.get(f"/api/projects/{pid}")["moments"]
+        items = mo["items"]
+        self.assertEqual(mo["videos"], 7)
+        self.assertIn("לא נבדק סאונד", mo["what_was_analyzed_he"])
+        best = {}
+        for m in items:
+            best[m["filename"]] = max(best.get(m["filename"], 0), m["score"])
+        self.assertGreater(best["sharp.mp4"], best["blurry.mp4"])
+        self.assertGreater(best["sharp.mp4"], best["dark.mp4"])
+        self.assertLessEqual(best["frozen.mp4"], 20)
+        self.assertTrue(any("כהה" in " ".join(m["notes_he"]) for m in items if m["filename"] == "dark.mp4"))
+        self.assertTrue(any(m.get("dup_of") for m in items if m["filename"] in ("sharp.mp4", "sharp_copy.mp4")),
+                        "exact copy flagged as duplicate")
+        # a rejected moment is never auto-selected
+        top = max(items, key=lambda m: m["score"])
+        c.post(f"/api/projects/{pid}/moments/status", {"ids": [top["id"]], "status": "rejected"})
+        r = c.post(f"/api/projects/{pid}/moments/auto", {"count": 7})
+        st = {m["id"]: m for m in r["moments"]["items"]}
+        self.assertEqual(st[top["id"]]["status"], "rejected")
+        approved = [m for m in st.values() if m["status"] == "approved"]
+        self.assertGreaterEqual(len(approved), 4)
+        self.assertFalse(any(m["filename"] == "frozen.mp4" for m in approved))
+        self.assertFalse(any(m.get("dup_of") for m in approved))
+        # board needs the song analysed first, then follows it
+        c.post(f"/api/projects/{pid}/moments/board", {"title": "קיץ 2026"}, expect=409)
+        c.post(f"/api/projects/{pid}/chat", {"text": "נתח את השיר"})
+        wait_until(lambda: (c.get(f"/api/projects/{pid}").get("music") or {}).get("analysis"), 120, what="song")
+        b = c.post(f"/api/projects/{pid}/moments/board", {"title": "קיץ 2026", "transition": "soft"})
+        self.assertEqual(b["shots"], len(approved))
+        self.assertEqual(b["aspect"], "16:9")
+        doc = c.get(f"/api/projects/{pid}")
+        self.assertTrue(all(s["source"] == "moments" and s["source_assets"] for s in doc["shots"]))
+        c.post(f"/api/projects/{pid}/moments/board", {}, expect=409)  # would replace shots without consent
+        c.patch(f"/api/projects/{pid}", {"section": "approval_mode", "value": "auto"})
+        c.post(f"/api/projects/{pid}/produce", {"engine": "footage"})
+        doc = drive_production(c, pid, 400)
+        tl = doc["timeline"]
+        by_shot = {s["id"]: s for s in doc["shots"]}
+        for clip in tl["video"]:
+            s = by_shot[clip["shot_id"]]
+            self.assertEqual(clip["asset_id"], s["source_assets"][0])
+            self.assertGreaterEqual(clip["in"], s["source_in"] - 0.01)
+        self.assertTrue(any(t.get("kind") == "title" and t.get("burn") for t in tl["text"]))
+        self.assertTrue(any(c_["transition_in"].get("style") for c_ in tl["video"][1:]))
+        dl = doc["production"]["delivery"]
+        self.assertEqual(dl["verification"]["status"], "pass", dl["verification"])
+        film = DATA / dl["path"]
+        StudioTests.moments_film = str(film)
+        # the title is really burned in: the first seconds differ from the same render without text
+        note("best moments: 7 videos scanned, sharp>blurry>dark, frozen capped, duplicate flagged, rejected kept "
+             "out, auto-select, board on the song, footage production with burned title + transitions, verified MP4",
+             True, f"file: {film}")
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

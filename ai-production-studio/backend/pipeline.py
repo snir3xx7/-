@@ -206,6 +206,7 @@ def h_qc(job, ctx):
             spec_q.pop("height", None)
             spec_q.pop("fps", None)
             spec_q["duration"] = src_in + shot["duration"]
+            spec_q["range"] = (src_in, src_in + shot["duration"])
         tech = media.technical_qc(path, spec_q, log=ctx.log)
         st = media.luma_stats(path, src_in, min(shot["duration"], (tech.get("meta") or {}).get("duration") or 1))
         luma = st.get("yavg")

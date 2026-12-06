@@ -13,7 +13,7 @@ from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTextResponse, RedirectResponse, Response
 from pydantic import BaseModel
 
-from . import (approvals, bridge, comfy, config, db, editor, exports, jobs, llm, media, mlx_adapter, orchestrator,
+from . import (approvals, bridge, comfy, config, db, editor, exports, jobs, llm, media, mlx_adapter, moments, orchestrator,
                pipeline, planner, projects, security, skills, syscheck, tools)
 
 app = FastAPI(title="אולפן הפקה AI", docs_url=None, redoc_url=None, openapi_url=None)
@@ -792,6 +792,82 @@ def video_analyze(pid: str, body: AssetRef):
         err(400, "נדרש קובץ וידאו")
     return {"job_id": jobs.enqueue(pid, "analyze_video", f"ניתוח {a['filename']}",
                                    {"asset_id": a["id"], "threshold": body.threshold})}
+
+
+# ---------------------------------------------------------------- best moments (many videos → best parts)
+
+class MomentScan(BaseModel):
+    seg_len: float = 3.0
+    per_video: int = 3
+    use_vision: bool = False
+    asset_ids: List[str] = []
+
+
+@app.post("/api/projects/{pid}/moments/scan")
+def moments_scan(pid: str, body: MomentScan):
+    doc = projects.get(pid)
+    vids = [a for a in doc["assets"] if a["type"] == "video" and a.get("origin") == "upload"]
+    if not vids:
+        err(400, "לא הועלו סרטונים. גרור את הסרטונים לאזור ההעלאה (סוג: חומר וידאו) ונסה שוב.")
+    if not 1.0 <= body.seg_len <= 10.0 or not 1 <= body.per_video <= 10:
+        err(400, "אורך קטע 1–10 ש׳, מועמדים לסרטון 1–10")
+    if any(j["type"] == "scan_moments" and j["status"] in ("queued", "running") for j in jobs.list_jobs(pid)):
+        err(409, "סריקה כבר רצה לפרויקט הזה")
+    jid = jobs.enqueue(pid, "scan_moments", f"סריקת רגעים ב־{len(body.asset_ids) or len(vids)} סרטונים",
+                       body.model_dump(), heavy=True)
+    return {"job_id": jid, "videos": len(body.asset_ids) or len(vids)}
+
+
+class MomentStatus(BaseModel):
+    ids: List[str]
+    status: str
+
+
+@app.post("/api/projects/{pid}/moments/status")
+def moments_status(pid: str, body: MomentStatus):
+    try:
+        moments.set_status(pid, body.ids, body.status)
+    except ValueError as e:
+        err(400, str(e))
+    return projects.get(pid).get("moments")
+
+
+class MomentAuto(BaseModel):
+    count: int = 0
+    max_per_video: int = 2
+
+
+@app.post("/api/projects/{pid}/moments/auto")
+def moments_auto(pid: str, body: MomentAuto):
+    try:
+        r = moments.auto_select(pid, body.count or None, max(1, min(10, body.max_per_video)))
+    except ValueError as e:
+        err(400, str(e))
+    return {**r, "moments": projects.get(pid).get("moments")}
+
+
+class MomentBoard(BaseModel):
+    order: str = "source"
+    replace: bool = False
+    title: str = ""
+    transition: str = "auto"
+
+
+@app.post("/api/projects/{pid}/moments/board")
+def moments_board(pid: str, body: MomentBoard):
+    if body.order not in ("source", "score") or body.transition not in ("auto", "cut", "soft", "flash", "dip", "slide"):
+        err(400, "ערך לא חוקי")
+    doc = projects.get(pid)
+    music = doc.get("music") or {}
+    if music.get("asset_id") and not music.get("analysis"):
+        err(409, "יש שיר בפרויקט שעדיין לא נותח. לחץ ״נתח את השיר״ (טאב מוזיקה) ואז בנה שוב — כך החיתוכים יתאימו לשיר.")
+    try:
+        r = moments.build_board(pid, body.order, body.replace, body.title, body.transition)
+    except PermissionError as e:
+        err(409, str(e))
+    except ValueError as e:
+        err(400, str(e))
+    return r
 
 
 # ---------------------------------------------------------------- timeline / production

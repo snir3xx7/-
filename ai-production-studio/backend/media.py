@@ -6,7 +6,7 @@ import json
 import math
 import re
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from . import tools
 
@@ -30,6 +30,18 @@ def probe(path: Path) -> Dict[str, Any]:
                     "fps": _rate(v.get("avg_frame_rate") or v.get("r_frame_rate")),
                     "nb_frames": int(v.get("nb_frames") or 0) or None,
                     "pix_fmt": v.get("pix_fmt")})
+        rot = 0
+        try:
+            rot = int(float((v.get("tags") or {}).get("rotate") or 0))
+            for sd in v.get("side_data_list") or []:
+                if "rotation" in sd:
+                    rot = int(float(sd["rotation"]))
+        except (TypeError, ValueError):
+            rot = 0
+        if rot % 180:
+            # phone videos: stored landscape + rotation flag; FFmpeg auto-rotates when decoding
+            res["width"], res["height"] = res["height"], res["width"]
+            res["rotation"] = rot
         if res.get("duration") is None:
             res["duration"] = _f(v.get("duration"))
     if a:
@@ -103,29 +115,36 @@ def luma_stats(src: Path, start: float, dur: float) -> Dict[str, float]:
     return {"yavg": avg(ys), "sat": avg(sats), "ydif": avg(diffs[1:] if len(diffs) > 1 else diffs)}
 
 
-def detect_intervals(src: Path, kind: str, log: Log = None) -> List[Dict[str, float]]:
+def _span(rng: Optional[Tuple[float, float]]) -> List[str]:
+    return ["-ss", f"{rng[0]:.3f}", "-t", f"{max(0.1, rng[1] - rng[0]):.3f}"] if rng else []
+
+
+def detect_intervals(src: Path, kind: str, log: Log = None,
+                     rng: Optional[Tuple[float, float]] = None) -> List[Dict[str, float]]:
     if kind == "black":
         vf = "blackdetect=d=0.2:pix_th=0.10"
         pat = r"black_start:([0-9.]+) black_end:([0-9.]+)"
     else:
         vf = "freezedetect=n=0.003:d=0.8"
         pat = None
-    rc, _, err = tools.run([tools.ffmpeg(), "-hide_banner", "-i", str(src), "-an", "-vf", vf, "-f", "null", "-"],
-                           timeout=1800, log=log)
+    rc, _, err = tools.run([tools.ffmpeg(), "-hide_banner", *_span(rng), "-i", str(src), "-an", "-vf", vf,
+                            "-f", "null", "-"], timeout=1800, log=log)
+    off = rng[0] if rng else 0.0
     res = []
     if kind == "black":
         for m in re.finditer(pat, err):
-            res.append({"start": float(m.group(1)), "end": float(m.group(2))})
+            res.append({"start": float(m.group(1)) + off, "end": float(m.group(2)) + off})
     else:
         starts = [float(m.group(1)) for m in re.finditer(r"freeze_start: ([0-9.]+)", err)]
         ends = [float(m.group(1)) for m in re.finditer(r"freeze_end: ([0-9.]+)", err)]
         for i, s in enumerate(starts):
-            res.append({"start": s, "end": ends[i] if i < len(ends) else None})
+            res.append({"start": s + off, "end": ends[i] + off if i < len(ends) else None})
     return res
 
 
-def decode_check(src: Path, log: Log = None) -> List[str]:
-    rc, _, err = tools.run([tools.ffmpeg(), "-v", "error", "-i", str(src), "-f", "null", "-"], timeout=3600, log=log)
+def decode_check(src: Path, log: Log = None, rng: Optional[Tuple[float, float]] = None) -> List[str]:
+    rc, _, err = tools.run([tools.ffmpeg(), "-v", "error", *_span(rng), "-i", str(src), "-f", "null", "-"],
+                           timeout=3600, log=log)
     lines = [l for l in err.splitlines() if l.strip()]
     if rc != 0 and not lines:
         lines = [f"rc={rc}"]
@@ -369,12 +388,13 @@ def technical_qc(path: Path, spec: Dict[str, Any], log: Log = None) -> Dict[str,
     if spec.get("fps"):
         add("FPS", abs((meta.get("fps") or 0) - spec["fps"]) < 0.6, f"{meta.get('fps')} (יעד {spec['fps']})",
             severity="warn")
-    errs = decode_check(path, log)
+    rng = spec.get("range")  # footage takes: check only the part that is used
+    errs = decode_check(path, log, rng)
     add("פענוח מלא", not errs, "ללא שגיאות פענוח" if not errs else "; ".join(errs[:3]))
-    blacks = detect_intervals(path, "black", log)
+    blacks = detect_intervals(path, "black", log, rng)
     add("פריימים שחורים", not blacks, "לא נמצאו" if not blacks else f"{len(blacks)} קטעים",
         at=blacks[0]["start"] if blacks else None, severity="warn")
-    freezes = detect_intervals(path, "freeze", log)
+    freezes = detect_intervals(path, "freeze", log, rng)
     add("פריימים קפואים", not freezes, "לא נמצאו" if not freezes else f"{len(freezes)} קטעים",
         at=freezes[0]["start"] if freezes else None, severity="warn")
     status = "fail" if any(c["status"] == "fail" for c in checks) else \

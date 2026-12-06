@@ -58,6 +58,7 @@ export default function EditTab({ pid, doc, reload }: TabProps) {
   const [sel, setSel] = useState<string | null>(null);
   const [reframe, setReframe] = useState(false);
   const [txt, setTxt] = useState({ text: "", start: 0, end: 2 });
+  const [burnNew, setBurnNew] = useState(true);
   const save = async (next: any, label: string) => {
     await run(patchSection(pid, "timeline", next, label));
     reload();
@@ -192,9 +193,15 @@ export default function EditTab({ pid, doc, reload }: TabProps) {
               </div>
               <div className="field">
                 <label>מעבר כניסה</label>
-                <Select value={clip.transition_in.type} disabled={clip.locked}
-                  options={[{ v: "cut", l: "חיתוך נקי" }, { v: "dissolve", l: "דיזולב" }, { v: "fade_from_black", l: "מהשחור (רק לראשון)" }]}
-                  onChange={(v) => updClip({ transition_in: { type: v, dur: v === "cut" ? 0 : 0.5, reason: "בחירה ידנית" } }, `מעבר ${clip.shot_id}`)} />
+                <Select value={clip.transition_in.type === "dissolve" ? `dissolve:${clip.transition_in.style || "fade"}` : clip.transition_in.type} disabled={clip.locked}
+                  options={[{ v: "cut", l: "חיתוך נקי" }, { v: "dissolve:fade", l: "דיזולב" }, { v: "dissolve:fadeblack", l: "דרך שחור" },
+                    { v: "dissolve:fadewhite", l: "הבזק לבן" }, { v: "dissolve:smoothleft", l: "החלקה" }, { v: "dissolve:circleopen", l: "עיגול נפתח" },
+                    { v: "fade_from_black", l: "מהשחור (רק לראשון)" }]}
+                  onChange={(v) => {
+                    const [type, style] = v.split(":");
+                    const dur = type === "cut" ? 0 : style === "fadewhite" ? 0.25 : 0.5;
+                    updClip({ transition_in: { type, style, dur, reason: "בחירה ידנית" } }, `מעבר ${clip.shot_id}`);
+                  }} />
               </div>
               <div className="field">
                 <label>החלף טייק</label>
@@ -233,7 +240,7 @@ export default function EditTab({ pid, doc, reload }: TabProps) {
           </label>
           {(tl.text || []).map((t: any, i: number) => (
             <div key={i} className="row">
-              {fmt(t.start)}–{fmt(t.end)}: {t.text}
+              {fmt(t.start)}–{fmt(t.end)}: {t.text} {t.kind === "title" ? "(כותרת)" : ""} {t.burn ? "· צרוב" : "· קובץ כתוביות בלבד"}
               <button className="small" onClick={() => save({ ...tl, text: tl.text.filter((_: any, k: number) => k !== i) }, "הסרת טקסט")}>הסר</button>
             </div>
           ))}
@@ -241,7 +248,8 @@ export default function EditTab({ pid, doc, reload }: TabProps) {
             <input placeholder="טקסט" aria-label="טקסט" value={txt.text} onChange={(e) => setTxt({ ...txt, text: e.target.value })} style={{ width: 160 }} />
             <input type="number" aria-label="התחלה" value={txt.start} onChange={(e) => setTxt({ ...txt, start: Number(e.target.value) })} style={{ width: 60 }} />
             <input type="number" aria-label="סוף" value={txt.end} onChange={(e) => setTxt({ ...txt, end: Number(e.target.value) })} style={{ width: 60 }} />
-            <button disabled={!txt.text || txt.end <= txt.start} onClick={() => save({ ...tl, text: [...(tl.text || []), { ...txt, kind: "subtitle" }] }, "הוספת טקסט")}>הוסף</button>
+            <button disabled={!txt.text || txt.end <= txt.start} onClick={() => save({ ...tl, text: [...(tl.text || []), { ...txt, kind: "subtitle", burn: burnNew }] }, "הוספת טקסט")}>הוסף</button>
+            <label className="row"><input type="checkbox" checked={burnNew} onChange={(e) => setBurnNew(e.target.checked)} /> צרוב בתוך הווידאו</label>
           </div>
         </div>
       </div>
