@@ -9,10 +9,12 @@ import re
 import sys
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-STATE = {"calls": 0, "invalid_next": 0, "last_user": ""}
+STATE = {"calls": 0, "invalid_next": 0, "last_user": "", "reject_json_object": False, "images": 0}
 
 
 def answer(system: str, user: str) -> dict:
+    if "rate single video frames" in system:
+        return {"score": 7, "why_he": "MOCK: קומפוזיציה ברורה", "tags": ["mock"]}
     if '"BriefOut"' in system or "title\": \"BriefOut" in system:
         return {"concept": "MOCK: פתיחה מסתורית", "logline": "MOCK logline", "audience": "MOCK קהל", "tone": "MOCK טון",
                 "constraints": ["MOCK"], "deliverables": ["MP4"], "assumptions": []}
@@ -67,14 +69,18 @@ class H(BaseHTTPRequestHandler):
             STATE.update(body)
             return self._json(STATE)
         STATE["calls"] += 1
+        if STATE["reject_json_object"] and (body.get("response_format") or {}).get("type") == "json_object":
+            return self._json({"error": "'response_format.type' must be 'json_schema' or 'text'"}, 400)
         msgs = body.get("messages", [])
         system = next((m["content"] for m in msgs if m["role"] == "system"), "")
         user = next((m["content"] for m in reversed(msgs) if m["role"] == "user"), "")
+        if isinstance(user, list):
+            STATE["images"] += sum(1 for p in user if p.get("type") == "image_url")
         STATE["last_user"] = user if isinstance(user, str) else "[multimodal]"
         if STATE["invalid_next"] > 0:
             STATE["invalid_next"] -= 1
             content = '{"oops": true}'
-        elif body.get("response_format"):
+        elif body.get("response_format") or "Return JSON" in system:
             content = json.dumps(answer(system, user if isinstance(user, str) else ""), ensure_ascii=False)
         else:
             content = "MOCK: תשובת מודל מקומי מדומה"

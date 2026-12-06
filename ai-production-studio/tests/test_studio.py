@@ -577,6 +577,31 @@ class StudioTests(unittest.TestCase):
              "out, auto-select, board on the song, footage production with burned title + transitions, verified MP4",
              True, f"file: {film}")
 
+    # ------------------------------------------------------------------ vision rating with a local model (mock)
+    def test_10_vision_rating_mock(self):
+        c = self.c
+        mock = Client(LLM_PORT, "")
+        mock.post("/mock/config", {"reject_json_object": True, "images": 0})  # behaves like LM Studio
+        c.patch("/api/settings", {"llm": {"enabled": True, "vision": True, "base_url": f"http://127.0.0.1:{LLM_PORT}/v1",
+                                          "model": "mock-model"}})
+        try:
+            pid = c.post("/api/projects", {"name": "ראייה"})["id"]
+            d = WORK / "moments"
+            for n in ("sharp.mp4", "mandel.mp4"):
+                c.upload(pid, str(d / n), "footage")
+            j = c.post(f"/api/projects/{pid}/moments/scan", {"per_video": 2, "use_vision": True})["job_id"]
+            wait_until(lambda: next((x for x in c.get(f"/api/jobs?project_id={pid}")["jobs"]
+                                     if x["id"] == j and x["status"] in ("succeeded", "failed")), None), 180, what="scan")
+            mo = c.get(f"/api/projects/{pid}")["moments"]
+            self.assertTrue(mo["items"] and all(m.get("vision", {}).get("score") == 7 for m in mo["items"]), mo["items"])
+            self.assertIn("מודל מקומי", mo["what_was_analyzed_he"])
+            self.assertGreaterEqual(mock.get("/mock/state")["images"], len(mo["items"]))
+        finally:
+            mock.post("/mock/config", {"reject_json_object": False})
+            c.patch("/api/settings", {"llm": {"enabled": False, "vision": False}})
+        note("vision rating via local model (MOCK, LM-Studio-style JSON rejection handled): every candidate frame "
+             "sent as an image and rated", True, "MOCK — no real vision model")
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

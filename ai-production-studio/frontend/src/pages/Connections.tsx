@@ -238,7 +238,7 @@ export default function Connections() {
               <b>{l.name}</b> <span className="mono">{l.base_url}</span>
               <div className="row">
                 {l.models.map((m: string) => (
-                  <button key={m} className={s.llm.model === m ? "primary" : ""} onClick={() => save({ llm: { enabled: true, base_url: l.base_url, model: m } })}>{m}</button>
+                  <button key={m} className={s.llm.model === m ? "primary" : ""} onClick={() => save({ llm: { enabled: true, base_url: l.base_url, model: m, vision: /vl|vision|llava|gemma3|minicpm-v|moondream/i.test(m) } })}>{m}</button>
                 ))}
               </div>
             </div>

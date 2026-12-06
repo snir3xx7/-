@@ -65,8 +65,18 @@ def chat(messages: List[Dict[str, Any]], *, json_mode: bool = False, images: Opt
     req = urllib.request.Request(s["base_url"].rstrip("/") + "/chat/completions",
                                  data=json.dumps(body).encode(), headers={"Content-Type": "application/json"})
     try:
-        with urllib.request.urlopen(req, timeout=float(s.get("timeout_s") or 120)) as r:
-            data = json.loads(r.read().decode())
+        try:
+            with urllib.request.urlopen(req, timeout=float(s.get("timeout_s") or 120)) as r:
+                data = json.loads(r.read().decode())
+        except urllib.error.HTTPError as e:
+            # some local servers (e.g. LM Studio) reject response_format=json_object: ask again without it
+            if e.code != 400 or "response_format" not in body:
+                raise
+            body.pop("response_format")
+            req = urllib.request.Request(s["base_url"].rstrip("/") + "/chat/completions",
+                                         data=json.dumps(body).encode(), headers={"Content-Type": "application/json"})
+            with urllib.request.urlopen(req, timeout=float(s.get("timeout_s") or 120)) as r:
+                data = json.loads(r.read().decode())
     except urllib.error.URLError as e:
         security.audit(actor, "llm.chat", s["model"], {"error": str(e)}, ok=False)
         raise LLMUnavailable(f"שרת המודל לא זמין: {e}")
