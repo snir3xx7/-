@@ -249,6 +249,16 @@ export default function Connections() {
           </div>
           <div className="field"><label>כתובת</label><input dir="ltr" defaultValue={s.llm.base_url} onBlur={(e) => save({ llm: { base_url: e.target.value } })} /></div>
           <div className="field"><label>מודל</label><input dir="ltr" defaultValue={s.llm.model} onBlur={(e) => save({ llm: { model: e.target.value } })} /></div>
+          <div className="field">
+            <label>מודל לשיחה בעברית (רשות)</label>
+            <select dir="ltr" value={s.llm.chat_model || ""} onChange={(e) => save({ llm: { chat_model: e.target.value } })}>
+              <option value="">אותו מודל כמו למעלה</option>
+              {chk.llm.flatMap((l: any) => l.models).map((m: string) => (
+                <option key={m} value={m}>{m}</option>
+              ))}
+            </select>
+            <div className="muted">השיחה וההבנה של הבקשות ילכו למודל הזה. ניתוח תמונות ממשיך במודל הראייה שלמעלה.</div>
+          </div>
           <button onClick={() => test("llm")}>בדיקת חיבור</button> {tests.llm && <span>{tests.llm.available ? "✓ זמין" : tests.llm.reason_he}</span>}
           <p className="muted">מנוי Claude Code אינו נותן API לאפליקציה. המודל כאן הוא מה שרץ אצלך מקומית.</p>
         </div>

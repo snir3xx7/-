@@ -11,6 +11,7 @@ When no chat model is configured, agents run in clearly-labelled template
 mode — template output is never presented as model output.
 """
 import json
+import re
 import time
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -494,24 +495,102 @@ def messages(pid: Optional[str]) -> List[Dict[str, Any]]:
 
 
 ROUTABLE = {"analyze_video": "ניתוח סרטון", "analyze_audio": "ניתוח השיר", "moments": "בחירת הקטעים הכי טובים",
-            "status": "מצב וצפי סיום", "produce_film": "הפקת סרט מוגמר"}
+            "status": "מצב וצפי סיום", "produce_film": "הפקת סרט מוגמר", "animatic": "אנימטיק מסטילס"}
+# actions that change the project: the model's reading is shown as a command and runs only after "כן"
+CONFIRM = {"plan": "תכנון לוח שוטים", "edit_shot": "שינוי שוט", "lock_shot": "נעילת שוט", "unlock_shot": "ביטול נעילה",
+           "trim_edit": "קיצור בעריכה", "prompts": "יצירת פרומפטים מחדש"}
+
+UNDERSTAND_SYS = (
+    "You are the request interpreter of a local video production studio. The user writes Hebrew, often casually. "
+    "Return JSON only: {\"action\": string, \"shot\": int|null, \"instruction\": string, \"duration\": number|null, "
+    "\"aspect\": string|null, \"part\": \"opening\"|\"ending\"|null, \"seconds\": number|null, \"file\": string, "
+    "\"idea\": string, \"question\": string}. Actions:\n"
+    "plan = plan/storyboard a clip (duration seconds, aspect like 16:9 or 9:16, idea = what the clip is about);\n"
+    "edit_shot = change ONE shot (shot number, instruction = the change, in Hebrew);\n"
+    "lock_shot / unlock_shot = lock or unlock a shot;\n"
+    "trim_edit = shorten the opening or ending of the edit (part, seconds);\n"
+    "analyze_video = analyze an uploaded video (file = exact file name if mentioned);\n"
+    "analyze_audio = analyze the song; moments = go over all videos and pick the best parts;\n"
+    "status = progress, how long, is it done; produce_film = make the finished film; animatic = animatic from stills;\n"
+    "prompts = rewrite the generation prompts;\n"
+    "ask = the request needs one missing detail: put ONE short Hebrew clarifying question in question;\n"
+    "none = a question, opinion, idea discussion or small talk (no action).\n"
+    "Use the recent conversation to resolve references like 'it', 'the second one', 'yes'. Never invent files or shots.")
 
 
-def _llm_route(text: str, doc: Dict[str, Any]) -> Dict[str, Any]:
-    """Ask the local model which (safe, whitelisted) action a free-text request means. Anything else → none."""
+def _llm_understand(text: str, doc: Dict[str, Any], pid: str) -> Dict[str, Any]:
     files = [a["filename"] for a in doc["assets"] if a["type"] in ("video", "audio")][:40]
+    shots = [f"{x['id']}: {(x.get('action') or x.get('title') or '')[:60]}" for x in doc["shots"][:40]]
+    hist = [m for m in messages(pid) if m["role"] in ("user", "producer")][-7:-1]
+    conv = "\n".join(("USER: " if m["role"] == "user" else "STUDIO: ") + (m["text"] or "")[:300] for m in hist)
     try:
-        o = llm.chat_json(
-            "You route requests in a video production studio. Reply JSON only: {\"action\": one of "
-            + json.dumps(list(ROUTABLE) + ["none"]) + ", \"file\": exact file name or \"\"}. "
-            "analyze_video = analyze one uploaded video; analyze_audio = analyze the song; moments = scan all videos "
-            "and pick the best parts; status = progress / how long / is it done; produce_film = make the final film. "
-            "Use none for questions, opinions, small talk or anything else.",
-            f"Files: {json.dumps(files, ensure_ascii=False)}\nRequest (Hebrew): {text}", actor="producer")
-        act = o.get("action")
-        return {"action": act if act in ROUTABLE else "none", "file": str(o.get("file") or "")[:200]}
+        o = llm.chat_json(UNDERSTAND_SYS,
+                          f"Files: {json.dumps(files, ensure_ascii=False)}\nShots: {json.dumps(shots, ensure_ascii=False)}\n"
+                          f"Recent conversation:\n{conv}\n\nNew message (Hebrew): {text}", actor="producer")
     except Exception:  # noqa: BLE001
-        return {"action": "none", "file": ""}
+        return {"action": "none"}
+    act = o.get("action")
+    if act not in list(ROUTABLE) + list(CONFIRM) + ["ask"]:
+        return {"action": "none"}
+    o["action"] = act
+    return o
+
+
+def _num(v) -> Optional[float]:
+    try:
+        f = float(v)
+        return f if f > 0 else None
+    except (TypeError, ValueError):
+        return None
+
+
+def _command_for(o: Dict[str, Any], doc: Dict[str, Any]) -> Optional[str]:
+    """Turn the model's reading into the plain command the rules understand (shown to the user)."""
+    act = o["action"]
+    n = int(_num(o.get("shot")) or 0)
+    if act in ("edit_shot", "lock_shot", "unlock_shot"):
+        if not n or not projects.shot_by_number(doc, n):
+            return None
+        if act == "edit_shot":
+            ins = str(o.get("instruction") or "").strip()
+            return f"תשנה רק את שוט {n}: {ins[:200]}" if ins else None
+        return f"נעל שוט {n}" if act == "lock_shot" else f"בטל נעילה של שוט {n}"
+    if act == "plan":
+        d = _num(o.get("duration")) or float(doc["brief"].get("duration") or 20)
+        asp = str(o.get("aspect") or doc["brief"].get("aspect") or "16:9")
+        if not re.match(r"^\d{1,2}:\d{1,2}$", asp):
+            asp = "16:9"
+        idea = str(o.get("idea") or "").strip()[:200]
+        return f"תכנן קליפ של {d:g} שניות ב־{asp}" + (f" — {idea}" if idea else "")
+    if act == "trim_edit":
+        sec = _num(o.get("seconds")) or 1.0
+        return f"קצר את ה{'פתיחה' if o.get('part') != 'ending' else 'סיום'} ב־{sec:g} שניות"
+    if act == "prompts":
+        return "צור מחדש פרומפטים"
+    return None
+
+
+YES = re.compile(r"^(?:כן|כן כן|יאללה|סבבה|אוקיי|אוקי|ok|okay|בטח|מאשר|אשר|תעשה|תעשה את זה|קדימה|לך על זה|תתחיל|בצע|"
+                 r"נכון|מעולה|בדיוק)[\s!.,]*$", re.I)
+NO = re.compile(r"^(?:לא|עזוב|בטל|תבטל|לא צריך|לא עכשיו|עזוב את זה)[\s!.,]*$")
+ORD = {"ראשון": 0, "ראשונה": 0, "1": 0, "שני": 1, "שנייה": 1, "2": 1, "שלישי": 2, "שלישית": 2, "3": 2}
+
+
+def _pending(pid: str) -> Optional[Dict[str, Any]]:
+    """The last producer message, if it offered something to say yes to."""
+    last = next((m for m in reversed(messages(pid)) if m["role"] == "producer"
+                 and (m["meta"] or {}).get("kind") != "progress"), None)
+    if not last or (last["meta"] or {}).get("answered"):
+        return None
+    say = [a for a in (last["meta"] or {}).get("actions", []) if a.get("kind") == "say"]
+    return {"id": last["id"], "say": say} if say else None
+
+
+def _mark_answered(mid: int) -> None:
+    r = db.q1("SELECT meta FROM messages WHERE id=?", (mid,))
+    meta = db.jload(r["meta"] if r else None, {}) or {}
+    meta["answered"] = True
+    db.x("UPDATE messages SET meta=? WHERE id=?", (db.jdump(meta), mid))
 
 
 def handle_chat(pid: str, text: str, asset_ids: Optional[List[str]] = None) -> Dict[str, Any]:
@@ -520,17 +599,56 @@ def handle_chat(pid: str, text: str, asset_ids: Optional[List[str]] = None) -> D
     add_message(pid, "user", text or ("📎 " + ", ".join(a["filename"] for a in att)),
                 {"attachments": [{"id": a["id"], "filename": a["filename"], "type": a["type"]} for a in att]}
                 if att else None)
+    llm_ok = llm.status().get("available")
+    meta: Dict[str, Any] = {"mode": "llm" if llm_ok else "rules", "actions": []}
+    # short answers to what the producer just offered ("כן", "לא", "את השני")
+    pend = _pending(pid) if text and not att else None
+    if pend and any(text.strip() == a.get("text") for a in pend["say"]):
+        _mark_answered(pend["id"])  # the button itself was pressed
+        pend = None
+    if pend and len(text) <= 30:
+        t0 = text.strip().strip("!.?, ")
+        pick = None
+        if YES.match(text.strip()):
+            pick = pend["say"][0]
+        else:
+            for w, i in ORD.items():
+                if re.search(rf"(?:^|\s)(?:את\s*)?(?:ה)?{w}$", t0) and i < len(pend["say"]):
+                    pick = pend["say"][i]
+                    break
+        if pick:
+            _mark_answered(pend["id"])
+            text = pick["text"]
+            meta["followup"] = True
+        elif NO.match(text.strip()):
+            _mark_answered(pend["id"])
+            msg = "בסדר, לא עשיתי כלום. מה תרצה במקום?"
+            mid = add_message(pid, "producer", msg, {"mode": "rules"})
+            return {"id": mid, "text": msg, "meta": {"mode": "rules"}}
     req = planner.parse_request(text)
     intent = req["intent"]
-    llm_ok = llm.status().get("available")
-    meta: Dict[str, Any] = {"intent": intent, "mode": "llm" if llm_ok else "rules", "actions": []}
+    meta["intent"] = intent
     if intent == "chat" and text and llm_ok and not att:
-        r = _llm_route(text, doc)
-        if r["action"] != "none":
-            intent = r["action"]
+        o = _llm_understand(text, doc, pid)
+        act = o["action"]
+        if act == "ask" and str(o.get("question") or "").strip():
+            q = str(o["question"]).strip()[:300]
+            mid = add_message(pid, "producer", q, {"mode": "llm", "intent": "ask"})
+            return {"id": mid, "text": q, "meta": {"mode": "llm", "intent": "ask"}}
+        if act in CONFIRM:
+            cmd = _command_for(o, doc)
+            if cmd:
+                reply = (f"הבנתי שאתה רוצה: {CONFIRM[act]}.\nבפקודה מדויקת זה: ״{cmd}״\n"
+                         "לבצע? אפשר לענות ״כן״, ללחוץ על הכפתור, או לתקן אותי במילים.")
+                meta.update({"intent": "confirm", "mode": "llm",
+                             "actions": [{"kind": "say", "text": cmd, "label": "כן, בצע"}]})
+                mid = add_message(pid, "producer", reply, meta)
+                return {"id": mid, "text": reply, "meta": meta}
+        elif act in ROUTABLE:
+            intent = act
             meta.update({"intent": intent, "routed_by": "llm"})
-            if r["file"]:
-                text = text + " " + r["file"]
+            if o.get("file"):
+                text = text + " " + str(o["file"])[:200]
     focus_v = [a for a in att if a["type"] == "video"]
     try:
         if att and intent == "chat":

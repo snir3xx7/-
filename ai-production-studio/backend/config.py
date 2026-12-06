@@ -29,6 +29,7 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
         "enabled": False,
         "base_url": "http://127.0.0.1:11434/v1",
         "model": "",
+        "chat_model": "",
         "vision": False,
         "timeout_s": 120,
     },

@@ -642,6 +642,8 @@ class StudioTests(unittest.TestCase):
             self.assertIn(w, r["text"])
         self.assertIn("בוקר בעיר", c.get(f"/api/projects/{pid}")["brief"]["concept"])
         self.assertTrue(any(a["kind"] == "say" for a in r["meta"]["actions"]))
+        r = c.post(f"/api/projects/{pid}/chat", {"text": "לא"})
+        self.assertIn("לא עשיתי כלום", r["text"])
         wait_until(lambda: any("סיימתי לנתח את השיר" in m["text"] for m in producer_msgs()), 120, what="song summary")
 
         # with a local model (MOCK): free text is routed to a whitelisted action, other text gets a conversation
@@ -652,6 +654,18 @@ class StudioTests(unittest.TestCase):
             self.assertTrue(r["text"].startswith("הבנתי שאתה מבקש: מצב וצפי סיום"), r["text"])
             r = c.post(f"/api/projects/{pid}/chat", {"text": "מה דעתך על הקצב של הקליפ?"})
             self.assertIn("MOCK", r["text"])
+            # a change is understood, shown as a plain command, and runs only after "כן"
+            c.post(f"/api/projects/{pid}/chat", {"text": "תכנן קליפ של 10 שניות ב־16:9"})
+            before = c.get(f"/api/projects/{pid}")
+            r = c.post(f"/api/projects/{pid}/chat", {"text": "תעשה את השני יותר דרמטי"})
+            self.assertIn("תשנה רק את שוט 2", r["text"])
+            self.assertEqual(c.get(f"/api/projects/{pid}")["_version"], before["_version"])  # nothing changed yet
+            r = c.post(f"/api/projects/{pid}/chat", {"text": "כן"})
+            self.assertIn("שיניתי רק את S02", r["text"])
+            r = c.post(f"/api/projects/{pid}/chat", {"text": "כן"})  # nothing pending any more
+            self.assertNotIn("שיניתי רק את S02", r["text"])
+            r = c.post(f"/api/projects/{pid}/chat", {"text": "תשנה משהו"})
+            self.assertEqual(r["text"], "MOCK: לאיזה שוט התכוונת?")
         finally:
             c.patch("/api/settings", {"llm": {"enabled": False}})
         note("producer conversation: files routed to agents, estimates labelled (first guess → measured rate), "
