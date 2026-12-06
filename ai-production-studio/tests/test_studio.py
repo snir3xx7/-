@@ -422,7 +422,7 @@ class StudioTests(unittest.TestCase):
         c.post(f"/api/projects/{pid}/shots/S02/action", {"action": "replace_take", "take_id": nt["id"]})
         doc = c.post(f"/api/projects/{pid}/timeline/build")
         after = {c_["shot_id"]: c_["take_id"] for c_ in doc["timeline"]["video"]}
-        self.assertEqual(after["S02"], nt["id"])
+        self.assertEqual(after.get("S02"), nt["id"], (nt.get("qc"), doc["timeline"].get("issues")))
         for k in takes_before:
             if k != "S02":
                 self.assertEqual(takes_before[k], after[k])
@@ -527,6 +527,10 @@ class StudioTests(unittest.TestCase):
         mo = c.get(f"/api/projects/{pid}")["moments"]
         items = mo["items"]
         self.assertEqual(mo["videos"], 7)
+        summ = wait_until(lambda: next((m for m in c.get(f"/api/projects/{pid}/messages")
+                                        if "הסריקה הסתיימה" in (m["text"] or "")), None), 30, what="scan summary")
+        self.assertIn("עברתי על 7 סרטונים", summ["text"])
+        self.assertIn("חמשת הטובים ביותר", summ["text"])
         self.assertIn("לא נבדק סאונד", mo["what_was_analyzed_he"])
         best = {}
         for m in items:
@@ -601,6 +605,58 @@ class StudioTests(unittest.TestCase):
             c.patch("/api/settings", {"llm": {"enabled": False, "vision": False}})
         note("vision rating via local model (MOCK, LM-Studio-style JSON rejection handled): every candidate frame "
              "sent as an image and rated", True, "MOCK — no real vision model")
+
+    # ------------------------------------------------------------------ producer conversation
+    def test_11_producer_conversation(self):
+        c = self.c
+        pid = c.post("/api/projects", {"name": "שיחה"})["id"]
+
+        def producer_msgs():
+            return [m for m in c.get(f"/api/projects/{pid}/messages") if m["role"] == "producer"]
+
+        # a file dropped in the chat goes to the right agent, with an honest estimate
+        vid = c.upload(pid, str(self.inputs / "footage.mp4"), "footage")["asset_id"]
+        r = c.post(f"/api/projects/{pid}/chat", {"text": "", "asset_ids": [vid]})
+        self.assertIn("מנתח הווידאו", r["text"])
+        self.assertIn("צפי", r["text"])
+        self.assertTrue("הערכה ראשונית" in r["text"] or "לפי הקצב שנמדד" in r["text"], r["text"])
+        self.assertEqual(r["meta"]["agents"], ["video_analyst"])
+        summ = wait_until(lambda: next((m for m in producer_msgs() if (m["meta"] or {}).get("kind") == "job_summary"),
+                                       None), 120, what="video summary")
+        self.assertIn("סיימתי לנתח את footage.mp4", summ["text"])
+        self.assertIn("שוטים", summ["text"])
+        # second request: the estimate now uses the rate measured on this machine
+        r = c.post(f"/api/projects/{pid}/chat", {"text": "נתח את הוידאו footage"})
+        self.assertIn("לפי הקצב שנמדד", r["text"])
+        st = c.post(f"/api/projects/{pid}/chat", {"text": "מה המצב?"})["text"]
+        self.assertTrue("המצב עכשיו" in st or "לא מריץ" in st, st)
+
+        # song + image + document in one drop
+        doc_path = WORK / "idea.txt"
+        doc_path.write_text("קליפ קצר על בוקר בעיר, טון אופטימי, הרבה אור חם.", "utf-8")
+        ids = [c.upload(pid, str(self.inputs / "song.mp3"), "song")["asset_id"],
+               c.upload(pid, str(self.inputs / "object_ref.png"), "object")["asset_id"],
+               c.upload(pid, str(doc_path), "auto")["asset_id"]]
+        r = c.post(f"/api/projects/{pid}/chat", {"text": "", "asset_ids": ids})
+        for w in ("עורך הסאונד", "מחלקת הרפרנסים", "התסריטאי"):
+            self.assertIn(w, r["text"])
+        self.assertIn("בוקר בעיר", c.get(f"/api/projects/{pid}")["brief"]["concept"])
+        self.assertTrue(any(a["kind"] == "say" for a in r["meta"]["actions"]))
+        wait_until(lambda: any("סיימתי לנתח את השיר" in m["text"] for m in producer_msgs()), 120, what="song summary")
+
+        # with a local model (MOCK): free text is routed to a whitelisted action, other text gets a conversation
+        c.patch("/api/settings", {"llm": {"enabled": True, "vision": False, "model": "mock-model",
+                                          "base_url": f"http://127.0.0.1:{LLM_PORT}/v1"}})
+        try:
+            r = c.post(f"/api/projects/{pid}/chat", {"text": "נו, תסיים כבר?"})
+            self.assertTrue(r["text"].startswith("הבנתי שאתה מבקש: מצב וצפי סיום"), r["text"])
+            r = c.post(f"/api/projects/{pid}/chat", {"text": "מה דעתך על הקצב של הקליפ?"})
+            self.assertIn("MOCK", r["text"])
+        finally:
+            c.patch("/api/settings", {"llm": {"enabled": False}})
+        note("producer conversation: files routed to agents, estimates labelled (first guess → measured rate), "
+             "status answers, result summaries posted, local-model routing limited to safe actions", True,
+             "routing/conversation via MOCK model")
 
 
 if __name__ == "__main__":

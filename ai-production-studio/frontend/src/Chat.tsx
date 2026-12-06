@@ -15,18 +15,32 @@ const ROLES = [
   { v: "footage", l: "חומר וידאו" },
 ];
 
-export function UploadZone({ pid, onDone, compact }: { pid: string; onDone: () => void; compact?: boolean }) {
+export function UploadZone({
+  pid,
+  onDone,
+  compact,
+  onUploaded,
+}: {
+  pid: string;
+  onDone: () => void;
+  compact?: boolean;
+  onUploaded?: (ids: string[]) => void;
+}) {
   const [over, setOver] = useState(false);
   const [role, setRole] = useState("auto");
   const [busy, setBusy] = useState("");
   const inp = useRef<HTMLInputElement>(null);
   const send = async (files: FileList | File[]) => {
-    for (const f of Array.from(files)) {
-      setBusy(`מעלה ${f.name}…`);
-      const r = await run(api.upload(pid, f, role), `הועלה: ${f.name}`);
+    const ids: string[] = [];
+    const list = Array.from(files);
+    for (const [i, f] of list.entries()) {
+      setBusy(`מעלה ${f.name}${list.length > 1 ? ` (${i + 1} מתוך ${list.length})` : ""}…`);
+      const r: any = await run(api.upload(pid, f, role), onUploaded ? undefined : `הועלה: ${f.name}`);
       if (!r) break;
+      if (r.asset_id) ids.push(r.asset_id);
     }
     setBusy("");
+    if (onUploaded && ids.length) onUploaded(ids);
     onDone();
   };
   return (
@@ -44,7 +58,7 @@ export function UploadZone({ pid, onDone, compact }: { pid: string; onDone: () =
       }}
     >
       <div className="row" style={{ justifyContent: "center" }}>
-        <span>{busy || (compact ? "גרור קבצים לכאן" : "גרור תמונות, וידאו, שיר או אודיו לכאן — או")}</span>
+        <span>{busy || (compact ? "גרור לכאן סרטונים, שיר, תמונות או מסמך — המפיק יעביר לסוכן המתאים" : "גרור תמונות, וידאו, שיר או אודיו לכאן — או")}</span>
         <button className="small" onClick={() => inp.current?.click()}>
           בחר קבצים
         </button>
@@ -147,25 +161,41 @@ export function ProduceDialog({ pid, onClose, preset }: { pid: string; onClose: 
   );
 }
 
+const AGENT_HE: Record<string, string> = {
+  video_analyst: "מנתח הווידאו",
+  sound_editor: "עורך הסאונד",
+  ref_analyst: "מחלקת הרפרנסים",
+  screenwriter: "התסריטאי",
+  film_editor: "העורך",
+};
+
 export default function Chat({ pid, onChanged, llm }: { pid: string; onChanged?: () => void; llm?: any }) {
   const [msgs, setMsgs] = useState<any[]>([]);
   const [text, setText] = useState("");
   const [busy, setBusy] = useState(false);
   const [produce, setProduce] = useState<string | null>(null);
   const box = useRef<HTMLDivElement>(null);
-  const load = async () => setMsgs(await api.get(`/api/projects/${pid}/messages`));
+  const load = async () => {
+    const m = await api.get(`/api/projects/${pid}/messages`);
+    setMsgs((old) => (old.length === m.length && old[old.length - 1]?.id === m[m.length - 1]?.id ? old : m));
+  };
   useEffect(() => {
     load();
+    // the producer also writes on its own (progress, results), so keep the conversation fresh
+    const t = setInterval(() => {
+      if (document.visibilityState === "visible") load().catch(() => {});
+    }, 4000);
+    return () => clearInterval(t);
   }, [pid]);
   useEffect(() => {
     box.current?.scrollTo(0, box.current.scrollHeight);
   }, [msgs.length]);
-  const send = async (t: string) => {
-    if (!t.trim()) return;
+  const send = async (t: string, assetIds: string[] = []) => {
+    if (!t.trim() && !assetIds.length) return;
     setBusy(true);
-    setMsgs((m) => [...m, { id: "tmp", role: "user", text: t, meta: {} }]);
+    setMsgs((m) => [...m, { id: "tmp", role: "user", text: t || "📎 קבצים", meta: {} }]);
     setText("");
-    await run(api.post(`/api/projects/${pid}/chat`, { text: t }));
+    await run(api.post(`/api/projects/${pid}/chat`, { text: t, asset_ids: assetIds }));
     await load();
     setBusy(false);
     onChanged?.();
@@ -173,6 +203,7 @@ export default function Chat({ pid, onChanged, llm }: { pid: string; onChanged?:
   const action = async (m: any, a: any) => {
     if (a.kind === "tab") location.hash = `#/p/${pid}/${a.tab}`;
     if (a.kind === "produce") setProduce(a.engine);
+    if (a.kind === "say") send(a.text);
     if (a.kind === "apply_proposal") {
       const r = await run(api.post(`/api/projects/${pid}/messages/${m.id}/apply`), "הוחל ונשמר");
       if (r) {
@@ -207,6 +238,10 @@ export default function Chat({ pid, onChanged, llm }: { pid: string; onChanged?:
           <div key={m.id + "-" + i} className={`msg ${m.role}`}>
             <div className="who">
               {m.role === "user" ? "אתה" : "מפיק ראשי"}
+              {m.role !== "user" && m.meta?.agents?.length > 0
+                ? " ← " + m.meta.agents.map((x: string) => AGENT_HE[x] || x).join(", ")
+                : ""}
+              {m.meta?.kind === "progress" ? " · עדכון" : ""}
               {m.meta?.mode === "rules" && m.role !== "user" ? " · כללים/תבניות" : ""}
               {m.meta?.mode === "llm" && m.role !== "user" ? " · מודל מקומי" : ""}
             </div>
@@ -237,7 +272,12 @@ export default function Chat({ pid, onChanged, llm }: { pid: string; onChanged?:
           </button>
         ))}
       </div>
-      <UploadZone pid={pid} compact onDone={() => onChanged?.()} />
+      <UploadZone
+        pid={pid}
+        compact
+        onDone={() => onChanged?.()}
+        onUploaded={(ids) => send(text, ids)}
+      />
       <form
         className="row"
         onSubmit={(e) => {

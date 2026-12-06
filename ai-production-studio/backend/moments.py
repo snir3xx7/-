@@ -14,6 +14,7 @@ and says so. Nothing here understands story, faces or audio.
 import json
 import math
 import re
+import time
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
@@ -256,6 +257,9 @@ def run_scan(pid: str, params: Dict[str, Any], ctx) -> Dict[str, Any]:
     rawdir.mkdir(parents=True, exist_ok=True)
     raw: Dict[str, Dict[str, Any]] = {}
     failed: List[str] = []
+    from . import producer
+    wl = producer.scan_workload(doc, params)
+    prog = producer.ScanProgress(pid, ctx.id, wl["todo"], wl["media_todo"], wl["vision_frames"])
     for k, a in enumerate(vids, 1):
         if ctx.cancelled():
             raise tools.Cancelled()
@@ -265,6 +269,7 @@ def run_scan(pid: str, params: Dict[str, Any], ctx) -> Dict[str, Any]:
             ctx.log(f"[{k}/{len(vids)}] {a['filename']}: כבר נותח — לא מנתח שוב")
             continue
         ctx.log(f"[{k}/{len(vids)}] מנתח {a['filename']}")
+        t0 = time.time()
         try:
             r = scan_video(projects.asset_path(pid, a), seg_len, ctx.log, ctx.cancelled)
         except tools.ToolError as e:
@@ -273,7 +278,9 @@ def run_scan(pid: str, params: Dict[str, Any], ctx) -> Dict[str, Any]:
             continue
         f.write_text(json.dumps(r))
         raw[a["id"]] = r
-        ctx.set_partial({"videos_done": k, "videos_total": len(vids)})
+        md = float((a.get("meta") or {}).get("duration") or r.get("duration") or 0)
+        eta_at = prog.video_done(md, time.time() - t0, k, len(vids))
+        ctx.set_partial({"videos_done": k, "videos_total": len(vids), **({"eta_at": eta_at} if eta_at else {})})
     flat = score_all(raw)
     picks = _pick_per_video(flat, per_video)
     ctx.log(f"נבחרו {len(picks)} מועמדים ({per_video} לכל סרטון לכל היותר) מתוך {len(flat)} חלונות")
@@ -304,9 +311,18 @@ def run_scan(pid: str, params: Dict[str, Any], ctx) -> Dict[str, Any]:
         else:
             budget = int(params.get("vision_budget") or 200)
             done = 0
-            for w in sorted(picks, key=lambda x: -x["tech_score"])[:budget]:
+            sel = sorted(picks, key=lambda x: -x["tech_score"])[:budget]
+            vr, vn = producer._rate("vision_frame")
+            if len(sel) >= 5:
+                producer.post(pid, f"הסריקה הטכנית הסתיימה. עכשיו מודל הראייה מדרג {len(sel)} פריימים — "
+                                   f"צפי {producer.fmt_range(vr * len(sel), bool(vn))}"
+                                   + ("" if vn else " (הערכה ראשונית)") + ".",
+                              {"kind": "progress", "job_id": ctx.id})
+            ctx.set_partial({"eta_at": time.time() + vr * len(sel)})
+            for w in sel:
                 if ctx.cancelled():
                     raise tools.Cancelled()
+                tv = time.time()
                 try:
                     v = llm.chat_json(VISION_SYS, "Rate this frame.", images=[pdir / w["thumb"]], actor="agent:video_analyst")
                     sc = float(v.get("score"))
@@ -315,6 +331,7 @@ def run_scan(pid: str, params: Dict[str, Any], ctx) -> Dict[str, Any]:
                     w["vision"] = {"score": sc, "why_he": str(v.get("why_he", ""))[:200],
                                    "tags": [str(t)[:30] for t in (v.get("tags") or [])][:6], "model": st.get("model")}
                     done += 1
+                    producer.record_rate("vision_frame", time.time() - tv, 1)
                 except Exception as e:  # noqa: BLE001
                     ctx.log(f"  דירוג חזותי נכשל לקטע ({e.__class__.__name__}) — נשאר דירוג טכני")
             vision_note = (f"דירוג חזותי של {done} פריימים אמצעיים במודל מקומי ({st.get('model')}). "

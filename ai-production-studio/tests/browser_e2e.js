@@ -83,7 +83,9 @@ async function chat(page, text, expect) {
     // also upload a real image through the UI file input with an explicit role
     await page.getByLabel("סוג הקובץ").first().selectOption("lighting");
     await page.locator('input[type="file"]').first().setInputFiles(path.join(INPUTS, "lighting_ref.jpg"));
-    await page.getByText("הועלה: lighting_ref.jpg").waitFor({ timeout: 30000 });
+    // a file dropped in the chat is routed by the producer to the matching agent
+    await page.locator(".msg.producer").filter({ hasText: "מחלקת הרפרנסים" }).last().waitFor({ timeout: 30000 });
+    ok("chat upload routed to the reference agent", true);
     await chat(page, "תכנן קליפ של 20 שניות ב־16:9 מתמונות הרפרנס שלי", "5 שוטים");
     const pid = await page.evaluate(() => localStorage.getItem("pid"));
     await page.goto(`http://127.0.0.1:${PORT}/#/p/${pid}/board`);
@@ -209,7 +211,8 @@ async function chat(page, text, expect) {
     await page.getByRole("button", { name: "סרוק את כל הסרטונים" }).waitFor({ timeout: 60000 });
     await page.getByLabel("סוג הקובץ").first().selectOption("song");
     await page.locator('input[type="file"]').first().setInputFiles(path.join(INPUTS, "song.mp3"));
-    await page.getByText("הועלה: song.mp3").waitFor({ timeout: 30000 });
+    await page.locator(".msg.producer").filter({ hasText: "עורך הסאונד" }).last().waitFor({ timeout: 30000 });
+    await shot("14b-chat-routing");
     await page.getByRole("button", { name: "סרוק את כל הסרטונים" }).click();
     await page.getByText(/^2\. בחירה/).waitFor({ timeout: 180000 });
     await shot("15-moments-scanned");

@@ -16,7 +16,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from pydantic import BaseModel, Field, ValidationError
 
-from . import approvals, config, db, editor, jobs, llm, planner, projects, security, skills
+from . import approvals, config, db, editor, jobs, llm, planner, producer, projects, security, skills
 
 MAX_DEPTH = 3
 MAX_TASKS = 40
@@ -493,15 +493,52 @@ def messages(pid: Optional[str]) -> List[Dict[str, Any]]:
     return rows
 
 
-def handle_chat(pid: str, text: str) -> Dict[str, Any]:
-    add_message(pid, "user", text)
+ROUTABLE = {"analyze_video": "ניתוח סרטון", "analyze_audio": "ניתוח השיר", "moments": "בחירת הקטעים הכי טובים",
+            "status": "מצב וצפי סיום", "produce_film": "הפקת סרט מוגמר"}
+
+
+def _llm_route(text: str, doc: Dict[str, Any]) -> Dict[str, Any]:
+    """Ask the local model which (safe, whitelisted) action a free-text request means. Anything else → none."""
+    files = [a["filename"] for a in doc["assets"] if a["type"] in ("video", "audio")][:40]
+    try:
+        o = llm.chat_json(
+            "You route requests in a video production studio. Reply JSON only: {\"action\": one of "
+            + json.dumps(list(ROUTABLE) + ["none"]) + ", \"file\": exact file name or \"\"}. "
+            "analyze_video = analyze one uploaded video; analyze_audio = analyze the song; moments = scan all videos "
+            "and pick the best parts; status = progress / how long / is it done; produce_film = make the final film. "
+            "Use none for questions, opinions, small talk or anything else.",
+            f"Files: {json.dumps(files, ensure_ascii=False)}\nRequest (Hebrew): {text}", actor="producer")
+        act = o.get("action")
+        return {"action": act if act in ROUTABLE else "none", "file": str(o.get("file") or "")[:200]}
+    except Exception:  # noqa: BLE001
+        return {"action": "none", "file": ""}
+
+
+def handle_chat(pid: str, text: str, asset_ids: Optional[List[str]] = None) -> Dict[str, Any]:
+    doc = projects.get(pid)
+    att = [a for a in doc["assets"] if a["id"] in (asset_ids or [])]
+    add_message(pid, "user", text or ("📎 " + ", ".join(a["filename"] for a in att)),
+                {"attachments": [{"id": a["id"], "filename": a["filename"], "type": a["type"]} for a in att]}
+                if att else None)
     req = planner.parse_request(text)
     intent = req["intent"]
     llm_ok = llm.status().get("available")
     meta: Dict[str, Any] = {"intent": intent, "mode": "llm" if llm_ok else "rules", "actions": []}
-    doc = projects.get(pid)
+    if intent == "chat" and text and llm_ok and not att:
+        r = _llm_route(text, doc)
+        if r["action"] != "none":
+            intent = r["action"]
+            meta.update({"intent": intent, "routed_by": "llm"})
+            if r["file"]:
+                text = text + " " + r["file"]
+    focus_v = [a for a in att if a["type"] == "video"]
     try:
-        if intent == "plan":
+        if att and intent == "chat":
+            reply, m2 = producer.intake(pid, [a["id"] for a in att], text)
+            meta["mode"] = "rules"
+            meta["agents"] = m2.get("agents", [])
+            meta["actions"] += m2.get("actions", [])
+        elif intent == "plan":
             def mut(d):
                 if req.get("duration"):
                     d["brief"]["duration"] = req["duration"]
@@ -572,36 +609,81 @@ def handle_chat(pid: str, text: str) -> Dict[str, Any]:
             if has_song and not (doc.get("music") or {}).get("analysis"):
                 jobs.enqueue(pid, "analyze_audio", "ניתוח השיר", {"asset_id": doc["music"]["asset_id"]})
                 reply += "\nהתחלתי בניתוח השיר (תור עבודה)."
+        elif intent == "status":
+            reply = producer.status_reply(pid)
+            meta["mode"] = "rules"
         elif intent == "analyze_audio":
             aud = [a for a in doc["assets"] if a["type"] == "audio"]
             if not aud:
-                reply = "לא מצאתי קובץ אודיו בפרויקט. גרור לכאן שיר או אודיו."
+                reply = "לא מצאתי קובץ אודיו בפרויקט. גרור לכאן שיר או אודיו (סוג: שיר / פסקול), ואז בקש שוב."
             else:
-                a = aud[-1]
+                a = _pick_asset([x for x in att if x["type"] == "audio"] or aud, text)
+                meta["agents"] = ["sound_editor"]
                 projects.mutate(pid, lambda d: d.__setitem__("music", {**(d.get("music") or {}), "asset_id": a["id"]}),
                                 "בחירת שיר", "producer")
-                jobs.enqueue(pid, "analyze_audio", f"ניתוח {a['filename']}", {"asset_id": a["id"]})
-                reply = f"מנתח את {a['filename']} מקומית (FFmpeg). התוצאה תופיע בלשונית מוזיקה."
+                ahead = producer.ahead_of(pid)
+                jid = jobs.enqueue(pid, "analyze_audio", f"ניתוח {a['filename']}", {"asset_id": a["id"]})
+                est = producer.estimate_job(jobs.get(jid), doc)
+                reply = (f"קיבלתי. מנתח את השיר {a['filename']} ({producer.fmt_dur(producer._media_dur(a))}) במחשב שלך:\n"
+                         "1. קצב (BPM) ומיקום הביטים\n2. חלוקה לחלקים לפי אנרגיה (שקט / בינוני / חזק)\n"
+                         "3. רגעי שקט ועוצמת שיא\n" + producer.eta_text(est, ahead) +
+                         ".\nכשאסיים אכתוב לך כאן סיכום, והמפה המלאה תופיע בטאב ״מוזיקה״.")
         elif intent == "analyze_video":
             vids = [a for a in doc["assets"] if a["type"] == "video" and a.get("origin") == "upload"]
             if not vids:
-                reply = "לא מצאתי וידאו שהועלה. גרור קובץ וידאו לכאן."
+                reply = "לא מצאתי וידאו שהועלה. גרור קובץ וידאו לכאן (סוג: חומר וידאו), ואז בקש שוב."
             else:
-                a = vids[-1]
-                jobs.enqueue(pid, "analyze_video", f"ניתוח {a['filename']}", {"asset_id": a["id"]})
-                reply = f"מנתח את {a['filename']}: מטא־דאטה, מעברים משוערים, פריימים ודף תמונות."
+                a = _pick_asset(focus_v or vids, text)
+                meta["agents"] = ["video_analyst"]
+                busy = next((j for j in jobs.list_jobs(pid) if j["type"] == "analyze_video"
+                             and j["params"].get("asset_id") == a["id"] and j["status"] in ("queued", "running")), None)
+                if busy:
+                    reply = f"הניתוח של {a['filename']} כבר בעבודה. " + producer.status_reply(pid)
+                else:
+                    ahead = producer.ahead_of(pid)
+                    jid = jobs.enqueue(pid, "analyze_video", f"ניתוח {a['filename']}", {"asset_id": a["id"]})
+                    est = producer.estimate_job(jobs.get(jid), doc)
+                    m = a.get("meta") or {}
+                    vis = bool(config.load_settings()["llm"].get("vision")) and bool(llm_ok)
+                    reply = (f"קיבלתי. מנתח את {a['filename']}"
+                             + (f" ({m.get('width')}x{m.get('height')}, {producer.fmt_dur(m.get('duration') or 0)})"
+                                if m.get("duration") else "") + ". מה אני בודק:\n"
+                             "1. פרטים טכניים: רזולוציה, קצב פריימים, סאונד\n"
+                             "2. איפה יש חיתוכים בין שוטים\n"
+                             "3. לכל שוט: בהירות, תנועה, ואם הוא כהה / שרוף / סטטי מדי\n"
+                             + ("4. מודל הראייה מסתכל על פריים מכל שוט ומתאר מה רואים\n" if vis else
+                                "4. בלי מודל ראייה — אני מודד, לא \"רואה\" תוכן\n")
+                             + producer.eta_text(est, ahead) + ".\nכשאסיים אכתוב לך כאן מה מצאתי ומה אני ממליץ.")
+                    if len(vids) > 1:
+                        reply += (f"\n\nשים לב: יש בפרויקט {len(vids)} סרטונים ובחרתי את {a['filename']}. "
+                                  "אפשר לכתוב שם של קובץ אחר, או ״מצא את הרגעים הכי טובים״ כדי לעבור על כולם.")
         elif intent == "moments":
             vids = [a for a in doc["assets"] if a["type"] == "video" and a.get("origin") == "upload"]
             if not vids:
                 reply = "עוד לא הועלו סרטונים. גרור את כולם לכאן יחד (סוג: חומר וידאו), ואז בקש שוב."
             elif any(j["type"] == "scan_moments" and j["status"] in ("queued", "running") for j in jobs.list_jobs(pid)):
-                reply = "סריקת הרגעים כבר רצה. אפשר לעקוב בטאב ״רגעים״."
+                reply = "סריקת הרגעים כבר רצה.\n" + producer.status_reply(pid)
             else:
-                jobs.enqueue(pid, "scan_moments", f"סריקת רגעים ב־{len(vids)} סרטונים",
-                             {"seg_len": 3.0, "per_video": 3, "use_vision": bool(llm_ok)}, heavy=True)
-                reply = (f"סורק {len(vids)} סרטונים ומחפש את הקטעים הטובים בכל אחד: חדות, חשיפה, יציבות וצבע"
-                         + (", ודירוג חזותי במודל המקומי." if llm_ok else ". אין מודל ראייה — הדירוג טכני בלבד.")
-                         + " התוצאות יופיעו בטאב ״רגעים״, ושם תאשר אילו קטעים ייכנסו לקליפ.")
+                vis = bool(llm_ok) and bool(config.load_settings()["llm"].get("vision"))
+                params = {"seg_len": 3.0, "per_video": 3, "use_vision": vis}
+                if len(focus_v) >= 2:
+                    params["asset_ids"] = [a["id"] for a in focus_v]
+                    vids = focus_v
+                meta["agents"] = ["video_analyst"]
+                wl = producer.scan_workload(doc, params)
+                ahead = producer.ahead_of(pid)
+                jid = jobs.enqueue(pid, "scan_moments", f"סריקת רגעים ב־{len(vids)} סרטונים", params, heavy=True)
+                est = producer.estimate_job(jobs.get(jid), doc)
+                reply = (f"קיבלתי. עובר על {len(vids)} סרטונים ({producer.fmt_dur(wl['media_total'])} של חומר בסך הכול)"
+                         + (f"; {wl['cached']} מהם כבר נסרקו בעבר ולא אסרוק אותם שוב" if wl["cached"] else "") + ".\n"
+                         "התוכנית:\n1. כל סרטון מתחלק לקטעים של 3 שניות, וכל קטע מקבל ציון: חדות, חשיפה, יציבות, צבע\n"
+                         "2. מכל סרטון נשמרים 3 הקטעים הטובים, וקטעים כמעט זהים מסומנים ככפולים\n"
+                         + (f"3. מודל הראייה המקומי מדרג את הפריים האמצעי של עד {wl['vision_frames']} קטעים\n" if vis
+                            else "3. אין מודל ראייה זמין — הדירוג טכני בלבד\n")
+                         + producer.eta_text(est, ahead) + ".\n"
+                         "אעדכן אותך כאן במהלך העבודה עם צפי מעודכן לפי הקצב האמיתי, ובסוף אכתוב מה הטובים ביותר. "
+                         "אפשר לשאול בכל רגע ״מה המצב?״.")
+                meta["actions"].append({"kind": "tab", "tab": "moments", "label": "פתח את טאב רגעים"})
         elif intent == "animatic":
             jobs.enqueue(pid, "animatic", "אנימטיק מסטילס", {}, heavy=False)
             reply = "מרכיב אנימטיק מסטילס (מסומן ״אנימטיק״, לא וידאו של מודל)."
@@ -610,12 +692,7 @@ def handle_chat(pid: str, text: str) -> Dict[str, Any]:
             reply = "יצרתי מחדש פרומפטים לשוטים שאינם נעולים (תבנית ממפרט השוט)."
         else:
             if llm_ok:
-                ctx = json.dumps({"brief": doc["brief"], "shots": [{k: s.get(k) for k in ("id", "duration",
-                                                                                       "frame_size", "action")}
-                                                                 for s in doc["shots"]]}, ensure_ascii=False)[:6000]
-                reply = llm.chat([{"role": "system", "content": "אתה המפיק הראשי באולפן הפקה. ענה בעברית, קצר וברור. "
-                                                               "אינך מבצע פעולות בעצמך."},
-                                  {"role": "user", "content": f"הקשר הפרויקט: {ctx}\n\nשאלה: {text}"}])
+                reply = _llm_conversation(pid, doc, text)
             else:
                 reply = ("אין מודל שיחה מקומי מחובר, אז אני מבין רק בקשות מוגדרות. נסה למשל:\n"
                          "• ״תכנן קליפ של 20 שניות ב־16:9 מתמונות הרפרנס שלי״\n"
@@ -623,12 +700,67 @@ def handle_chat(pid: str, text: str) -> Dict[str, Any]:
                          "• ״נעל שוט 2״\n• ״נתח את השיר״ / ״נתח את הוידאו״\n"
                          "• ״הפק סרט מוגמר״ / ״הפק מזה קליפ מלא״\n• ״קצר את הפתיחה בשנייה ותשאיר את כל היתר״\n"
                          "לחיבור מודל מקומי: מסך חיבורים.")
+        if meta.get("routed_by") == "llm":
+            reply = f"הבנתי שאתה מבקש: {ROUTABLE[intent]}.\n\n" + reply
     except projects.Conflict as e:
         reply = str(e)
     except Exception as e:  # noqa: BLE001
         reply = f"שגיאה: {e}"
     mid = add_message(pid, "producer", reply, meta)
     return {"id": mid, "text": reply, "meta": meta}
+
+
+def _pick_asset(items: List[Dict[str, Any]], text: str) -> Dict[str, Any]:
+    """The file the user named (by full name or name without extension), else the last uploaded."""
+    low = text.lower()
+    for a in items:
+        fn = (a.get("filename") or "").lower()
+        stem = fn.rsplit(".", 1)[0]
+        if fn and (fn in low or (len(stem) >= 3 and stem in low)):
+            return a
+    return items[-1]
+
+
+PRODUCER_SYS = (
+    "אתה ״המפיק הראשי״ באולפן הפקה מקומי. אתה מדבר עם יוצר שאינו מתכנת. ענה בעברית טבעית, חמה ומקצועית, "
+    "בפסקאות קצרות. תן דעה, הסבר מה כדאי לעשות ולמה, ושאל שאלת הבהרה אחת אם חסר מידע.\n"
+    "כללים: אל תמציא עובדות, מספרים, זמני סיום או תוצאות ניתוח שלא מופיעים בהקשר. "
+    "אתה לא מבצע פעולות בעצמך מתוך התשובה הזאת — אם צריך פעולה, אמור למשתמש איזה משפט לכתוב או על איזה כפתור ללחוץ.\n"
+    "פעולות שהאולפן יודע לבצע כשכותבים לו: ״נתח את הוידאו״ (אפשר עם שם קובץ), ״מצא את הרגעים הכי טובים״ "
+    "(סריקת כל הסרטונים ובחירת קטעים), ״נתח את השיר״, ״תכנן קליפ של X שניות ב־16:9״, ״תשנה רק את שוט N: ...״, "
+    "״נעל שוט N״, ״הפק סרט מוגמר״, ״קצר את הפתיחה בשנייה״, ״מה המצב?״ (סטטוס וצפי סיום). "
+    "טאבים: בריף, לוח, רגעים, רפרנסים, מוזיקה, פרומפטים, הפקה, עריכה, ייצוא, גרסאות.")
+
+
+def _llm_conversation(pid: str, doc: Dict[str, Any], text: str) -> str:
+    from . import producer
+    vids = [a for a in doc["assets"] if a["type"] == "video" and a.get("origin") == "upload"]
+    mo = doc.get("moments") or {}
+    ctx = {
+        "project": doc.get("name"), "brief": {k: doc["brief"].get(k) for k in ("concept", "duration", "aspect", "style")},
+        "videos_uploaded": len(vids), "video_files": [a["filename"] for a in vids[:20]],
+        "song": bool((doc.get("music") or {}).get("asset_id")),
+        "song_analyzed": bool((doc.get("music") or {}).get("analysis")),
+        "shots": [{k: s.get(k) for k in ("id", "duration", "action")} for s in doc["shots"][:30]],
+        "moments": {"candidates": len(mo.get("items") or []),
+                    "approved": len([m for m in mo.get("items") or [] if m.get("status") == "approved"])},
+        "video_analyses": [{"file": next((a["filename"] for a in doc["assets"] if a["id"] == x.get("asset_id")), "?"),
+                            "shots": len(x.get("shots") or [])} for x in (doc.get("analyses") or [])][-5:],
+        "production_active": bool((doc.get("production") or {}).get("active")),
+        "status_now": producer.status_reply(pid),
+    }
+    hist = [m for m in messages(pid) if m["role"] in ("user", "producer")][-9:-1]
+    msgs: List[Dict[str, Any]] = [{"role": "system", "content": PRODUCER_SYS +
+                                   "\n\nמצב הפרויקט (עובדות מהמערכת):\n" + json.dumps(ctx, ensure_ascii=False)[:7000]}]
+    for m in hist:
+        msgs.append({"role": "user" if m["role"] == "user" else "assistant", "content": (m["text"] or "")[:1500]})
+    msgs.append({"role": "user", "content": text})
+    try:
+        out = (llm.chat(msgs, actor="producer") or "").strip()
+    except Exception as e:  # noqa: BLE001
+        return (f"המודל המקומי לא ענה הפעם ({e.__class__.__name__}). אני עדיין מבין בקשות מוגדרות — "
+                "למשל ״מה המצב?״, ״נתח את הוידאו״ או ״מצא את הרגעים הכי טובים״.")
+    return out or "המודל המקומי החזיר תשובה ריקה. נסה לנסח שוב, או כתוב ״מה המצב?״."
 
 
 def edit_single_shot(pid: str, sid: str, instruction: str, llm_ok: bool) -> Tuple[str, Dict[str, Any]]:

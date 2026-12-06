@@ -71,7 +71,10 @@ def parse_request(text: str) -> Dict[str, Any]:
     m = re.search(r"שוט\s*(?:מספר\s*)?#?(\d+)", t)
     if m:
         res["shot_n"] = int(m.group(1))
-    if re.search(r"הפק\s+(?:סרט|קליפ)\s+מוגמר|הפק\s+מזה\s+קליפ|קליפ\s+מלא|סרט\s+מוגמר", t):
+    if re.search(r"מה\s+המצב|מה\s+קורה|סטטוס|התקדמות|איפה\s+(?:אתה|זה)\s+עומד|כמה\s+זמן|מתי\s+(?:זה\s+)?"
+                 r"(?:יסתיים|ייגמר|יגמר|תסיים|יהיה\s+מוכן|מוכן)|כמה\s+(?:עוד\s+)?נשאר|סיימת", t):
+        res["intent"] = "status"
+    elif re.search(r"הפק\s+(?:סרט|קליפ)\s+מוגמר|הפק\s+מזה\s+קליפ|קליפ\s+מלא|סרט\s+מוגמר", t):
         res["intent"] = "produce_film"
     elif re.search(r"(קצר|הארך|קיצור|הארכה).{0,12}(פתיחה|סיום|התחלה)", t):
         res["intent"] = "trim_edit"
@@ -93,7 +96,10 @@ def parse_request(text: str) -> Dict[str, Any]:
         res["intent"] = "analyze_video"
     elif re.search(r"נתח|ניתוח", t) and re.search(r"שיר|אודיו|מוזיקה|פסקול", t):
         res["intent"] = "analyze_audio"
-    elif re.search(r"תכנן|תכנון|בנה לוח|צור לוח|סטוריבורד|קדם[־-]?הפקה|תסריט|קליפ|סרטון|פרסומת", t):
+    elif re.search(r"תכנן|תכנון|בנה לוח|צור לוח|סטוריבורד|קדם[־-]?הפקה|תסריט|קליפ|סרטון|פרסומת", t) and not (
+            # a question that merely mentions a clip is conversation, not a command to re-plan
+            (re.search(r"\?\s*$", t) or re.match(r"(?:מה|איך|למה|האם|מי|איפה|תגיד|תסביר)\b", t))
+            and not re.search(r"תכנן|בנה|צור|תכין|תעשה|הכן", t)):
         res["intent"] = "plan"
     elif re.search(r"אנימטיק", t):
         res["intent"] = "animatic"

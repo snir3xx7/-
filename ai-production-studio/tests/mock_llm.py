@@ -13,6 +13,8 @@ STATE = {"calls": 0, "invalid_next": 0, "last_user": "", "reject_json_object": F
 
 
 def answer(system: str, user: str) -> dict:
+    if "You route requests" in system:
+        return {"action": "status" if "תסיים" in user else "none", "file": ""}
     if "rate single video frames" in system:
         return {"score": 7, "why_he": "MOCK: קומפוזיציה ברורה", "tags": ["mock"]}
     if '"BriefOut"' in system or "title\": \"BriefOut" in system:

@@ -655,6 +655,11 @@ def shot_action(pid: str, sid: str, body: ShotAction):
             s["selected_take"] = body.take_id
             s["selection_reason"] = "נבחר ידנית"
             s["status"] = "take_selected"
+            tk = projects.find(d, "takes", body.take_id)
+            # choosing a take that QC left for human review is that review; a rejected take stays rejected
+            if (tk.get("qc") or {}).get("verdict") == "needs_review":
+                tk["user_approved"] = True
+                s["selection_reason"] = "נבחר ואושר ידנית (הבקרה ביקשה מבט אנושי)"
         return projects.mutate(pid, mut, f"החלפת טייק {sid}", "user")
     if a in ("lock", "unlock"):
         return projects.mutate(pid, lambda d: projects.update_item(d, "shots", sid, {"locked": a == "lock"}),
@@ -665,7 +670,8 @@ def shot_action(pid: str, sid: str, body: ShotAction):
 # ---------------------------------------------------------------- chat / orchestration
 
 class ChatIn(BaseModel):
-    text: str
+    text: str = ""
+    asset_ids: List[str] = []
 
 
 @app.get("/api/projects/{pid}/messages")
@@ -676,9 +682,9 @@ def get_messages(pid: str):
 @app.post("/api/projects/{pid}/chat")
 def chat(pid: str, body: ChatIn):
     projects.get(pid)
-    if not body.text.strip():
+    if not body.text.strip() and not body.asset_ids:
         err(400, "הודעה ריקה")
-    return orchestrator.handle_chat(pid, body.text.strip()[:4000])
+    return orchestrator.handle_chat(pid, body.text.strip()[:4000], body.asset_ids[:200])
 
 
 @app.post("/api/projects/{pid}/messages/{mid}/apply")

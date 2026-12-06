@@ -69,6 +69,9 @@ CREATE TABLE IF NOT EXISTS audit (
   id INTEGER PRIMARY KEY AUTOINCREMENT, ts REAL, actor TEXT, action TEXT, target TEXT,
   detail TEXT, ok INTEGER
 );
+CREATE TABLE IF NOT EXISTS rates (
+  kind TEXT PRIMARY KEY, value REAL, n INTEGER, updated REAL
+);
 CREATE TABLE IF NOT EXISTS workflows (
   id TEXT PRIMARY KEY, name TEXT, data TEXT, created REAL
 );
