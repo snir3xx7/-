@@ -854,6 +854,33 @@ class StudioTests(unittest.TestCase):
         sd = subprocess.run(["ffmpeg", "-hide_banner", "-nostats", "-i", str(out), "-af",
                              "silencedetect=noise=-35dB:d=0.5", "-f", "null", "-"], capture_output=True, text=True).stderr
         self.assertNotIn("silence_start", sd, "a pause longer than 0.5 s survived the cut")
+        # Premiere package of the short: picture on V1, the clip's own speech on A1, linked, cut identically
+        import io as _io
+        import xml.etree.ElementTree as ET
+        import zipfile as _zf
+        z = _zf.ZipFile(_io.BytesIO(c.req("GET", f"/api/projects/{pid}/export/premiere.zip", raw=True)[1]))
+        root = ET.fromstring(z.read("sequence.xml"))
+        vcl = root.findall("./sequence/media/video/track/clipitem")
+        atr = root.findall("./sequence/media/audio/track")
+        acl = atr[0].findall("clipitem")
+        self.assertEqual(len(vcl), rep["segments"])
+        self.assertEqual(len(acl), rep["segments"])
+        for v, a in zip(vcl, acl):
+            for k in ("start", "end", "in", "out"):
+                self.assertEqual(v.find(k).text, a.find(k).text)
+            self.assertEqual(len(v.findall("link")), 2)
+        self.assertIn("captions.srt", z.namelist())
+        if os.environ.get("OTIO_PY"):
+            xp = WORK / "premiere_short.xml"
+            xp.write_bytes(z.read("sequence.xml"))
+            o = subprocess.run([os.environ["OTIO_PY"], "-c",
+                                "import sys,opentimelineio as o;t=o.adapters.read_from_file(sys.argv[1]);"
+                                "print(len(t.video_tracks()[0].find_clips()),len(t.audio_tracks()[0].find_clips()),"
+                                "round(t.duration().to_seconds(),2))", str(xp)], capture_output=True, text=True)
+            self.assertEqual(o.returncode, 0, o.stderr[-800:])
+            nv, na, du = o.stdout.split()
+            self.assertEqual((int(nv), int(na)), (rep["segments"], rep["segments"]))
+            self.assertAlmostEqual(float(du), rep["output_duration"], delta=0.1)
         msgs = wait_until(lambda: [m for m in c.get(f"/api/projects/{pid}/messages")
                                    if "השורט מוכן" in (m["text"] or "")], 60, 1, "summary")
         self.assertIn("סוכן הבקרה בדק את הקובץ המוגמר 2 פעמים", msgs[-1]["text"])
@@ -894,6 +921,12 @@ class StudioTests(unittest.TestCase):
         self.assertEqual(rep["captions"], 0)
         self.assertEqual(doc["timeline"]["audio"][0]["role"], "song")
         self.assertNotEqual(doc["production"]["delivery"]["verification"]["status"], "fail")
+        z = _zf.ZipFile(_io.BytesIO(c.req("GET", f"/api/projects/{pid}/export/premiere.zip", raw=True)[1]))
+        root = ET.fromstring(z.read("sequence.xml"))
+        atr = root.findall("./sequence/media/audio/track")
+        self.assertEqual(len(atr), 2)  # speech, then the song
+        song_kf = [float(k.find("value").text) for k in atr[1].iter("keyframe")]
+        self.assertTrue(song_kf and min(song_kf) < max(song_kf), song_kf)  # the song dips under speech
         note("talking short: optional transcription/captions, silence + retake + filler removal, 9:16 blur fill, "
              "loudness, two independent QC passes, producer summary", True, "transcription via a FAKE faster-whisper")
 

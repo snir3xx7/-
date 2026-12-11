@@ -5,7 +5,7 @@ import csv
 import html
 import io
 import json
-from typing import Any, Dict
+from typing import Any, Dict, List
 
 from . import editor, projects
 
@@ -127,6 +127,20 @@ def _rate(fps: int) -> str:
     return f"<rate><timebase>{fps}</timebase><ntsc>FALSE</ntsc></rate>"
 
 
+def _param_kf(pid_: str, name: str, keys, lo: float, hi: float) -> str:
+    """A filter parameter with keyframes [(frame, value), ...] — Premiere reads these from FCP XML."""
+    kfs = "".join(f"<keyframe><when>{int(w)}</when><value>{v:.4f}</value></keyframe>" for w, v in keys)
+    return (f"<parameter><parameterid>{pid_}</parameterid><name>{name}</name><valuemin>{lo}</valuemin>"
+            f"<valuemax>{hi}</valuemax><value>{keys[0][1]:.4f}</value>{kfs}</parameter>")
+
+
+def _audio_levels(keys) -> str:
+    """Audio Levels as linear gain (1.0 = 0 dB), with keyframes for fades and ducking."""
+    return ("<filter><effect><name>Audio Levels</name><effectid>audiolevels</effectid>"
+            "<effectcategory>audiolevels</effectcategory><effecttype>audiolevels</effecttype>"
+            "<mediatype>audio</mediatype>" + _param_kf("level", "Level", keys, 0, 3.98) + "</effect></filter>")
+
+
 def premiere_xml(pid: str, doc: Dict[str, Any]) -> str:
     """A sequence Premiere Pro opens with File → Import: clips on V1 with their in/out points,
     dissolves, the song on A1, titles/captions as markers. Media is linked in place (absolute paths)."""
@@ -156,7 +170,11 @@ def premiere_xml(pid: str, doc: Dict[str, Any]) -> str:
         return (f'<file id="{fid}"><name>{_x(a["filename"])}</name><pathurl>{_x(_pathurl(p))}</pathurl>'
                 f"{_rate(fps)}<duration>{dur}</duration><media>{media}</media></file>")
 
-    v_items = []
+    v_items: List[str] = []
+    speech: List[str] = []  # the clips' own sound (talking to camera), cut exactly like the picture
+
+    def m_has_audio(a: Dict[str, Any]) -> bool:
+        return bool((a.get("meta") or {}).get("has_audio"))
     for i, c in enumerate(tl["video"], 1):
         a = assets.get(c["asset_id"])
         if not a:
@@ -180,15 +198,55 @@ def premiere_xml(pid: str, doc: Dict[str, Any]) -> str:
                            "<effecttype>transition</effecttype><mediatype>video</mediatype></effect>"
                            "</transitionitem>")
         still = a["type"] == "image"
+        speed = float(c.get("speed") or 1.0)
+        if abs(speed - 1.0) > 1e-3 and not still:
+            tout = tin + int(round((en - st) * speed))
+        filters = ""
+        if abs(speed - 1.0) > 1e-3 and not still:
+            # Premiere: Clip Speed/Duration
+            filters += ("<filter><effect><name>Time Remap</name><effectid>timeremap</effectid>"
+                        "<effectcategory>motion</effectcategory><effecttype>motion</effecttype>"
+                        "<mediatype>video</mediatype><parameter><parameterid>speed</parameterid><name>speed</name>"
+                        f"<valuemin>-100000</valuemin><valuemax>100000</valuemax><value>{speed * 100:.2f}</value>"
+                        "</parameter><parameter><parameterid>reverse</parameterid><name>reverse</name>"
+                        "<value>FALSE</value></parameter></effect></filter>")
+        if still:
+            # the slow push-in the studio renders on stills (Effect Controls → Motion → Scale, keyframed)
+            filters += ("<filter><effect><name>Basic Motion</name><effectid>basic</effectid>"
+                        "<effectcategory>motion</effectcategory><effecttype>motion</effecttype>"
+                        "<mediatype>video</mediatype>"
+                        + _param_kf("scale", "Scale", [(0, 100.0), (en - st, 108.0)], 0, 1000)
+                        + "</effect></filter>")
+        link = ""
+        if c.get("use_audio") and m_has_audio(a):
+            link = (f"<link><linkclipref>clipitem-v{i}</linkclipref><mediatype>video</mediatype>"
+                    "<trackindex>1</trackindex><clipindex>" + str(len([x for x in v_items if x.startswith("<clipitem")]) + 1)
+                    + "</clipindex></link>"
+                    f"<link><linkclipref>clipitem-s{i}</linkclipref><mediatype>audio</mediatype>"
+                    "<trackindex>1</trackindex><clipindex>" + str(len(speech) + 1) + "</clipindex></link>")
+            speech.append(
+                f'<clipitem id="clipitem-s{i}"><name>{_x(c["shot_id"] + " · " + a["filename"])}</name>'
+                f"<enabled>TRUE</enabled>{_rate(fps)}<start>{st}</start><end>{en}</end><in>{tin}</in>"
+                f"<out>{tout}</out>{file_el(a)}<sourcetrack><mediatype>audio</mediatype><trackindex>1</trackindex>"
+                f"</sourcetrack>{link}</clipitem>")
         v_items.append(
             f'<clipitem id="clipitem-v{i}"><name>{_x(c["shot_id"] + " · " + a["filename"])}</name>'
             f"<enabled>TRUE</enabled><duration>{(F(c.get('src_dur') or c['dur']) if not still else F(3600))}</duration>"
             f"{_rate(fps)}<start>{st}</start><end>{en}</end><in>{tin}</in><out>{tout}</out>"
-            f"{file_el(a)}"
+            f"{file_el(a)}{filters}{link}"
             + (f"<comments><mastercomment1>{_x(c.get('reason') or '')}</mastercomment1></comments>")
             + "</clipitem>")
 
     a_items = []
+    speech_ranges = [(F(c["start"]), F(c["start"] + c["dur"])) for c in tl["video"] if c.get("use_audio")]
+    if speech_ranges:  # merge touching clips into continuous speech
+        merged = [list(speech_ranges[0])]
+        for x, y in speech_ranges[1:]:
+            if x - merged[-1][1] <= 2:
+                merged[-1][1] = y
+            else:
+                merged.append([x, y])
+        speech_ranges = [tuple(r) for r in merged]
     for k, au in enumerate(tl.get("audio") or [], 1):
         if au.get("mute"):
             continue
@@ -200,12 +258,22 @@ def premiere_xml(pid: str, doc: Dict[str, Any]) -> str:
         if dur <= 0:
             continue
         tin = F(au.get("in") or 0)
-        lvl = ""
-        if float(au.get("volume", 1.0)) != 1.0:
-            lvl = ("<filter><effect><name>Audio Levels</name><effectid>audiolevels</effectid>"
-                   "<effectcategory>audiolevels</effectcategory><effecttype>audiolevels</effecttype>"
-                   "<mediatype>audio</mediatype><parameter><parameterid>level</parameterid>"
-                   f"<name>Level</name><value>{float(au['volume']):.3f}</value></parameter></effect></filter>")
+        vol = float(au.get("volume", 1.0))
+        keys = [(0, vol)]
+        if au.get("fade_in"):
+            keys = [(0, 0.0), (F(au["fade_in"]), vol)]
+        if au.get("role") == "song" and speech_ranges:
+            # music dips while someone speaks (the studio's own mix does this with a sidechain compressor)
+            for s0, s1 in speech_ranges:
+                a0, a1 = s0 - st, s1 - st
+                if a1 <= 0 or a0 >= dur:
+                    continue
+                keys += [(max(1, a0 - 3), vol), (max(2, a0), vol * 0.35), (min(dur - 2, a1), vol * 0.35),
+                         (min(dur - 1, a1 + 6), vol)]
+        if au.get("fade_out"):
+            keys += [(max(1, dur - F(au["fade_out"])), vol), (dur, 0.0)]
+        keys = sorted({w: v for w, v in keys}.items())
+        lvl = _audio_levels(keys) if (len(keys) > 1 or abs(vol - 1.0) > 1e-6) else ""
         a_items.append((au.get("role") or "song",
                         f'<clipitem id="clipitem-a{k}"><name>{_x(a["filename"])}</name><enabled>TRUE</enabled>'
                         f"{_rate(fps)}<start>{st}</start><end>{st + dur}</end><in>{tin}</in><out>{tin + dur}</out>"
@@ -220,7 +288,7 @@ def premiere_xml(pid: str, doc: Dict[str, Any]) -> str:
         markers.append(f"<marker><name>{_x(c['shot_id'])}</name><comment>{_x(c.get('reason') or '')}</comment>"
                        f"<in>{F(c['start'])}</in><out>-1</out></marker>")
 
-    tracks_a = "".join(f"<track>{x}</track>" for _, x in a_items)
+    tracks_a = (f"<track>{''.join(speech)}</track>" if speech else "") + "".join(f"<track>{x}</track>" for _, x in a_items)
     total = F(tl["duration"])
     name = (doc.get("name") or "studio") + " — אולפן הפקה"
     return ('<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE xmeml>\n<xmeml version="4">'
@@ -256,7 +324,17 @@ PREMIERE_README = """איך פותחים את העריכה ב־Adobe Premiere Pr
 4. הקבצים מקושרים למקום שלהם בתיקיית studio-data — אל תזיז אותם, אחרת Premiere יבקש לקשר מחדש (Link Media).
 5. כיתובים: File ← Import ← captions.srt (אם קיים) ← גרור לרצף כ־Captions.
 
-מה לא עובר ל־Premiere: תיקון החשיפה האוטומטי, כותרת צרובה (מגיעה כסמן + srt), ומיקס מתקדם (דעיכות/דאקינג).
+מה עובר:
+- חיתוכים ונקודות In/Out, מעברים, שינוי מהירות (Speed/Duration)
+- תנועת זום איטית על תמונות סטילס (Motion ← Scale עם קיפריימים)
+- בשורט מדבר: הקול של הסרטון עצמו על A1, מקושר לתמונה (Link)
+- השיר על ערוץ נפרד, עם עוצמה, דעיכות, וירידה אוטומטית מתחת לדיבור (Audio Levels עם קיפריימים)
+- סמנים לכל שוט ולכל כותרת או כיתוב, וכתוביות כקובץ SRT
+
+מה לא עובר דרך XML (מגבלה של הפורמט, לא של האולפן):
+- תיקון החשיפה האוטומטי וצבע (Lumetri)
+- עיצוב הכתוביות הצרובות: מגיעות כ־SRT, ומעצבים ב־Essential Graphics
+- נרמול העוצמה ל־LUFS: ב־Premiere זה Loudness Normalization בייצוא
 """
 
 
