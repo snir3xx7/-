@@ -1088,6 +1088,105 @@ class StudioTests(unittest.TestCase):
              "look, DEMO pictures labelled, versions, approved frame becomes the shot's start frame, storyboard "
              "export, consent for delete, honest chat without an image engine", True, "DEMO pictures, MOCK model")
 
+    # ------------------------------------------------------------------ identical characters in every shot
+    def test_15_identical_characters(self):
+        c = self.c
+        mock = Client(COMFY_PORT, "")
+        lm = Client(LLM_PORT, "")
+        mock.post("/mock/config", {"delay": 0.3, "fail_next": 0, "scale": 1.0})
+        c.patch("/api/settings", {"llm": {"enabled": True, "vision": True, "model": "mock-model",
+                                          "base_url": f"http://127.0.0.1:{LLM_PORT}/v1"}})
+        try:
+            pid = c.post("/api/projects", {"name": "זהות"})["id"]
+            c.post(f"/api/projects/{pid}/chat", {"text": "תכנן קליפ של 12 שניות ב־16:9, 3 שוטים"})
+            # the ready-made workflows: listed with license and sizes, added only when asked
+            bl = c.get("/api/workflows/builtin")["builtin"]
+            keys = {b["key"]: b for b in bl}
+            self.assertEqual(set(keys), {"qwen_edit_2511", "qwen_image_21_turbo"})
+            self.assertTrue(keys["qwen_edit_2511"]["commercial"])
+            self.assertFalse(keys["qwen_image_21_turbo"]["commercial"])
+            self.assertGreater(keys["qwen_edit_2511"]["total_gb"], 30)
+            c.post("/api/workflows/builtin/nope", {}, expect=404)
+            wid = c.post("/api/workflows/builtin/qwen_edit_2511", {})["id"]
+            self.assertEqual(c.post("/api/workflows/builtin/qwen_edit_2511", {})["id"], wid)
+            b = next(x for x in c.get("/api/workflows/builtin")["builtin"] if x["key"] == "qwen_edit_2511")
+            self.assertEqual(b["workflow_id"], wid)
+            self.assertTrue(b["status"]["ok"], b["status"])
+            eng = next(e for e in c.get("/api/lookbook/engines")["engines"] if e.get("workflow_id") == wid)
+            self.assertIn("3", eng["label"])
+            lb = c.get(f"/api/projects/{pid}")["lookbook"]
+            non_frames = [i["id"] for i in lb if i["kind"] != "frame"]
+            c.post(f"/api/projects/{pid}/lookbook/generate", {"engine": "comfyui", "workflow_id": wid,
+                                                              "item_ids": non_frames})
+            c.wait_jobs(pid, timeout=180)
+            doc = c.get(f"/api/projects/{pid}")
+            dana = next(i for i in doc["lookbook"] if i["name"] == "MOCK דנה")
+            self.assertEqual(dana["images"][0]["origin"], "comfyui")
+            self.assertEqual(dana["images"][0]["settings"]["refs"], [])
+            # no reference pictures → every LoadImage is taken out, so the workflow still runs (text to image)
+            last = mock.get("/mock/state")["last"]
+            self.assertFalse([n for n in last.values() if n["class_type"] == "LoadImage"])
+            self.assertNotIn("image1", last["6"]["inputs"])
+            c.patch(f"/api/projects/{pid}/lookbook/{dana['id']}", {"approved": True})
+            # frame of shot 2 (Dana only): her approved picture goes in as Picture 1; a weak match is drawn again
+            lm.post("/mock/config", {"identity_scores": [4, 8], "identity_calls": 0})
+            f2 = next(i for i in doc["lookbook"] if i["kind"] == "frame" and i["ref"] == "S02")
+            c.post(f"/api/projects/{pid}/lookbook/generate", {"engine": "comfyui", "workflow_id": wid,
+                                                              "item_ids": [f2["id"]]})
+            c.wait_jobs(pid, timeout=180)
+            self.assertEqual(lm.get("/mock/state")["identity_calls"], 2)
+            f2 = next(i for i in c.get(f"/api/projects/{pid}")["lookbook"] if i["id"] == f2["id"])
+            self.assertEqual(len(f2["images"]), 2, f2)
+            self.assertEqual([im["identity"]["min"] for im in f2["images"]], [4, 8])
+            self.assertEqual([im["attempt"] for im in f2["images"]], [1, 2])
+            self.assertEqual(f2["selected"], f2["images"][1]["asset_id"])
+            im = f2["images"][0]
+            self.assertEqual([r["role"] for r in im["settings"]["refs"]], ["character", "location"])
+            self.assertEqual(im["settings"]["refs"][0]["item_id"], dana["id"])
+            self.assertIn("MOCK דנה is the person in Picture 1", im["prompt"])
+            self.assertNotIn("red wool coat", im["prompt"])  # identity comes from the picture, not from words
+            last = mock.get("/mock/state")["last"]
+            self.assertEqual(sorted(k for k, n in last.items() if n["class_type"] == "LoadImage"), ["11", "12"])
+            self.assertEqual(last["6"]["inputs"]["image1"], ["11", 0])
+            self.assertNotIn("image3", last["6"]["inputs"])
+            self.assertTrue(last["11"]["inputs"]["image"].startswith("ref_"))
+            # the comparison view: the character next to every frame it is in
+            lm.post("/mock/config", {"identity_scores": []})
+            rest = [i["id"] for i in c.get(f"/api/projects/{pid}")["lookbook"] if i["kind"] == "frame"
+                    and i["ref"] != "S02"]
+            c.post(f"/api/projects/{pid}/lookbook/generate", {"engine": "comfyui", "workflow_id": wid,
+                                                              "item_ids": rest})
+            c.wait_jobs(pid, timeout=180)
+            doc = c.get(f"/api/projects/{pid}")
+            f1 = next(i for i in doc["lookbook"] if i["kind"] == "frame" and i["ref"] == "S01")
+            self.assertEqual([r["role"] for r in f1["images"][0]["settings"]["refs"]], ["character", "location"])
+            self.assertEqual(f1["images"][0]["settings"]["refs"][1]["name"], "MOCK חוף")  # the shot's own place
+            self.assertIn("The place is the location shown in Picture 2", f1["images"][0]["prompt"])
+            f3 = next(i for i in doc["lookbook"] if i["kind"] == "frame" and i["ref"] == "S03")
+            self.assertEqual([r["role"] for r in f3["images"][0]["settings"]["refs"]], ["location", "prop"])
+            self.assertIn("The MOCK מטריה is exactly the object in Picture 2", f3["images"][0]["prompt"])
+            self.assertFalse(f3["images"][0]["identity"]["checked"])
+            cmp_ = c.get(f"/api/projects/{pid}/lookbook/compare")
+            self.assertTrue(cmp_["vision"])
+            row = next(x for x in cmp_["characters"] if x["item_id"] == dana["id"])
+            self.assertEqual({(f["shot_id"], f["score"], f["used_ref"]) for f in row["frames"]},
+                             {("S01", 9, True), ("S02", 8, True)})
+            # without a model that sees pictures the score is not invented
+            c.patch("/api/settings", {"llm": {"vision": False}})
+            c.post(f"/api/projects/{pid}/lookbook/generate", {"engine": "comfyui", "workflow_id": wid,
+                                                              "item_ids": [f1["id"]], "again": True})
+            c.wait_jobs(pid, timeout=120)
+            f1 = next(i for i in c.get(f"/api/projects/{pid}")["lookbook"] if i["id"] == f1["id"])
+            self.assertFalse(f1["images"][-1]["identity"]["checked"])
+            self.assertIn("לא מקבל תמונות", f1["images"][-1]["identity"]["why"])
+        finally:
+            c.patch("/api/settings", {"llm": {"enabled": False, "vision": False}})
+            lm.post("/mock/config", {"identity_scores": []})
+        note("identical characters: ready-made reference workflows (license + size shown, added on request), the "
+             "approved character picture goes into every frame, unused reference inputs pruned, picture-pointing "
+             "prompt, identity scored by the vision model, weak match drawn again and the closest kept, no invented "
+             "score without vision", True, "MOCK ComfyUI and MOCK model")
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

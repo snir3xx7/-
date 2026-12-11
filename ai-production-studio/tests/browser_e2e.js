@@ -282,6 +282,18 @@ async function chat(page, text, expect) {
     await shot("21-look-frames");
     ok("visual look tab: frame per shot with camera diagram, DEMO pictures for every card, frame approved",
       nFrames === 5 && nDiag === 5 && nImgs === nCards && demoBadge === nCards, `${nFrames} frames, ${nImgs}/${nCards} pictures`);
+    // --- identical-characters engine: both options with license and size; adding one is explicit
+    await page.locator("[data-builtin]").getByRole("button", { name: "פרטים והוספה" }).click();
+    await page.locator("[data-builtin-key]").first().waitFor({ timeout: 10000 });
+    const nOpts = await page.locator("[data-builtin-key]").count();
+    const comm = await page.locator('[data-builtin-key="qwen_edit_2511"]').getByText("מסחרי מותר", { exact: true }).count();
+    const nonComm = await page.locator('[data-builtin-key="qwen_image_21_turbo"]').getByText("לא מסחרי", { exact: true }).count();
+    await page.locator('[data-builtin-key="qwen_edit_2511"]').getByRole("button", { name: "הוסף לאולפן" }).click();
+    await page.locator('[data-builtin-key="qwen_edit_2511"]').getByText("נוסף לאולפן").waitFor({ timeout: 15000 });
+    await page.locator("[data-builtin]").scrollIntoViewIfNeeded();
+    await shot("22-look-identical-engine");
+    ok("identical-characters engine: 2 options with license, added on click, honest status without ComfyUI",
+      nOpts === 2 && comm === 1 && nonComm === 1, `${nOpts} options`);
     await page.goto(`http://127.0.0.1:${PORT}/#/p/${pid}/board`);
     await page.waitForTimeout(800);
     ok("board cards show the camera diagram", (await page.locator(".shot .cam-diagram").count()) === 5);

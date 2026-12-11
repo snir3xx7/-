@@ -113,25 +113,40 @@ def scan_forbidden(wf: Dict[str, Any]) -> List[str]:
     return probs
 
 
+IMAGE_KEYS = ("image", "image2", "image3", "image4")
+
+
+def _nid_order(k: str):
+    return (0, int(k)) if str(k).isdigit() else (1, str(k))
+
+
 def suggest_mapping(wf: Dict[str, Any]) -> Dict[str, Any]:
     m: Dict[str, Any] = {}
-    for nid, n in wf.items():
+    for nid in sorted(wf, key=_nid_order):
+        n = wf[nid]
         ct = n.get("class_type", "")
         ins = n.get("inputs") or {}
         title = ((n.get("_meta") or {}).get("title") or "").lower()
-        if "text" in ins and isinstance(ins["text"], str) and "CLIPTextEncode" in ct:
+        txt_field = "text" if "text" in ins else ("prompt" if "prompt" in ins else None)
+        if txt_field and isinstance(ins[txt_field], str) and "TextEncode" in ct:
             if "neg" in title and "negative" not in m:
-                m["negative"] = {"node": nid, "field": "text"}
+                m["negative"] = {"node": nid, "field": txt_field}
             elif "prompt" not in m:
-                m["prompt"] = {"node": nid, "field": "text"}
+                m["prompt"] = {"node": nid, "field": txt_field}
+            elif "negative" not in m and "pos" not in title:
+                m["negative"] = {"node": nid, "field": txt_field}
         for key in ("seed", "noise_seed"):
             if key in ins and not isinstance(ins[key], list) and "seed" not in m:
                 m["seed"] = {"node": nid, "field": key}
         if "width" in ins and "height" in ins and not isinstance(ins["width"], list) and "width" not in m:
             m["width"] = {"node": nid, "field": "width"}
             m["height"] = {"node": nid, "field": "height"}
-        if ct == "LoadImage" and "image" not in m:
-            m["image"] = {"node": nid, "field": "image"}
+        if ct == "LoadImage":
+            # several image inputs (reference pictures): image, image2, image3, image4 in node order
+            for key in IMAGE_KEYS:
+                if key not in m:
+                    m[key] = {"node": nid, "field": "image"}
+                    break
         if ("length" in ins or "frames" in ins or "num_frames" in ins) and "frames" not in m:
             k = "length" if "length" in ins else ("frames" if "frames" in ins else "num_frames")
             if not isinstance(ins[k], list):
@@ -159,8 +174,22 @@ def validate(wf: Dict[str, Any]) -> Dict[str, Any]:
             "missing_models": missing_models}
 
 
-def apply_mapping(wf: Dict[str, Any], mapping: Dict[str, Any], values: Dict[str, Any]) -> Dict[str, Any]:
+def apply_mapping(wf: Dict[str, Any], mapping: Dict[str, Any], values: Dict[str, Any],
+                  prune_unset: bool = False) -> Dict[str, Any]:
+    """prune_unset: reference-picture inputs (image2…) with no value are removed together with every link to
+    them, so a workflow made for 3 references also runs with 1 (or with none: plain text-to-image)."""
     out = json.loads(json.dumps(wf))
+    if prune_unset:
+        for key in IMAGE_KEYS:
+            if key in mapping and values.get(key) is None:
+                nid = str(mapping[key]["node"])
+                if out.get(nid, {}).get("class_type") != "LoadImage":
+                    continue
+                out.pop(nid, None)
+                for n in out.values():
+                    for k, v in list((n.get("inputs") or {}).items()):
+                        if isinstance(v, list) and len(v) == 2 and str(v[0]) == nid:
+                            del n["inputs"][k]
     for key, val in values.items():
         if val is None or key not in mapping:
             continue

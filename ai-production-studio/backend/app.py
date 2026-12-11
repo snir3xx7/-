@@ -13,7 +13,7 @@ from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTextResponse, RedirectResponse, Response
 from pydantic import BaseModel
 
-from . import (approvals, bridge, comfy, config, db, editor, exports, jobs, llm, lookbook, media, mlx_adapter, moments, orchestrator,
+from . import (approvals, bridge, builtin_wf, comfy, config, db, editor, exports, jobs, llm, lookbook, media, mlx_adapter, moments, orchestrator,
                pipeline, planner, projects, security, skills, speech, syscheck, tools)
 
 app = FastAPI(title="אולפן הפקה AI", docs_url=None, redoc_url=None, openapi_url=None)
@@ -950,6 +950,14 @@ def look_generate(pid: str, body: LookGen):
     return {"job_ids": ids, "engine": eng}
 
 
+@app.get("/api/projects/{pid}/lookbook/compare")
+def look_compare(pid: str):
+    doc = projects.get(pid)
+    ok, why = lookbook.vision_ready()
+    return {"characters": lookbook.compare(doc), "vision": ok, "vision_why": why,
+            "min_identity": int((config.load_settings().get("look") or {}).get("min_identity", 7))}
+
+
 @app.post("/api/projects/{pid}/lookbook/items")
 def look_add(pid: str, body: LookItemIn):
     if body.kind not in ("character", "location", "prop"):
@@ -1281,6 +1289,26 @@ def wf_import(body: WorkflowIn):
     return {"id": wid, **desc}
 
 
+@app.get("/api/workflows/builtin")
+def wf_builtin():
+    out = builtin_wf.listing()
+    for b in out:
+        b["status"] = None
+        if b["workflow_id"]:
+            try:
+                b["status"] = comfy.validate(builtin_wf.load_api(b["key"]))
+            except comfy.ComfyError as e:
+                b["status"] = {"ok": False, "kind": e.kind, "error": str(e)[:200]}
+    return {"builtin": out}
+
+
+@app.post("/api/workflows/builtin/{key}")
+def wf_builtin_add(key: str):
+    if key not in builtin_wf.BUILTIN:
+        err(404, "לא נמצא")
+    return {"id": builtin_wf.register(key)}
+
+
 @app.get("/api/workflows")
 def wf_list():
     out = []
@@ -1309,7 +1337,7 @@ def wf_mapping(wid: str, body: Dict[str, Any]):
     if d.get("format") != "api":
         err(400, "אפשר למפות רק workflow בפורמט API")
     for k, v in body.items():
-        if k not in ("prompt", "negative", "seed", "width", "height", "image", "frames"):
+        if k not in ("prompt", "negative", "seed", "width", "height", "image", "image2", "image3", "image4", "frames"):
             err(400, f"שדה מיפוי לא מוכר: {k}")
         if v and (str(v.get("node")) not in d["api"] or v.get("field") not in d["api"][str(v["node"])].get("inputs", {})):
             err(400, f"השדה {v} לא קיים ב־workflow")

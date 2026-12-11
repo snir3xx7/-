@@ -63,10 +63,23 @@ function LookCard({ pid, doc, it, job, reload, gen, engineOk }: any) {
           {it.images.map((im: any) => {
             const a = assets.find((x: any) => x.id === im.asset_id);
             return a ? <img key={im.asset_id} className={im.asset_id === it.selected ? "on" : ""} src={fileUrl(pid, a.thumb || a.path)}
-              alt="גרסה" title={`seed ${im.seed}`} onClick={() => patch({ asset_id: im.asset_id }, "הגרסה נבחרה")} /> : null;
+              alt="גרסה" title={`seed ${im.seed}${im.identity?.checked ? ` · זהות ${im.identity.min}/10` : ""}${im.attempt > 1 ? ` · ניסיון ${im.attempt}` : ""}`} onClick={() => patch({ asset_id: im.asset_id }, "הגרסה נבחרה")} /> : null;
           })}
         </div>
       )}
+      {img?.settings?.refs?.length > 0 && (
+        <div className="look-refs" data-refs={img.settings.refs.length}>
+          <span className="muted" style={{ fontSize: 12 }}>נוצר מתוך:</span>
+          {img.settings.refs.map((r: any, k: number) => {
+            const a = assets.find((x: any) => x.id === r.asset_id);
+            return a ? <img key={k} src={fileUrl(pid, a.thumb || a.path)} alt={r.name} title={`תמונה ${k + 1}: ${r.name}${r.approved ? "" : " (עוד לא אושרה)"}`} /> : null;
+          })}
+        </div>
+      )}
+      {img?.settings?.refs_missing?.length > 0 && (
+        <div className="note">בלי תמונת רפרנס ל: {img.settings.refs_missing.join(", ")} — ייתכן שייראו אחרת בשוטים שונים</div>
+      )}
+      {img?.identity && it.kind === "frame" && <IdentityBadge idn={img.identity} />}
       {job?.status === "failed" && <div className="note" style={{ color: "#ff8080" }}>היצירה נכשלה: {job.error}</div>}
       {shot && (
         <div style={{ marginTop: 6 }}>
@@ -107,19 +120,145 @@ function LookCard({ pid, doc, it, job, reload, gen, engineOk }: any) {
   );
 }
 
+export function IdentityBadge({ idn, min = 7 }: { idn: any; min?: number }) {
+  if (!idn?.checked) return idn?.why ? <div className="muted" style={{ fontSize: 12 }} data-identity="unchecked">זהות: {idn.why}</div> : null;
+  return (
+    <div className="row" style={{ flexWrap: "wrap", gap: 4 }} data-identity={idn.min}>
+      {idn.per.map((p: any) => (
+        <span key={p.name} className={`badge ${p.score >= min ? "b-approved" : "b-failed"}`} title={p.differences_he || ""}>
+          {p.name}: {p.score}/10 {p.score >= min ? "זהה" : "שונה"}
+        </span>
+      ))}
+    </div>
+  );
+}
+
+function CharacterEngines({ onAdded }: { onAdded: () => void }) {
+  const [list, setList] = useState<any[] | null>(null);
+  const [open, setOpen] = useState(false);
+  const load = () => api.get("/api/workflows/builtin").then((r) => setList(r.builtin)).catch(() => setList([]));
+  useEffect(() => { if (open && !list) load(); }, [open]);
+  return (
+    <div className="panel" data-builtin>
+      <div className="row">
+        <b className="grow">מנוע ״דמויות זהות״ — אותו פרצוף, שיער ובגדים בכל שוט</b>
+        <button className="small" onClick={() => setOpen(!open)}>{open ? "סגור" : "פרטים והוספה"}</button>
+      </div>
+      {open && (
+        <div className="col" style={{ marginTop: 6 }}>
+          <p className="muted" style={{ margin: 0 }}>
+            מנוע שמקבל את התמונה המאושרת של הדמות ומצייר ממנה כל פריים, במקום לנחש מחדש מהתיאור. הוא רץ ב־ComfyUI על המק שלך.
+            הקבצים לא יורדים מכאן: קודם מריצים את <span className="mono">Install-Characters.command</span> שבתיקיית האפליקציה.
+            הוא מציג מקור, גודל ויעד לכל קובץ ושואל לפני כל הורדה. אחרי ההתקנה לוחצים כאן ״הוסף לאולפן״.
+          </p>
+          {!list && <div className="muted">טוען…</div>}
+          {list?.map((b) => (
+            <div key={b.key} className="panel" data-builtin-key={b.key}>
+              <div className="row" style={{ flexWrap: "wrap" }}>
+                <b className="grow">{b.name}</b>
+                <span className={`badge ${b.commercial ? "b-approved" : "b-failed"}`}>{b.commercial ? "מסחרי מותר" : "לא מסחרי"}</span>
+              </div>
+              <div className="muted" style={{ fontSize: 12 }}>רישיון: {b.license_he}</div>
+              <div className="muted" style={{ fontSize: 12 }}>עד {b.slots} תמונות רפרנס בכל פריים · {b.speed_he} · הורדה של כ־{b.total_gb}GB</div>
+              <details>
+                <summary className="muted" style={{ fontSize: 12 }}>קבצים ({b.models.length}{b.custom_nodes.length ? " + תוסף ComfyUI" : ""})</summary>
+                <ul className="ltr mono" style={{ fontSize: 11 }}>
+                  {b.models.map((m: any) => <li key={m.file}>models/{m.folder}/{m.file} — {(m.size / 1e9).toFixed(2)}GB</li>)}
+                  {b.custom_nodes.map((n: any) => <li key={n.name}>custom_nodes/{n.name} @ {n.commit.slice(0, 7)} (+ pip {n.pip})</li>)}
+                </ul>
+              </details>
+              <div className="row" style={{ marginTop: 4, flexWrap: "wrap" }}>
+                {b.workflow_id ? (
+                  b.status?.ok ? <span className="badge b-approved">מחובר ומוכן</span>
+                    : <span className="note" style={{ margin: 0 }}>
+                        נוסף לאולפן, אבל ComfyUI {b.status?.kind === "unreachable" || b.status?.error ? "לא זמין כרגע" : "עוד לא מוצא את כל הקבצים"}
+                        {b.status?.missing_models?.length ? ` (חסרים ${b.status.missing_models.length} קבצים — הרץ את Install-Characters.command)` : ""}
+                        {b.status?.missing_nodes?.length ? " (חסר תוסף ComfyUI-GGUF — הרץ את Install-Characters.command והפעל מחדש את ComfyUI)" : ""}
+                      </span>
+                ) : (
+                  <button className="primary" onClick={async () => {
+                    const r = await run(api.post(`/api/workflows/builtin/${b.key}`, {}), "נוסף לאולפן");
+                    if (r) { setList(null); load(); onAdded(); }
+                  }}>הוסף לאולפן</button>
+                )}
+                {b.workflow_id && <button className="small" onClick={() => { setList(null); load(); }}>בדוק שוב</button>}
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function Compare({ pid, doc, gen, engineOk, tick }: any) {
+  const [data, setData] = useState<any>(null);
+  useEffect(() => { api.get(`/api/projects/${pid}/lookbook/compare`).then(setData).catch(() => setData(null)); }, [pid, tick]);
+  if (!data) return null;
+  const chars = data.characters.filter((c: any) => c.frames.length);
+  if (!chars.length) return null;
+  const assets = doc.assets || [];
+  const src = (id?: string) => { const a = assets.find((x: any) => x.id === id); return a ? fileUrl(pid, a.thumb || a.path) : null; };
+  return (
+    <section className="col" data-compare>
+      <h3 style={{ margin: 0 }}>השוואת דמויות — האם זו אותה דמות בכל שוט?</h3>
+      <div className="muted" style={{ fontSize: 12 }}>
+        מימין התמונה המאושרת של הדמות, ולידה כל פריים שהיא מופיעה בו.
+        {data.vision ? ` הציון (0–10) נותן המודל המקומי, שמשווה את שתי התמונות. מתחת ל־${data.min_identity} הפריים נוצר שוב אוטומטית (עד 3 ניסיונות), והגרסה הכי דומה נבחרת.` : ` ${data.vision_why}.`}
+      </div>
+      {chars.map((c: any) => {
+        const weak = c.frames.filter((f: any) => f.score != null && f.score < data.min_identity);
+        return (
+          <div key={c.item_id} className="panel" data-compare-char={c.name}>
+            <div className="row" style={{ alignItems: "flex-start", flexWrap: "wrap", gap: 10 }}>
+              <div className="cmp-cell cmp-ref">
+                {src(c.asset_id) ? <img src={src(c.asset_id)!} alt={c.name} /> : <div className="look-empty">אין תמונה</div>}
+                <b>{c.name}</b>
+                <span className={`badge ${c.approved ? "b-approved" : ""}`}>{c.approved ? "מאושר — זה הרפרנס" : "עוד לא אושר"}</span>
+              </div>
+              {c.frames.map((f: any) => (
+                <div key={f.frame_id} className="cmp-cell">
+                  {src(f.asset_id) ? <img src={src(f.asset_id)!} alt={f.name} /> : <div className="look-empty">אין פריים</div>}
+                  <span>{f.shot_id}</span>
+                  {f.score != null
+                    ? <span className={`badge ${f.score >= data.min_identity ? "b-approved" : "b-failed"}`} title={f.differences_he}>{f.score}/10</span>
+                    : <span className="muted" style={{ fontSize: 11 }}>{f.why || "לא נבדק"}</span>}
+                  {!f.used_ref && f.asset_id && <span className="muted" style={{ fontSize: 11 }}>נוצר בלי התמונה של הדמות</span>}
+                </div>
+              ))}
+            </div>
+            {!c.approved && <div className="note">אשר קודם את התמונה של {c.name} (בכרטיס הדמות), ואז צור את הפריימים, כדי שכולם ייצאו מאותה תמונה.</div>}
+            <div className="row" style={{ marginTop: 6, flexWrap: "wrap" }}>
+              {weak.length > 0 && (
+                <button className="primary" disabled={!engineOk} onClick={() => gen(weak.map((f: any) => f.frame_id), true)}>
+                  צור מחדש {weak.length} פריימים שלא תואמים
+                </button>
+              )}
+              <button disabled={!engineOk || !c.approved} onClick={() => gen(c.frames.filter((f: any) => !f.used_ref).map((f: any) => f.frame_id), true)}>
+                צור מחדש פריימים שנוצרו בלי התמונה שלה ({c.frames.filter((f: any) => !f.used_ref).length})
+              </button>
+            </div>
+          </div>
+        );
+      })}
+    </section>
+  );
+}
+
 export default function LookTab({ pid, doc, reload }: TabProps) {
   const items: any[] = doc.lookbook || [];
   const [engines, setEngines] = useState<any[]>([]);
   const [eng, setEng] = useState("");
   const [useLlm, setUseLlm] = useState(true);
   const [msg, setMsg] = useState("");
+  const [engTick, setEngTick] = useState(0);
   useEffect(() => {
     api.get("/api/lookbook/engines").then((r) => {
       setEngines(r.engines);
       const real = r.engines.find((e: any) => e.id !== "demo");
-      setEng((x) => x || (real ? `${real.id}|${real.workflow_id || ""}` : ""));
+      setEng((x) => (x && !x.startsWith("demo") ? x : real ? `${real.id}|${real.workflow_id || ""}` : x));
     });
-  }, []);
+  }, [engTick]);
   const [jobs, reloadJobs] = usePoll(() => api.get(`/api/jobs?project_id=${pid}`), 2000, [pid]);
   const lj = (jobs?.jobs || []).filter((j: any) => j.type === "look_image");
   const done = lj.filter((j: any) => j.status === "succeeded").length;
@@ -165,6 +304,18 @@ export default function LookTab({ pid, doc, reload }: TabProps) {
         </div>
         {msg && <div className="muted" style={{ marginTop: 4 }}>{msg}</div>}
       </div>
+      <CharacterEngines onAdded={() => setEngTick((t) => t + 1)} />
+      {(() => {
+        const chars = items.filter((i) => i.kind === "character");
+        const notOk = chars.filter((i) => !i.approved);
+        const framesLeft = items.some((i) => i.kind === "frame" && !(i.images || []).length);
+        return chars.length > 0 && notOk.length > 0 && framesLeft ? (
+          <div className="note" data-approve-first>
+            כדי שהדמויות ייראו זהות בכל שוט: צור תמונה לכל דמות, בחר את הגרסה הטובה ולחץ ״אשר את המראה״, ורק אחר כך צור את הפריימים.
+            עוד לא אושרו: {notOk.map((i) => i.name).join(", ")}.
+          </div>
+        ) : null;
+      })()}
       {!items.length && <Empty>אין עדיין כרטיסים. תכנן קליפ (כתוב למפיק ״תכנן קליפ של 20 שניות…״) ואז לחץ ״עדכן כרטיסים מהתוכנית״.</Empty>}
       {SECTIONS.map(([kind, title, hint]) => {
         const list = items.filter((i) => i.kind === kind);
@@ -184,6 +335,7 @@ export default function LookTab({ pid, doc, reload }: TabProps) {
           </section>
         );
       })}
+      <Compare pid={pid} doc={doc} gen={gen} engineOk={!!eid} tick={`${done}|${doc.version || ""}|${items.filter((i) => i.approved).length}`} />
     </div>
   );
 }

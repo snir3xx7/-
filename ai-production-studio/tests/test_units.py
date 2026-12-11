@@ -8,7 +8,7 @@ from pathlib import Path
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from backend import orchestrator, tools  # noqa: E402
+from backend import builtin_wf, comfy, orchestrator, tools  # noqa: E402
 
 FFMPEG7 = """Filters:
   T.. = Timeline support
@@ -46,6 +46,38 @@ class Units(unittest.TestCase):
                                   constraints="אחד")
         self.assertEqual([a["text"] for a in b.assumptions], ["משך: 10 שניות", "24fps", "ok"])
         self.assertEqual(b.constraints, ["אחד"])
+
+
+class BuiltinWorkflowTests(unittest.TestCase):
+    def test_mapping_matches_suggestion_and_prune(self):
+        for key, b in builtin_wf.BUILTIN.items():
+            api = builtin_wf.load_api(key)
+            sug = comfy.suggest_mapping(api)
+            for k in ("prompt", "seed", "width", "height", "image", "image2", "image3"):
+                self.assertEqual(sug.get(k), b["mapping"][k], (key, k))
+            for v in b["mapping"].values():
+                self.assertIn(v["field"], api[v["node"]]["inputs"], (key, v))
+            one = comfy.apply_mapping(api, b["mapping"], {"prompt": "x", "image": "a.png"}, prune_unset=True)
+            loads = [k for k, n in one.items() if n["class_type"] == "LoadImage"]
+            self.assertEqual(loads, [b["mapping"]["image"]["node"]])
+            gone = {b["mapping"][k]["node"] for k in ("image2", "image3", "image4") if k in b["mapping"]}
+            for n in one.values():
+                for v in n["inputs"].values():
+                    self.assertFalse(isinstance(v, list) and len(v) == 2 and str(v[0]) in gone)
+            # without prune nothing is removed
+            full = comfy.apply_mapping(api, b["mapping"], {"prompt": "x"})
+            self.assertEqual(len(full), len(api))
+            self.assertEqual(sum(m["size"] for m in b["models"]) > 30e9, True)
+
+    def test_installer_lists_the_same_files(self):
+        sh = (Path(__file__).resolve().parent.parent / "Install-Characters.command").read_text()
+        sh = sh.replace("$HF", builtin_wf.HF)
+        for b in builtin_wf.BUILTIN.values():
+            for m in b["models"]:
+                self.assertIn(f'"{m["folder"]}|{m["file"]}|{m["size"]}|{m["url"]}"', sh, m["file"])
+            for n in b["custom_nodes"]:
+                self.assertIn(n["commit"], sh)
+                self.assertIn(n["pip"], sh)
 
 
 if __name__ == "__main__":

@@ -594,6 +594,9 @@ def _look_stage(pid, doc, prod, mode, engine, goto):
         js = [jobs.get(j) for j in look["jobs"]]
         if any(j and j["status"] in ACTIVE for j in js):
             return
+        # identity retries are new jobs: wait for them too, so the closest version is the one approved
+        if any(j["type"] == "look_image" and j["status"] in ACTIVE for j in jobs.list_jobs(pid)):
+            return
         look["failed"] = look.get("failed", 0) + sum(1 for j in js if j and j["status"] in ("failed", "cancelled"))
     auto_ok = mode == "auto" and look["engine"]["id"] != "demo"
     if look["phase"] == 1 and auto_ok:
@@ -634,6 +637,9 @@ def _look_stage(pid, doc, prod, mode, engine, goto):
         projects.mutate(pid, m_fr, "לוק: פריימים אושרו אוטומטית כתמונות פתיחה", "producer")
         if res["n"]:
             note = f"; {res['n']} פריימים אושרו אוטומטית כתמונת פתיחה לשוט"
+    low = lookbook.identity_low(projects.get(pid))
+    if low:
+        note += "; זהות דמות נמוכה ב: " + ", ".join(low[:6]) + " — כדאי להשוות בטאב ״לוק ויזואלי״"
     sm = lookbook.summary(projects.get(pid))
     pics = sum(v["with_image"] for v in sm.values())
     goto("concept", f"לוק ויזואלי מוכן: {pics} תמונות ({look['engine']['label']})" + note +

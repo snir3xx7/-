@@ -17,7 +17,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
-STATE = {"prompts": {}, "submitted": 0, "fail_next": 0, "delay": 1.5, "scale": 1.0}
+STATE = {"prompts": {}, "submitted": 0, "fail_next": 0, "delay": 1.5, "scale": 1.0, "last": None, "uploads": 0}
 OUT = Path(sys.argv[2] if len(sys.argv) > 2 else "/tmp/mock_comfy_out")
 OUT.mkdir(parents=True, exist_ok=True)
 
@@ -28,6 +28,32 @@ OBJECT_INFO = {
     "EmptyLatentVideo": {"input": {"required": {"width": ["INT"], "height": ["INT"], "length": ["INT"]}}},
     "LoadImage": {"input": {"required": {"image": [["ref.png"]]}}},
     "SaveVideo": {"input": {"required": {"filename_prefix": ["STRING"]}}},
+    # the two ready-made "identical characters" image workflows
+    "UnetLoaderGGUF": {"input": {"required": {"unet_name": [["qwen-image-edit-2511-Q6_K.gguf"]]}}},
+    "UNETLoader": {"input": {"required": {"unet_name": [["qwen_image_2.1_turbo_bf16.safetensors"]],
+                                          "weight_dtype": [["default"]]}}},
+    "CLIPLoader": {"input": {"required": {"clip_name": [["qwen_2.5_vl_7b.safetensors", "qwen3vl_8b_bf16.safetensors"]],
+                                          "type": [["qwen_image"]]}}},
+    "VAELoader": {"input": {"required": {"vae_name": [["qwen_image_vae.safetensors",
+                                                       "qwen_image_2.1_vae_bf16.safetensors"]]}}},
+    "ModelSamplingAuraFlow": {"input": {"required": {"model": ["MODEL"], "shift": ["FLOAT"]}}},
+    "LoraLoaderModelOnly": {"input": {"required": {"model": ["MODEL"], "lora_name": [[
+        "Qwen-Image-Edit-2511-Lightning-4steps-V1.0-bf16.safetensors"]], "strength_model": ["FLOAT"]}}},
+    "TextEncodeQwenImageEditPlus": {"input": {"required": {"clip": ["CLIP"], "prompt": ["STRING"]},
+                                              "optional": {"vae": ["VAE"], "image1": ["IMAGE"], "image2": ["IMAGE"],
+                                                           "image3": ["IMAGE"]}}},
+    "TextEncodeQwenImage21": {"input": {"required": {"clip": ["CLIP"], "prompt": ["STRING"],
+                                                     "negative_prompt": ["STRING"], "vae": ["VAE"]}}},
+    "FluxKontextMultiReferenceLatentMethod": {"input": {"required": {"conditioning": ["CONDITIONING"]}}},
+    "EmptySD3LatentImage": {"input": {"required": {"width": ["INT"], "height": ["INT"]}}},
+    "EmptyLatentImage": {"input": {"required": {"width": ["INT"], "height": ["INT"]}}},
+    "ManualSigmas": {"input": {"required": {"sigmas": ["STRING"]}}},
+    "KSamplerSelect": {"input": {"required": {"sampler_name": [["euler"]]}}},
+    "RandomNoise": {"input": {"required": {"noise_seed": ["INT"]}}},
+    "CFGGuider": {"input": {"required": {"cfg": ["FLOAT"]}}},
+    "SamplerCustomAdvanced": {"input": {"required": {}}},
+    "VAEDecode": {"input": {"required": {}}},
+    "SaveImage": {"input": {"required": {"filename_prefix": ["STRING"]}}},
 }
 
 
@@ -45,6 +71,13 @@ def render(pid, wf):
         if "width" in ins:
             w, h = ins["width"], ins["height"]
             frames = ins.get("length", frames)
+    if any(n.get("class_type") == "SaveImage" for n in wf.values()):
+        name = f"mock_{pid[:8]}.png"
+        subprocess.run(["ffmpeg", "-y", "-v", "error", "-f", "lavfi", "-i", f"testsrc2=s={int(w or 512)}x{int(h or 512)}",
+                        "-frames:v", "1", str(OUT / name)], check=True)
+        STATE["prompts"][pid]["outputs"] = {"16": {"images": [{"filename": name, "subfolder": "", "type": "output"}]}}
+        STATE["prompts"][pid]["status"] = {"status_str": "success", "completed": True, "messages": []}
+        return
     w, h = int(int(w or 640) * STATE["scale"]) // 2 * 2, int(int(h or 360) * STATE["scale"]) // 2 * 2
     name = f"mock_{pid[:8]}.mp4"
     subprocess.run(["ffmpeg", "-y", "-v", "error", "-f", "lavfi", "-i",
@@ -93,7 +126,8 @@ class H(BaseHTTPRequestHandler):
             self.wfile.write(b)
             return
         if u.path == "/mock/state":
-            return self._json({"submitted": STATE["submitted"], "prompts": list(STATE["prompts"].keys())})
+            return self._json({"submitted": STATE["submitted"], "prompts": list(STATE["prompts"].keys()),
+                               "last": STATE["last"], "uploads": STATE["uploads"]})
         self._json({"error": "not found"}, 404)
 
     def do_POST(self):
@@ -109,12 +143,14 @@ class H(BaseHTTPRequestHandler):
                                                  f"Cannot execute because node {node['class_type']} does not exist."},
                                        "node_errors": {}}, 400)
             STATE["submitted"] += 1
+            STATE["last"] = wf
             pid = str(uuid.uuid4())
             STATE["prompts"][pid] = {}
             threading.Thread(target=render, args=(pid, wf), daemon=True).start()
             return self._json({"prompt_id": pid, "number": STATE["submitted"], "node_errors": {}})
         if u.path == "/upload/image":
-            return self._json({"name": "ref.png", "subfolder": "", "type": "input"})
+            STATE["uploads"] += 1
+            return self._json({"name": f"ref_{STATE['uploads']}.png", "subfolder": "", "type": "input"})
         if u.path in ("/interrupt", "/queue"):
             return self._json({})
         if u.path == "/mock/config":

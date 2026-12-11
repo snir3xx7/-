@@ -9,7 +9,8 @@ import re
 import sys
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-STATE = {"calls": 0, "invalid_next": 0, "last_user": "", "reject_json_object": False, "images": 0}
+STATE = {"calls": 0, "invalid_next": 0, "last_user": "", "reject_json_object": False, "images": 0,
+         "identity_scores": [], "identity_calls": 0}
 
 
 def answer(system: str, user: str) -> dict:
@@ -25,6 +26,10 @@ def answer(system: str, user: str) -> dict:
         if "משהו" in msg:
             return {"action": "ask", "question": "MOCK: לאיזה שוט התכוונת?"}
         return {"action": "none"}
+    if "compare a character reference picture" in system:
+        STATE["identity_calls"] += 1
+        sc = STATE["identity_scores"].pop(0) if STATE["identity_scores"] else 9
+        return {"present": sc > 0, "score": sc, "differences_he": "" if sc >= 7 else "MOCK: שיער אחר"}
     if "rate single video frames" in system:
         return {"score": 7, "why_he": "MOCK: קומפוזיציה ברורה", "tags": ["mock"]}
     if '"BriefOut"' in system or "title\": \"BriefOut" in system:
@@ -117,7 +122,8 @@ class H(BaseHTTPRequestHandler):
             STATE["invalid_next"] -= 1
             content = '{"oops": true}'
         elif body.get("response_format") or "Return JSON" in system:
-            content = json.dumps(answer(system, user if isinstance(user, str) else ""), ensure_ascii=False)
+            ut = user if isinstance(user, str) else " ".join(p.get("text", "") for p in user if p.get("type") == "text")
+            content = json.dumps(answer(system, ut), ensure_ascii=False)
         else:
             content = "MOCK: תשובת מודל מקומי מדומה"
         self._json({"choices": [{"message": {"role": "assistant", "content": content}}]})

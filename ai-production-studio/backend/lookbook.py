@@ -11,7 +11,7 @@ import re
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
-from . import comfy, config, db, jobs, media, mlx_adapter, planner, projects, tools
+from . import comfy, config, db, jobs, llm, media, mlx_adapter, planner, projects, security, tools
 
 KINDS = ("character", "location", "prop", "frame")
 KIND_HE = {"character": "דמות", "location": "לוקיישן", "prop": "אביזר", "frame": "פריים לשוט"}
@@ -32,12 +32,17 @@ def _is_image_workflow(wf: Dict[str, Any]) -> bool:
     return any(c in ("saveimage", "previewimage") for c in classes)
 
 
+def _slots(wf: Dict[str, Any]) -> int:
+    return sum(1 for k in comfy.IMAGE_KEYS if k in (wf.get("mapping") or {}))
+
+
 def image_workflows() -> List[Dict[str, Any]]:
     out = []
     for r in db.q("SELECT id, name, data FROM workflows ORDER BY id"):
         wf = db.jload(r["data"], {})
         if _is_image_workflow(wf):
-            out.append({"id": r["id"], "name": r["name"], "uses_image": "image" in (wf.get("mapping") or {})})
+            out.append({"id": r["id"], "name": r["name"], "uses_image": "image" in (wf.get("mapping") or {}),
+                        "slots": _slots(wf), "builtin": wf.get("builtin")})
     return out
 
 
@@ -48,9 +53,10 @@ def engines() -> List[Dict[str, Any]]:
     cmd = m.get("command") or ""
     if cmd and os.path.isfile(cmd) and os.access(cmd, os.X_OK):
         res.append({"id": "mlx", "label": ENGINE_HE["mlx"], "model": m.get("model") or ""})
-    for w in image_workflows():
-        res.append({"id": "comfyui", "label": f"ComfyUI · {w['name']}", "workflow_id": w["id"],
-                    "uses_image": w["uses_image"]})
+    for w in sorted(image_workflows(), key=lambda w: -w["slots"]):
+        res.append({"id": "comfyui", "label": f"ComfyUI · {w['name']}" +
+                    (f" (עד {w['slots']} תמונות רפרנס)" if w["slots"] else ""), "workflow_id": w["id"],
+                    "uses_image": w["uses_image"], "slots": w["slots"], "builtin": w["builtin"]})
     res.append({"id": "demo", "label": ENGINE_HE["demo"]})
     return res
 
@@ -61,8 +67,8 @@ def pick_engine(prod_engine: str = "") -> Optional[Dict[str, Any]]:
     if prod_engine == "demo":
         return next(e for e in es if e["id"] == "demo")
     real = [e for e in es if e["id"] != "demo"]
-    if prod_engine == "comfyui":
-        real.sort(key=lambda e: e["id"] != "comfyui")
+    # an engine that takes reference pictures keeps characters identical: it always comes first
+    real.sort(key=lambda e: (-(e.get("slots") or 0), e["id"] != "comfyui" if prod_engine == "comfyui" else 0))
     return real[0] if real else None
 
 
@@ -204,11 +210,68 @@ def _look_of(doc: Dict[str, Any], kind: str, ref: str) -> Optional[Dict[str, Any
     return next((i for i in doc.get("lookbook", []) if i["kind"] == kind and i.get("ref") == ref), None)
 
 
-def prompt_for(doc: Dict[str, Any], it: Dict[str, Any]) -> str:
-    style = (doc["brief"].get("style_en") or "").strip()
-    tail = (" " + style + ".") if style else ""
+def _picked(doc: Dict[str, Any], li: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+    """The picture that stands for a card: the approved one, else the current choice."""
+    if not li or not li.get("selected"):
+        return None
+    return next((x for x in doc.get("assets", []) if x["id"] == li["selected"] and x["type"] == "image"), None)
+
+
+def refs_for(doc: Dict[str, Any], it: Dict[str, Any], slots: int) -> List[Dict[str, Any]]:
+    """Reference pictures for one card, in priority order: for a shot frame the characters in it, then its
+    location, then its props; for a character the photos the user uploaded of that person/object."""
+    if slots <= 0:
+        return []
+    out: List[Dict[str, Any]] = []
+    if it["kind"] == "character":
+        ch = next((c for c in doc.get("characters", []) if c["id"] == it.get("ref")), None)
+        for rid in (ch or {}).get("ref_ids") or []:
+            r = next((x for x in doc.get("references", []) if x["id"] == rid), None)
+            a = r and next((x for x in doc.get("assets", []) if x["id"] == r.get("asset_id") and x["type"] == "image"),
+                           None)
+            if a:
+                out.append({"role": "photo", "name": it["name"], "asset": a, "item_id": None, "approved": True})
+        return out[:slots]
+    if it["kind"] != "frame":
+        return []
+    shot = next((s for s in doc.get("shots", []) if s["id"] == it.get("ref")), None)
+    if not shot:
+        return []
+    for cid in shot.get("character_ids") or []:
+        li = _look_of(doc, "character", cid)
+        a = _picked(doc, li)
+        if a:
+            out.append({"role": "character", "name": li["name"], "asset": a, "item_id": li["id"],
+                        "approved": bool(li.get("approved")), "ref": cid})
+    # one place per frame: the location tied most specifically to this shot (a card with no shots covers all)
+    locs = sorted((li for li in doc.get("lookbook", []) if li["kind"] == "location"
+                   and shot["id"] in (li.get("shots") or []) and _picked(doc, li)),
+                  key=lambda li: (not li.get("approved"), len(li.get("shots") or []), not li.get("ref")))
+    for li in locs[:1] + [li for li in doc.get("lookbook", []) if li["kind"] == "prop"
+                          and shot["id"] in (li.get("shots") or [])]:
+        a = _picked(doc, li)
+        if a:
+            out.append({"role": li["kind"], "name": li["name"], "asset": a, "item_id": li["id"],
+                        "approved": bool(li.get("approved"))})
+    return out[:slots]
+
+
+def _tag(k: int, style: str) -> str:
+    return f"<image{k}>" if style == "tag" else f"Picture {k}"
+
+
+def prompt_for(doc: Dict[str, Any], it: Dict[str, Any], refs: Optional[List[Dict[str, Any]]] = None,
+               style: str = "picture") -> str:
+    refs = refs or []
+    style_en = (doc["brief"].get("style_en") or "").strip()
+    tail = (" " + style_en + ".") if style_en else ""
     desc = (it.get("prompt_en") or it.get("description") or it.get("name") or "").strip().rstrip(".")
     if it["kind"] == "character":
+        if refs:
+            t = _tag(1, style)
+            return (f"Character reference sheet of the person in {t}: keep exactly the same face, hair, age and body "
+                    f"as in {t}. {desc}. Full body, front view, plain neutral background, soft even studio light, "
+                    f"sharp detail, photorealistic, no text.{tail}")
         return (f"Character design reference: {desc}. Full body, front view, plain neutral background, "
                 f"soft even studio light, sharp detail, no text.{tail}")
     if it["kind"] == "location":
@@ -218,6 +281,32 @@ def prompt_for(doc: Dict[str, Any], it: Dict[str, Any]) -> str:
     shot = next((s for s in doc.get("shots", []) if s["id"] == it.get("ref")), None)
     if not shot:
         return desc
+    if refs:
+        # identity comes from the pictures: describing the face in words makes the model redraw it, so the
+        # characters with a picture are named and pointed at, never re-described
+        lines = []
+        for k, r in enumerate(refs, 1):
+            t = _tag(k, style)
+            if r["role"] == "character":
+                lines.append(f"{r['name']} is the person in {t}: keep exactly the same face, hair, age, body and "
+                             f"clothes as in {t}.")
+            elif r["role"] == "location":
+                lines.append(f"The place is the location shown in {t}.")
+            else:
+                lines.append(f"The {r['name']} is exactly the object in {t}.")
+        parts = planner.build_prompt(doc, shot)["parts"]
+        has_loc = any(r["role"] == "location" for r in refs)
+        with_pic = {r.get("ref") for r in refs if r["role"] == "character"}
+        others = []
+        for cid in shot.get("character_ids") or []:
+            li = _look_of(doc, "character", cid)
+            if cid not in with_pic and li and li.get("prompt_en"):
+                others.append(f"{li['name']}: {li['prompt_en']}")
+        scene = [it["prompt_en"]] if it.get("edited") and it.get("prompt_en") else [
+            parts.get("action"), None if has_loc else parts.get("environment"), parts.get("composition"),
+            parts.get("camera"), parts.get("lighting"), parts.get("color")]
+        body = ". ".join(x.strip().rstrip(".") for x in scene + others if x)
+        return " ".join(lines) + " Scene: " + body + ". Single cinematic film still, photorealistic, no text." + tail
     base = (it.get("prompt_en") if it.get("edited") and it.get("prompt_en") else
             (shot.get("prompt") or {}).get("main") or planner.build_prompt(doc, shot)["main"])
     extra = []
@@ -230,6 +319,90 @@ def prompt_for(doc: Dict[str, Any], it: Dict[str, Any]) -> str:
             extra.append(li["prompt_en"])
     return (base.rstrip(".") + ". " + ("; ".join(extra) + ". " if extra else "") +
             "Single film still, storyboard keyframe, no text." + tail)
+
+
+# ---------------------------------------------------------------- identity check (same person in every shot)
+
+ID_SYS = ("You compare a character reference picture with a film frame. Image 1 is the approved reference of the "
+          "character. Image 2 is a new frame. Return ONLY JSON: {\"present\": true|false, \"score\": 0-10, "
+          "\"differences_he\": \"...\"}. score = how surely the character in image 2 is the same person as in image 1, "
+          "judging face, hair, age, body and clothes: 10 identical, 8 clearly the same, 6 similar but changed, "
+          "4 doubtful, 0 a different person or not in the frame. differences_he: a short Hebrew list of the visible "
+          "differences (empty if none). Judge only what you see.")
+
+
+def vision_ready() -> Tuple[bool, str]:
+    s = config.load_settings()["llm"]
+    if not s.get("enabled") or not s.get("model"):
+        return False, "אין מודל מקומי מחובר — הזהות לא נבדקה (אפשר להשוות בעין בטאב)"
+    if not s.get("vision"):
+        return False, "המודל המחובר לא מקבל תמונות — הזהות לא נבדקה (אפשר להשוות בעין בטאב)"
+    return True, ""
+
+
+def identity_check(pid: str, frame: Path, refs: List[Dict[str, Any]], log) -> Dict[str, Any]:
+    chars = [r for r in refs if r["role"] == "character"]
+    if not chars:
+        return {"checked": False, "why": "אין דמות עם תמונה בשוט"}
+    ok, why = vision_ready()
+    if not ok:
+        return {"checked": False, "why": why}
+    per = []
+    for r in chars:
+        try:
+            o = llm.chat_json(ID_SYS, f"Character: {r['name']}. Is the same person in image 2?",
+                              images=[projects.asset_path(pid, r["asset"]), frame], actor="agent:qc")
+            sc = max(0, min(10, int(round(float(o.get("score", 0))))))
+            per.append({"item_id": r["item_id"], "name": r["name"], "score": sc,
+                        "present": bool(o.get("present", sc > 0)),
+                        "differences_he": str(o.get("differences_he") or "")[:300]})
+            log(f"בדיקת זהות: {r['name']} — {sc}/10" + (f" ({per[-1]['differences_he']})" if per[-1]["differences_he"]
+                                                        else ""))
+        except Exception as e:  # noqa: BLE001
+            return {"checked": False, "why": f"בדיקת הזהות נכשלה: {str(e)[:160]}"}
+    return {"checked": True, "per": per, "min": min(p["score"] for p in per)}
+
+
+def identity_low(doc: Dict[str, Any]) -> List[str]:
+    """Frames whose chosen picture scored under the bar (names for a note)."""
+    bar = int((config.load_settings().get("look") or {}).get("min_identity", 7))
+    out = []
+    for it in doc.get("lookbook", []):
+        if it["kind"] != "frame":
+            continue
+        im = next((x for x in it.get("images") or [] if x["asset_id"] == it.get("selected")), None)
+        idn = (im or {}).get("identity") or {}
+        if idn.get("checked") and idn["min"] < bar:
+            out.append(f"{it['name']} ({idn['min']}/10)")
+    return out
+
+
+def compare(doc: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """For each character: its picture and every frame it appears in, with the identity score of that frame."""
+    out = []
+    for ch in (i for i in doc.get("lookbook", []) if i["kind"] == "character"):
+        rows = []
+        for fr in (i for i in doc.get("lookbook", []) if i["kind"] == "frame"):
+            shot = next((s for s in doc.get("shots", []) if s["id"] == fr.get("ref")), None)
+            if not shot or ch.get("ref") not in (shot.get("character_ids") or []):
+                continue
+            im = next((x for x in fr.get("images") or [] if x["asset_id"] == fr.get("selected")), None)
+            idn = (im or {}).get("identity") or {}
+            per = next((x for x in idn.get("per") or [] if x.get("item_id") == ch["id"]), None)
+            used = any(r.get("item_id") == ch["id"] for r in ((im or {}).get("settings") or {}).get("refs") or [])
+            rows.append({"frame_id": fr["id"], "shot_id": shot["id"], "name": fr["name"],
+                         "asset_id": (im or {}).get("asset_id"), "approved": bool(fr.get("approved")),
+                         "used_ref": used, "score": per["score"] if per else None,
+                         "differences_he": per.get("differences_he") if per else "",
+                         "why": None if per else (idn.get("why") or ("" if im else "אין עדיין תמונה"))})
+        out.append({"item_id": ch["id"], "name": ch["name"], "asset_id": ch.get("selected"),
+                    "approved": bool(ch.get("approved")), "frames": rows})
+    return out
+
+
+def _score(im: Dict[str, Any]) -> float:
+    idn = im.get("identity") or {}
+    return idn["min"] if idn.get("checked") else -1
 
 
 # ---------------------------------------------------------------- generation job
@@ -266,7 +439,11 @@ def h_look_image(job, ctx):
         return {"asset_id": prev["asset_id"]}
     engine = p["engine"]
     w, h = size_for(doc, it["kind"])
-    prompt = prompt_for(doc, it)
+    wf_row = db.q1("SELECT * FROM workflows WHERE id=?", (p.get("workflow_id"),)) if engine == "comfyui" else None
+    wf = db.jload(wf_row["data"], {}) if wf_row else {}
+    refs = refs_for(doc, it, _slots(wf)) if wf else []
+    style = wf.get("ref_style") or "picture"
+    prompt = prompt_for(doc, it, refs, style)
     seed = p.get("seed") or it.get("seed") or comfy.random_seed()
     out_dir = projects.assets_dir(pid, "look")
     stem = f"{it['kind']}_{(it.get('ref') or it['id'])}_{db.new_id('')[-6:]}"
@@ -282,32 +459,39 @@ def h_look_image(job, ctx):
         origin = "mlx-still"
         settings["model"] = mlx_adapter.configured().get("model")
     elif engine == "comfyui":
-        row = db.q1("SELECT * FROM workflows WHERE id=?", (p.get("workflow_id"),))
+        row = wf_row
         if not row:
             raise tools.ToolError("workflow התמונה של ComfyUI לא נמצא", "not_configured")
-        wf = db.jload(row["data"], {})
         if not _is_image_workflow(wf):
             raise tools.ToolError("ה־workflow שנבחר אינו workflow של תמונה", "bad_input")
         mapping = wf.get("mapping") or {}
         values: Dict[str, Any] = {"prompt": prompt, "seed": seed, "width": w, "height": h,
                                   "negative": "text, watermark, logo, deformed, extra limbs, blurry"}
-        if "image" in mapping and it["kind"] == "frame":
-            # keep the look: the approved picture of the shot's first character goes in as the image reference
+        if it["kind"] == "frame":
             shot = next((s for s in doc.get("shots", []) if s["id"] == it.get("ref")), {})
-            for cid in shot.get("character_ids") or []:
-                li = _look_of(doc, "character", cid)
-                a = li and li.get("approved") and next((x for x in doc["assets"] if x["id"] == li.get("selected")),
-                                                       None)
-                if a:
-                    values["image"] = comfy.upload_image(projects.asset_path(pid, a))
-                    settings["image_ref"] = li["id"]
-                    break
+            pictured = {r.get("ref") for r in refs if r["role"] == "character"}
+            missing = [(_look_of(doc, "character", c) or {}).get("name") or c for c in shot.get("character_ids") or []
+                       if c not in pictured]
+            if missing:
+                ctx.log("אזהרה: אין עדיין תמונה ל" + ", ".join(missing) +
+                        " — הדמות תצויר לפי תיאור בלבד ועלולה להיראות אחרת בשוטים שונים")
+                settings["refs_missing"] = missing
+        settings["refs"] = []
+        if not job.get("external_id"):
+            for k, r in zip(comfy.IMAGE_KEYS, refs):
+                values[k] = comfy.upload_image(projects.asset_path(pid, r["asset"]))
+                settings["refs"].append({"role": r["role"], "name": r["name"], "asset_id": r["asset"]["id"],
+                                         "item_id": r["item_id"], "approved": r["approved"]})
+                ctx.log(f"תמונת רפרנס {k}: {r['name']} ({KIND_HE.get(r['role'], 'תמונה שהעלית')})"
+                        + ("" if r["approved"] else " — עוד לא אושרה"))
         settings["workflow"] = row["name"]
         if not job.get("external_id"):
-            v = comfy.validate(wf["api"])
+            ready = comfy.apply_mapping(wf["api"], mapping, values, prune_unset=True)
+            v = comfy.validate(ready)
             if not v["ok"]:
                 raise comfy.ComfyError(f"אימות נכשל: {v}", "missing_node" if v["missing_nodes"] else "missing_model")
-            prompt_id = comfy.submit(comfy.apply_mapping(wf["api"], mapping, values), comfy.new_client_id())
+            prompt_id = comfy.submit(ready, comfy.new_client_id())
+            ctx.set_partial({"refs": settings["refs"]})
             ctx.set_external(prompt_id)
         else:
             prompt_id = job["external_id"]
@@ -318,6 +502,9 @@ def h_look_image(job, ctx):
             raise comfy.ComfyError("ה־workflow הסתיים בלי תמונה", "render_failed")
         main = comfy.download(outs[0], out_dir)
         origin = "comfyui"
+        if job.get("external_id") and not settings["refs"]:
+            r0 = job.get("result")
+            settings["refs"] = ((db.jload(r0, {}) if isinstance(r0, str) else r0) or {}).get("refs") or []
     else:
         raise tools.ToolError("מנוע תמונה לא מוכר", "not_configured")
     meta = media.probe(main)
@@ -329,6 +516,11 @@ def h_look_image(job, ctx):
         thumb_rel = str(th.relative_to(projects.project_dir(pid)))
     except Exception:  # noqa: BLE001
         pass
+    identity = {"checked": False, "why": "אין דמות עם תמונה בשוט"}
+    if it["kind"] == "frame" and origin != "demo":
+        used = [dict(r, asset=next((a for a in doc["assets"] if a["id"] == r["asset_id"]), None))
+                for r in settings.get("refs") or [] if r["role"] == "character"]
+        identity = identity_check(pid, main, [u for u in used if u["asset"]], ctx.log)
     res: Dict[str, Any] = {}
 
     def mut(d):
@@ -341,13 +533,31 @@ def h_look_image(job, ctx):
             return
         li.setdefault("images", []).append({"asset_id": a["id"], "origin": origin, "engine": engine, "seed": seed,
                                             "prompt": prompt, "settings": settings, "job_id": job["id"],
+                                            "identity": identity, "attempt": int(p.get("attempt") or 1),
                                             "created": db.now()})
         if not li.get("approved"):
-            li["selected"] = a["id"]
+            # the best-matching version stands for the card (identity score, then the newest)
+            if identity.get("checked"):
+                best = max(li["images"], key=lambda im: (_score(im), im["created"]))
+                li["selected"] = best["asset_id"]
+            else:
+                li["selected"] = a["id"]
         li["seed"] = li.get("seed") or seed
         res["asset_id"] = a["id"]
     projects.mutate(pid, mut, f"לוק: {it['name']} ({origin})", "agent:visual")
-    return {"asset_id": res.get("asset_id"), "origin": origin}
+    out = {"asset_id": res.get("asset_id"), "origin": origin, "refs": settings.get("refs") or [],
+           "identity": identity}
+    lk = config.load_settings().get("look") or {}
+    att = int(p.get("attempt") or 1)
+    if identity.get("checked") and identity["min"] < int(lk.get("min_identity", 7)) \
+            and att < int(lk.get("max_attempts", 3)) and not p.get("no_retry"):
+        weak = ", ".join(f"{x['name']} {x['score']}/10" for x in identity["per"] if x["score"] < lk.get("min_identity", 7))
+        nxt = jobs.enqueue(pid, "look_image", f"לוק: {it['name']} — ניסיון {att + 1} (זהות)"[:120],
+                           {**p, "seed": comfy.random_seed(), "attempt": att + 1}, heavy=True, priority=4)
+        ctx.log(f"הדמות לא זהה מספיק ({weak}) — מייצר שוב (ניסיון {att + 1}), והגרסה הכי דומה תיבחר")
+        security.audit("agent:qc", "look.identity_retry", it["id"], {"min": identity["min"], "attempt": att + 1})
+        out["retry_job"] = nxt
+    return out
 
 
 def enqueue_missing(pid: str, engine: Dict[str, Any], *, item_ids: Optional[List[str]] = None,
