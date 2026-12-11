@@ -8,7 +8,7 @@ from pathlib import Path
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from backend import builtin_wf, comfy, media, orchestrator, tools  # noqa: E402
+from backend import builtin_wf, comfy, lookbook, media, orchestrator, tools  # noqa: E402
 
 FFMPEG7 = """Filters:
   T.. = Timeline support
@@ -116,6 +116,20 @@ class MacReportFixes(unittest.TestCase):
             subprocess.run(["ffmpeg", "-y", "-v", "error", "-f", "lavfi", "-i", src, "-frames:v", "1", str(f)],
                            check=True)
             self.assertEqual(bool(media.image_blank(f)), bad, src)
+
+    def test_one_beach_is_one_location(self):
+        b = [{"name": "חוף", "description_en": "sandy beach at sunset, calm sea"},
+             {"name": "החוף בשקיעה", "description_en": "beach with golden light"},
+             {"name": "קו המים", "description_en": "shoreline, waves at sunset"},
+             {"name": "בית קפה", "description_en": "small cafe interior"}]
+        self.assertEqual([lookbook.same_place(b[0], x) for x in b[1:]], [True, True, False])
+
+    def test_assumption_fields_in_hebrew(self):
+        a = orchestrator._as_assumption
+        self.assertEqual(a({"field": "audience", "value": "צופים"})["text"], "קהל: צופים")
+        self.assertEqual(a({"tone": "דרמטי"})["text"], "טון: דרמטי")
+        self.assertEqual(a("Audience: x")["text"], "קהל: x")
+        self.assertEqual(a("הערה: y")["text"], "הערה: y")
 
 
 if __name__ == "__main__":

@@ -136,6 +136,28 @@ def sync(doc: Dict[str, Any]) -> List[Dict[str, Any]]:
     return doc["lookbook"]
 
 
+_STOP = {"with", "from", "into", "over", "under", "near", "their", "there", "this", "that", "light", "lighting",
+         "view", "scene", "shot", "wide", "golden", "hour", "warm", "soft", "calm", "small", "large", "time",
+         "evening", "morning", "night", "sunset", "sunrise", "cinematic", "background"}
+_PLACE_SYN = {"shore": "beach", "shoreline": "beach", "seashore": "beach", "coast": "beach", "seaside": "beach",
+              "ocean": "sea", "waves": "sea", "water": "sea", "sand": "beach", "sandy": "beach"}
+
+
+def _place_words(p: Dict[str, Any]) -> set:
+    ws = re.findall(r"[a-z]{4,}", (p.get("description_en") or "").lower())
+    return {_PLACE_SYN.get(w, w) for w in ws if w not in _STOP}
+
+
+def same_place(a: Dict[str, Any], b: Dict[str, Any]) -> bool:
+    na, nb = (a.get("name") or "").strip(), (b.get("name") or "").strip()
+    if na and nb and (na in nb or nb in na):
+        return True
+    wa, wb = _place_words(a), _place_words(b)
+    if not wa or not wb:
+        return False
+    return len(wa & wb) / min(len(wa), len(wb)) >= 0.5
+
+
 def apply_llm(doc: Dict[str, Any], out: Dict[str, Any]) -> Dict[str, int]:
     """Characters/locations/props from the visual designer agent (already schema-checked)."""
     shots = doc.get("shots", [])
@@ -178,7 +200,12 @@ def apply_llm(doc: Dict[str, Any], out: Dict[str, Any]) -> Dict[str, int]:
             sc.update({"location": p.get("name") or sc.get("location"), "location_en": p.get("description_en") or "",
                        "location_desc": p.get("description") or ""})
     items = doc.setdefault("lookbook", [])
+    kept = places[:1]
     for p in places[1:6]:
+        # the same place told twice ("beach", "the beach at sunset", "shoreline") is one location card
+        if any(same_place(p, q) for q in kept):
+            continue
+        kept.append(p)
         if not any(i["kind"] == "location" and i["name"] == p.get("name") for i in items):
             items.append(_new_item("location", p.get("name") or "לוקיישן", p.get("description") or "",
                                    p.get("description_en") or "", shots=ids(p.get("shots")), source="agent:visual"))
@@ -351,7 +378,8 @@ def identity_check(pid: str, frame: Path, refs: List[Dict[str, Any]], log) -> Di
     for r in chars:
         try:
             o = llm.chat_json(ID_SYS, f"Character: {r['name']}. Is the same person in image 2?",
-                              images=[projects.asset_path(pid, r["asset"]), frame], actor="agent:qc")
+                              images=[projects.asset_path(pid, r["asset"]), frame], actor="agent:qc",
+                              model=(config.load_settings()["llm"].get("qc_vision_model") or "").strip() or None)
             sc = max(0, min(10, int(round(float(o.get("score", 0))))))
             per.append({"item_id": r["item_id"], "name": r["name"], "score": sc,
                         "present": bool(o.get("present", sc > 0)),

@@ -1,5 +1,6 @@
 """HTTP API + static UI for the local studio. Run with:  python -m backend.app"""
 import json
+import re
 import os
 import secrets
 import shutil
@@ -141,6 +142,8 @@ def patch_settings(body: Dict[str, Any]):
         from urllib.parse import urlparse
         if urlparse(body["comfyui"]["url"]).hostname not in ("127.0.0.1", "localhost"):
             err(400, "כתובת ComfyUI חייבת להיות מקומית (127.0.0.1)")
+    if "llm" in body and not re.fullmatch(r"[\w.:/@+-]{0,120}", str(body["llm"].get("qc_vision_model") or "")):
+        err(400, "שם מודל לא חוקי")
     if "llm" in body and body["llm"].get("base_url"):
         from urllib.parse import urlparse
         host = urlparse(body["llm"]["base_url"]).hostname

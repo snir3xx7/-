@@ -80,7 +80,7 @@ def _check_url(url: str) -> None:
 
 
 def chat(messages: List[Dict[str, Any]], *, json_mode: bool = False, images: Optional[List[Path]] = None,
-         actor: str = "producer") -> str:
+         actor: str = "producer", model: Optional[str] = None) -> str:
     s = config.load_settings()["llm"]
     if not s.get("enabled") or not s.get("model"):
         raise LLMUnavailable("אין מודל שיחה מוגדר")
@@ -93,7 +93,7 @@ def chat(messages: List[Dict[str, Any]], *, json_mode: bool = False, images: Opt
             content.append({"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{b64}"}})
         msgs[-1] = {"role": "user", "content": content}
     # images go to the vision model; text-only conversation may use a separate (better-at-Hebrew) model
-    model = s["model"] if images else (s.get("chat_model") or s["model"])
+    model = model or (s["model"] if images else (s.get("chat_model") or s["model"]))
     body: Dict[str, Any] = {"model": model, "messages": msgs, "temperature": 0.4}
     if json_mode:
         body["response_format"] = {"type": "json_object"}

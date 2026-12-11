@@ -54,6 +54,12 @@ export default function Settings() {
             onChange={(e) => save({ llm: { unload_before_heavy: e.target.checked } })} />
           לפני רינדור תמונה/וידאו: לפרוק את מודל השיחה מ־Ollama כדי לפנות זיכרון (הוא נטען שוב לבד כשצריך)
         </label>
+        <label className="row" style={{ flexWrap: "wrap" }}>
+          מודל ראייה לבדיקת זהות הדמויות (רשות, ריק = המודל הראשי):
+          <input dir="ltr" style={{ width: 200 }} defaultValue={s.llm?.qc_vision_model || ""} placeholder="qwen2.5vl:7b"
+            onBlur={(e) => save({ llm: { qc_vision_model: e.target.value.trim().slice(0, 120) } })} />
+          <span className="muted" style={{ fontSize: 12 }}>מודל קטן תופס פחות זיכרון. צריך להיות מותקן כבר ב־Ollama — האולפן לא מוריד אותו.</span>
+        </label>
         <div className="row" style={{ gap: 16, marginTop: 6, opacity: s.automation?.unlimited ? 0.4 : 1 }}>
           <label>עד <input type="number" min={1} max={200} style={{ width: 70 }} defaultValue={s.automation?.max_shots}
             onBlur={(e) => save({ automation: { ...s.automation, max_shots: Number(e.target.value) } })} /> שוטים</label>

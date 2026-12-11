@@ -144,6 +144,18 @@ def _as_text(v: Any) -> Any:
     return str(v)
 
 
+# brief field names a model may echo in English; shown to the user in Hebrew
+FIELD_HE = {"audience": "קהל", "tone": "טון", "duration": "משך", "aspect": "יחס מסך", "aspect_ratio": "יחס מסך",
+            "fps": "קצב פריימים", "resolution": "רזולוציה", "style": "סגנון", "concept": "קונספט", "logline": "תקציר",
+            "location": "לוקיישן", "music": "מוזיקה", "deliverables": "תוצרים", "constraints": "מגבלות",
+            "schedule": "לוח זמנים", "budget": "תקציב", "format": "פורמט", "platform": "פלטפורמה",
+            "language": "שפה", "characters": "דמויות", "lighting": "תאורה", "color": "צבע", "camera": "מצלמה"}
+
+
+def _he_field(name: str) -> str:
+    return FIELD_HE.get(name.strip().lower().replace(" ", "_"), name)
+
+
 def _as_assumption(v: Any) -> Dict[str, Any]:
     """Assumptions are shown as text: accept {"text"}, {"item","value"}, plain strings, anything."""
     if isinstance(v, dict):
@@ -151,10 +163,16 @@ def _as_assumption(v: Any) -> Dict[str, Any]:
             return v
         name = next((v[k] for k in ("item", "name", "key", "label", "field") if isinstance(v.get(k), str)), None)
         val = next((v[k] for k in ("value", "assumption", "detail", "description") if k in v), None)
-        txt = (f"{name}: {_as_text(val)}" if name and val is not None
-               else _as_text({k: x for k, x in v.items() if k != "field"}))
+        rest = {k: x for k, x in v.items() if k != "field"}
+        if not (name and val is not None) and len(rest) == 1:  # {"audience": "..."}
+            name, val = next(iter(rest.items()))
+        txt = (f"{_he_field(name)}: {_as_text(val)}" if name and val is not None else _as_text(rest))
         return {"text": txt, **({"field": v["field"]} if isinstance(v.get("field"), str) else {})}
-    return {"text": _as_text(v)}
+    t = _as_text(v)
+    m = re.match(r"^\s*([A-Za-z_ ]{2,30}):\s*(.*)$", t, re.S)
+    if m and m.group(1).strip().lower().replace(" ", "_") in FIELD_HE:
+        t = f"{_he_field(m.group(1))}: {m.group(2)}"
+    return {"text": t}
 
 
 Text = Annotated[str, BeforeValidator(_as_text)]

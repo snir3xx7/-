@@ -1176,6 +1176,9 @@ class StudioTests(unittest.TestCase):
             self.assertTrue(last["11"]["inputs"]["image"].startswith("ref_"))
             # the comparison view: the character next to every frame it is in
             lm.post("/mock/config", {"identity_scores": []})
+            # a smaller vision model can be chosen for the identity check only (less memory at once)
+            c.patch("/api/settings", {"llm": {"qc_vision_model": "rm -rf /"}}, expect=400)
+            c.patch("/api/settings", {"llm": {"qc_vision_model": "mock-vision-small"}})
             rest = [i["id"] for i in c.get(f"/api/projects/{pid}")["lookbook"] if i["kind"] == "frame"
                     and i["ref"] != "S02"]
             c.post(f"/api/projects/{pid}/lookbook/generate", {"engine": "comfyui", "workflow_id": wid,
@@ -1190,6 +1193,8 @@ class StudioTests(unittest.TestCase):
             self.assertEqual([r["role"] for r in f3["images"][0]["settings"]["refs"]], ["location", "prop"])
             self.assertIn("The MOCK מטריה is exactly the object in Picture 2", f3["images"][0]["prompt"])
             self.assertFalse(f3["images"][0]["identity"]["checked"])
+            self.assertEqual(lm.get("/mock/state")["last_model"], "mock-vision-small")
+            c.patch("/api/settings", {"llm": {"qc_vision_model": ""}})
             cmp_ = c.get(f"/api/projects/{pid}/lookbook/compare")
             self.assertTrue(cmp_["vision"])
             row = next(x for x in cmp_["characters"] if x["item_id"] == dana["id"])

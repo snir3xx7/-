@@ -111,6 +111,7 @@ class H(BaseHTTPRequestHandler):
         if self.path == "/api/show":
             return self._json({"capabilities": ["completion", "vision"]})
         STATE["calls"] += 1
+        STATE["last_model"] = body.get("model")
         if STATE["reject_json_object"] and (body.get("response_format") or {}).get("type") == "json_object":
             return self._json({"error": "'response_format.type' must be 'json_schema' or 'text'"}, 400)
         msgs = body.get("messages", [])
