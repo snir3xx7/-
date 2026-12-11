@@ -426,6 +426,14 @@ class StudioTests(unittest.TestCase):
             self.assertEqual(len(doc["shots"]), 3)
             self.assertAlmostEqual(doc["_timing"]["total"], 12.0, places=2)
             self.assertTrue(doc["shots"][0]["prompt"]["main"].startswith("MOCK"))
+            # the mock answers in the shapes inkling returned on the Mac (assumptions as item/value, script as
+            # objects): the plan must not crash ("שגיאה: 'text'") and the writer must not fail validation
+            self.assertNotIn("שגיאה", r["text"])
+            self.assertIn("MOCK משך: 10 שניות", r["text"])
+            self.assertTrue(all(isinstance(a.get("text"), str) for a in doc["brief"]["assumptions"]))
+            self.assertEqual(doc["script"]["source"], "agent:writer")
+            self.assertIn("Opening", doc["script"]["structure"])
+            self.assertIn("MOCK תסריט", doc["script"]["text"])
             runs = c.get(f"/api/projects/{pid}/runs")
             self.assertTrue(all(t["source"] == "llm" for t in runs[0]["tasks"] if t["agent_id"] != "visual"))
             # invalid output → task fails visibly; template fallback only when asked, and labelled

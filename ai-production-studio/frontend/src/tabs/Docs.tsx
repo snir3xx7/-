@@ -85,7 +85,8 @@ export function BriefTab({ pid, doc, reload }: TabProps) {
         {(b.assumptions || []).length === 0 && <div className="muted">אין הנחות פתוחות.</div>}
         {(b.assumptions || []).map((a: any, i: number) => (
           <div key={i} className="row">
-            • {a.text} <span className="muted">(ניתן לערוך בשדה {a.field})</span>
+            • {typeof a === "string" ? a : a.text ?? Object.values(a).join(": ")}
+            {a?.field && <span className="muted"> (ניתן לערוך בשדה {a.field})</span>}
           </div>
         ))}
       </div>

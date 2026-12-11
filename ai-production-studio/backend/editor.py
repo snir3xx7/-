@@ -181,6 +181,15 @@ def build_timeline(pid: str, doc: Dict[str, Any], log: Optional[Log] = None,
             for k in ("volume", "fade_in", "fade_out", "duck_under_vo", "mute", "in", "start"):
                 if k in old_a:
                     audio[0][k] = old_a[k]
+    # no song and no narration: the takes' own sound (e.g. LTX-2 renders with audio) carries the film
+    if not any(a.get("role") in ("song", "vo") and not a.get("mute") for a in audio):
+        with_sound = [c for c in clips if not c.get("still")
+                      and ((_asset(doc, c["asset_id"]) or {}).get("meta") or {}).get("has_audio")]
+        for c in with_sound:
+            c["use_audio"] = True
+        if with_sound:
+            decisions.append(f"אין שיר או קריינות — נשמר הסאונד המקורי של {len(with_sound)} מתוך {len(clips)} קליפים"
+                             + (" (בשאר: שקט)" if len(with_sound) < len(clips) else ""))
     tl = {"version": 1, "fps": fps, "width": w, "height": h, "aspect": brief.get("aspect", "16:9"),
           "video": clips, "audio": audio, "text": _texts(old, prefs, total), "end_fade": 0.8,
           "duration": total, "decisions": decisions, "issues": issues, "built": db.now(),
@@ -409,16 +418,30 @@ def render(pid: str, doc: Dict[str, Any], tl: Dict[str, Any], out: Path, *, aspe
     filters.append(f"[{cur}]" + ",".join(p for p in post if p) + "[vout]")
     # audio
     alabels = []
-    own = [(i, c) for i, c in enumerate(clips) if c.get("use_audio")]
+    own = any(c.get("use_audio") for c in clips)
     speech_lab = None
     if own:
-        # the clips' own sound (talking to camera), cut exactly like the picture
+        # the clips' own sound, cut exactly like the picture; clips without sound get silence of the same length
         parts = []
-        for k, (i, c) in enumerate(own):
-            filters.append(f"[{i}:a]atrim=start={c['in']:.3f}:duration={c['dur']:.3f},asetpts=PTS-STARTPTS,"
-                           f"aresample=48000,aformat=channel_layouts=stereo,"
-                           f"afade=t=in:d=0.01,afade=t=out:st={max(0, c['dur'] - 0.012):.3f}:d=0.012[sp{k}]")
-            parts.append(f"[sp{k}]")
+        for i, c in enumerate(clips):
+            d = float(c["dur"])
+            sp = float(c.get("speed", 1.0) or 1.0)
+            if c.get("use_audio") and not c.get("still"):
+                tempo = ""
+                if abs(sp - 1.0) > 1e-3:
+                    t, steps = sp, []
+                    while t > 2.0:
+                        steps.append(2.0); t /= 2.0
+                    while t < 0.5:
+                        steps.append(0.5); t /= 0.5
+                    steps.append(t)
+                    tempo = "".join(f",atempo={x:.4f}" for x in steps)
+                filters.append(f"[{i}:a]atrim=start={c['in']:.3f}:duration={d * sp:.3f},asetpts=PTS-STARTPTS{tempo},"
+                               f"aresample=48000,aformat=channel_layouts=stereo,apad,atrim=duration={d:.3f},"
+                               f"afade=t=in:d=0.01,afade=t=out:st={max(0, d - 0.012):.3f}:d=0.012[sp{i}]")
+            else:
+                filters.append(f"aevalsrc=0:s=48000:c=stereo:d={d:.3f}[sp{i}]")
+            parts.append(f"[sp{i}]")
         filters.append("".join(parts) + f"concat=n={len(parts)}:v=0:a=1[speech]")
         speech_lab = "speech"
     vo_ranges = [(a["start"], a["start"] + a["dur"]) for a in tl.get("audio", []) if a["role"] == "vo"

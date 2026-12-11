@@ -12,7 +12,10 @@ export default function Settings() {
   }, []);
   const save = async (patch: any) => {
     const r = await run(api.patch("/api/settings", patch), "נשמר");
-    if (r) setS(r);
+    if (r) {
+      setS(r);
+      window.dispatchEvent(new Event("studio:settings"));
+    }
   };
   if (!s) return <div className="muted">טוען…</div>;
   return (

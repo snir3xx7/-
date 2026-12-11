@@ -13,9 +13,9 @@ mode — template output is never presented as model output.
 import json
 import re
 import time
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Annotated, Any, Dict, List, Optional, Tuple
 
-from pydantic import BaseModel, Field, ValidationError
+from pydantic import BaseModel, BeforeValidator, Field, ValidationError
 
 from . import approvals, config, db, editor, jobs, llm, planner, producer, projects, security, skills
 
@@ -127,49 +127,85 @@ def save_agent(aid: Optional[str], data: Dict[str, Any]) -> Dict[str, Any]:
 
 # ---------------------------------------------------------------- output schemas (validated before use)
 
+def _as_text(v: Any) -> Any:
+    """Local models often return {"title": .., "type": ..} or a list where text was asked for:
+    keep the content, flatten it to readable text, instead of failing the whole step."""
+    if v is None:
+        return ""
+    if isinstance(v, (str, int, float)):
+        return str(v)
+    if isinstance(v, dict):
+        if len(v) == 1:
+            return _as_text(next(iter(v.values())))
+        return " · ".join(f"{k}: {_as_text(x)}" if not isinstance(x, (dict, list)) else _as_text(x)
+                          for k, x in v.items() if x not in (None, "", [], {}))
+    if isinstance(v, (list, tuple)):
+        return "\n".join(_as_text(x) for x in v if x not in (None, "", [], {}))
+    return str(v)
+
+
+def _as_assumption(v: Any) -> Dict[str, Any]:
+    """Assumptions are shown as text: accept {"text"}, {"item","value"}, plain strings, anything."""
+    if isinstance(v, dict):
+        if isinstance(v.get("text"), str):
+            return v
+        name = next((v[k] for k in ("item", "name", "key", "label", "field") if isinstance(v.get(k), str)), None)
+        val = next((v[k] for k in ("value", "assumption", "detail", "description") if k in v), None)
+        txt = (f"{name}: {_as_text(val)}" if name and val is not None
+               else _as_text({k: x for k, x in v.items() if k != "field"}))
+        return {"text": txt, **({"field": v["field"]} if isinstance(v.get("field"), str) else {})}
+    return {"text": _as_text(v)}
+
+
+Text = Annotated[str, BeforeValidator(_as_text)]
+TextList = Annotated[List[str], BeforeValidator(lambda v: [_as_text(x) for x in (v if isinstance(v, list) else [v])]
+                                                if v not in (None, "") else [])]
+Assumptions = Annotated[List[Dict[str, Any]], BeforeValidator(
+    lambda v: [_as_assumption(x) for x in (v if isinstance(v, list) else [v])] if v not in (None, "") else [])]
+
 class BriefOut(BaseModel):
-    concept: str
-    logline: str = ""
-    audience: str = ""
-    tone: str = ""
-    constraints: List[str] = []
-    deliverables: List[str] = []
-    assumptions: List[Dict[str, Any]] = []
+    concept: Text
+    logline: Text = ""
+    audience: Text = ""
+    tone: Text = ""
+    constraints: TextList = []
+    deliverables: TextList = []
+    assumptions: Assumptions = []
 
 
 class ShotOut(BaseModel):
-    title: str = ""
+    title: Text = ""
     duration: float = Field(gt=0.2, le=600)
-    frame_size: str
-    angle: str
-    camera_move: str
-    lighting: str
-    composition: str = ""
-    action: str
-    action_en: str
-    audio: str = ""
+    frame_size: Text
+    angle: Text
+    camera_move: Text
+    lighting: Text
+    composition: Text = ""
+    action: Text
+    action_en: Text
+    audio: Text = ""
 
 
 class BoardOut(BaseModel):
     shots: List[ShotOut]
-    scene_title: str = "סצנה 1"
-    location: str = ""
-    emotion: str = ""
+    scene_title: Text = "סצנה 1"
+    location: Text = ""
+    emotion: Text = ""
 
 
 class ScriptOut(BaseModel):
-    structure: str
-    text: str
-    narration: str = ""
-    dialogue: str = ""
+    structure: Text
+    text: Text
+    narration: Text = ""
+    dialogue: Text = ""
 
 
 class PromptOut(BaseModel):
-    shot_id: str
-    main: str
-    conservative: str
-    cinematic: str
-    explanation_he: str
+    shot_id: Text
+    main: Text
+    conservative: Text
+    cinematic: Text
+    explanation_he: Text
 
 
 class PromptsOut(BaseModel):
@@ -178,7 +214,7 @@ class PromptsOut(BaseModel):
 
 class ShotPatchOut(BaseModel):
     patch: Dict[str, Any]
-    explanation_he: str = ""
+    explanation_he: Text = ""
 
 
 # ---------------------------------------------------------------- run bookkeeping
@@ -697,7 +733,7 @@ def handle_chat(pid: str, text: str, asset_ids: Optional[List[str]] = None) -> D
             d2 = projects.get(pid)
             ass = d2["brief"].get("assumptions") or []
             reply = ("תכננתי לוח קדם־הפקה:\n" + "\n".join(r["summary"]) +
-                     ("\n\nהנחות גלויות (אפשר לערוך בלשונית בריף):\n" + "\n".join("• " + a["text"] for a in ass)
+                     ("\n\nהנחות גלויות (אפשר לערוך בלשונית בריף):\n" + "\n".join("• " + _as_assumption(a)["text"] for a in ass)
                       if ass else "") +
                      (f"\n\nבדיקת ציר זמן: {projects.timing_report(d2)['total']} ש׳, "
                       f"{'ללא פערים או חפיפות' if not projects.timing_report(d2)['issues'] else 'יש בעיות'}"))

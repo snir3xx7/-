@@ -29,7 +29,9 @@ def answer(system: str, user: str) -> dict:
         return {"score": 7, "why_he": "MOCK: קומפוזיציה ברורה", "tags": ["mock"]}
     if '"BriefOut"' in system or "title\": \"BriefOut" in system:
         return {"concept": "MOCK: פתיחה מסתורית", "logline": "MOCK logline", "audience": "MOCK קהל", "tone": "MOCK טון",
-                "constraints": ["MOCK"], "deliverables": ["MP4"], "assumptions": []}
+                "constraints": ["MOCK"], "deliverables": ["MP4"],
+                # the shape a real local model (inkling-2-mini) returned on the user's Mac
+                "assumptions": [{"item": "MOCK משך", "value": "10 שניות"}]}
     if "BoardOut" in system:
         m = re.search(r"exactly (\d+) shots", system)
         n = int(m.group(1)) if m else 5
@@ -44,7 +46,9 @@ def answer(system: str, user: str) -> dict:
                            "action": f"MOCK פעולה {i + 1}", "action_en": f"MOCK action {i + 1}", "audio": ""}
                           for i in range(n)]}
     if "ScriptOut" in system:
-        return {"structure": "MOCK מבנה", "text": "MOCK תסריט", "narration": "", "dialogue": ""}
+        # objects where text was asked for: also seen from the real model on the user's Mac
+        return {"structure": {"title": "Opening", "type": "scene"}, "text": [{"shot": 1, "line": "MOCK תסריט"}],
+                "narration": "", "dialogue": ""}
     if "PromptsOut" in system:
         shots = json.loads(user).get("shots", [])
         return {"prompts": [{"shot_id": s["id"], "main": f"MOCK {s.get('frame_size')} {s.get('camera_move')} prompt",

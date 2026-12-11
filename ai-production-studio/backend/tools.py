@@ -6,6 +6,7 @@ macOS ``open`` command for the Finder bridge, and the configured speech Python
 running only the studio's own whisper_run.py. Nothing else can be started.
 """
 import os
+import re
 import shutil
 import subprocess
 import threading
@@ -77,10 +78,11 @@ def ffmpeg_filters() -> set:
         try:
             out = subprocess.run([ffmpeg(), "-hide_banner", "-filters"], capture_output=True, text=True, timeout=20).stdout
             names = set()
+            # " TSC name  V->V  description": FFmpeg ≤7 prints 3 flag characters, FFmpeg 8 prints 2
             for line in out.splitlines():
-                parts = line.split()
-                if len(parts) >= 3 and len(parts[0]) == 3:
-                    names.add(parts[1])
+                m = re.match(r"^\s*[.A-Z|]{2,4}\s+(\w+)\s+\S*->\S*", line)
+                if m:
+                    names.add(m.group(1))
             _filters_cache = names
         except Exception:
             _filters_cache = set()

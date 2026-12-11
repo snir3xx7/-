@@ -31,6 +31,10 @@ export default function App() {
       .get("/api/session")
       .then(setSession)
       .catch((e) => setAuthErr(e.message));
+    // settings screens announce changes, so the model name in the top bar never shows a stale value
+    const refresh = () => api.get("/api/session").then(setSession).catch(() => {});
+    window.addEventListener("studio:settings", refresh);
+    return () => window.removeEventListener("studio:settings", refresh);
   }, []);
   if (authErr)
     return (

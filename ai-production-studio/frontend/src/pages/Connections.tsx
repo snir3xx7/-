@@ -157,11 +157,15 @@ export default function Connections() {
     if (r) {
       setProbe(r);
       setS(await api.get("/api/settings"));
+      window.dispatchEvent(new Event("studio:settings"));
     }
   };
   const save = async (patch: any) => {
     const r = await run(api.patch("/api/settings", patch), "נשמר");
-    if (r) setS(r);
+    if (r) {
+      setS(r);
+      window.dispatchEvent(new Event("studio:settings"));
+    }
   };
   if (!chk || !s) return <div className="muted">בודק את המחשב (קריאה בלבד, בלי התקנות)…</div>;
   const sys = chk.system;
@@ -229,7 +233,7 @@ export default function Connections() {
           <h3>ComfyUI <Badge s={chk.comfyui.status} kind={chk.comfyui.status} /></h3>
           <div className="field">
             <label>כתובת מקומית</label>
-            <input dir="ltr" defaultValue={s.comfyui.url} aria-label="כתובת ComfyUI" onBlur={(e) => e.target.value !== s.comfyui.url && save({ comfyui: { url: e.target.value } })} />
+            <input dir="ltr" key={"c" + s.comfyui.url} defaultValue={s.comfyui.url} aria-label="כתובת ComfyUI" onBlur={(e) => e.target.value !== s.comfyui.url && save({ comfyui: { url: e.target.value } })} />
           </div>
           {chk.comfyui.status === "connected" ? (
             <div>גרסה {chk.comfyui.version || "?"} · {chk.comfyui.devices?.join(", ")}</div>
@@ -266,7 +270,7 @@ export default function Connections() {
           )}
           <div className="field">
             <label>מודל (אופציונלי)</label>
-            <input dir="ltr" defaultValue={s.mlx.model} aria-label="מודל MLX" onBlur={(e) => save({ mlx: { model: e.target.value } })} />
+            <input dir="ltr" key={"m" + s.mlx.model} defaultValue={s.mlx.model} aria-label="מודל MLX" onBlur={(e) => save({ mlx: { model: e.target.value } })} />
           </div>
           <button onClick={() => test("mlx")}>בדיקת חיבור (קורא --help בלבד)</button>{" "}
           {tests.mlx && <span>{tests.mlx.ok ? `✓ ${tests.mlx.note_he} · דגלים: ${tests.mlx.flags.join(" ")}` : tests.mlx.error}</span>}
@@ -305,8 +309,8 @@ export default function Connections() {
             <label><input type="checkbox" checked={!!s.llm.enabled} onChange={(e) => save({ llm: { enabled: e.target.checked } })} /> פעיל</label>
             <label><input type="checkbox" checked={!!s.llm.vision} onChange={(e) => save({ llm: { vision: e.target.checked } })} /> המודל תומך בתמונות (ניתוח חזותי)</label>
           </div>
-          <div className="field"><label>כתובת</label><input dir="ltr" defaultValue={s.llm.base_url} onBlur={(e) => save({ llm: { base_url: e.target.value } })} /></div>
-          <div className="field"><label>מודל</label><input dir="ltr" defaultValue={s.llm.model} onBlur={(e) => save({ llm: { model: e.target.value } })} /></div>
+          <div className="field"><label>כתובת</label><input dir="ltr" key={"u" + s.llm.base_url} defaultValue={s.llm.base_url} onBlur={(e) => e.target.value !== s.llm.base_url && save({ llm: { base_url: e.target.value } })} /></div>
+          <div className="field"><label>מודל</label><input dir="ltr" key={"l" + s.llm.model} defaultValue={s.llm.model} onBlur={(e) => e.target.value !== s.llm.model && save({ llm: { model: e.target.value } })} /></div>
           <div className="field">
             <label>מודל לשיחה בעברית (רשות)</label>
             <select dir="ltr" value={s.llm.chat_model || ""} onChange={(e) => save({ llm: { chat_model: e.target.value } })}>
