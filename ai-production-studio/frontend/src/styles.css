@@ -84,6 +84,7 @@ h3 { margin: 6px 0; font-size: 15px; }
 .b-failed, .b-fail, .b-rejected, .b-take_rejected, .b-unavailable { background: #4a1f22; color: #ffb3b3; }
 .b-running, .b-active { background: #1e3557; color: #a9cbff; }
 .b-warn, .b-needs_review, .b-waiting, .b-blocked, .b-held, .b-changed_after_take { background: #4a3a17; color: #ffd98c; }
+.b-info { background: #1e3350; color: #a9cdff; }
 .b-demo { background: #3a2550; color: #e3c6ff; }
 .b-template { background: #333; color: #ccc; }
 

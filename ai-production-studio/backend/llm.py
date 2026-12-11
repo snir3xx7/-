@@ -38,6 +38,39 @@ def status() -> Dict[str, Any]:
         return {"available": False, "reason_he": f"שרת המודל לא עונה: {e.__class__.__name__}"}
 
 
+def free_memory(log=None) -> List[str]:
+    """Before a heavy local render: ask a local Ollama to unload its models (keep_alive 0), so the chat model
+    and the image/video model don't fill the memory together. The next chat loads it again by itself.
+    Only a server on this computer; any other server is left alone. Returns the models unloaded."""
+    s = config.load_settings()["llm"]
+    if not s.get("enabled") or s.get("unload_before_heavy", True) is False:
+        return []
+    u = urllib.parse.urlparse(s.get("base_url") or "")
+    if (u.hostname or "") not in LOCAL_HOSTS:
+        return []
+    root = f"{u.scheme}://{u.netloc}"
+    try:
+        with urllib.request.urlopen(root + "/api/ps", timeout=2) as r:
+            loaded = [m.get("name") or m.get("model") for m in json.loads(r.read().decode() or "{}").get("models") or []]
+    except Exception:  # noqa: BLE001 — not Ollama, or not running: nothing to free
+        return []
+    out = []
+    for m in [x for x in loaded if x]:
+        try:
+            req = urllib.request.Request(root + "/api/generate", data=json.dumps({"model": m, "keep_alive": 0}).encode(),
+                                         headers={"Content-Type": "application/json"})
+            with urllib.request.urlopen(req, timeout=20) as r:
+                r.read()
+            out.append(m)
+        except Exception:  # noqa: BLE001
+            continue
+    if out:
+        security.audit("system", "llm.unload", ",".join(out), {"why": "heavy render"})
+        if log:
+            log("שחררתי זיכרון: המודל " + ", ".join(out) + " פורק מ־Ollama לפני הרינדור (ייטען שוב לבד כשצריך)")
+    return out
+
+
 def _check_url(url: str) -> None:
     host = urllib.parse.urlparse(url).hostname or ""
     if host not in LOCAL_HOSTS:

@@ -368,7 +368,9 @@ def build_prompt(doc: Dict[str, Any], shot: Dict[str, Any], profile_id: str = "g
                      f" ({c.get('look_en') or ', '.join(c.get('constants_en') or ['same shape, color, material'])})"
                      for c in chars) or "the subject"
     cont = [k["text"] for k in doc.get("continuity", []) if k.get("locked")]
+    theme = (brief.get("concept_en") or "").strip().rstrip(".")
     parts = {
+        "theme": theme,
         "subject": subj,
         "action": shot.get("action_en") or "",
         "environment": shot.get("environment_en") or next(
@@ -384,7 +386,7 @@ def build_prompt(doc: Dict[str, Any], shot: Dict[str, Any], profile_id: str = "g
     }
     if shot.get("lighting") == "Match lighting reference":
         parts["lighting"] = "lighting matching the reference image (direction, softness, color temperature)"
-    order = ["subject", "action", "environment", "composition", "camera", "motion", "lighting", "color",
+    order = ["theme", "subject", "action", "environment", "composition", "camera", "motion", "lighting", "color",
              "continuity"]
     main = ". ".join(p for p in (parts[k] for k in order) if p) + "."
     conservative = f"{parts['composition']} of {parts['subject']}. {parts['action']}. {parts['lighting']}."

@@ -10,7 +10,7 @@ import sys
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 STATE = {"calls": 0, "invalid_next": 0, "last_user": "", "reject_json_object": False, "images": 0,
-         "identity_scores": [], "identity_calls": 0}
+         "identity_scores": [], "identity_calls": 0, "unloaded": []}
 
 
 def answer(system: str, user: str) -> dict:
@@ -33,7 +33,7 @@ def answer(system: str, user: str) -> dict:
     if "rate single video frames" in system:
         return {"score": 7, "why_he": "MOCK: קומפוזיציה ברורה", "tags": ["mock"]}
     if '"BriefOut"' in system or "title\": \"BriefOut" in system:
-        return {"concept": "MOCK: פתיחה מסתורית", "logline": "MOCK logline", "audience": "MOCK קהל", "tone": "MOCK טון",
+        return {"concept": "MOCK: פתיחה מסתורית", "concept_en": "MOCK sunset over a calm sea", "logline": "MOCK logline", "audience": "MOCK קהל", "tone": "MOCK טון",
                 "constraints": ["MOCK"], "deliverables": ["MP4"],
                 # the shape a real local model (inkling-2-mini) returned on the user's Mac
                 "assumptions": [{"item": "MOCK משך", "value": "10 שניות"}]}
@@ -91,6 +91,8 @@ class H(BaseHTTPRequestHandler):
             return self._json(STATE)
         if self.path == "/api/version":  # Ollama-style endpoints
             return self._json({"version": "0.0.0-mock"})
+        if self.path == "/api/ps":  # Ollama: models loaded in memory
+            return self._json({"models": [{"name": "mock-model"}]})
         if self.path == "/api/tags":
             return self._json({"models": [{"name": "mock-model"}]})
         self._json({}, 404)
@@ -101,6 +103,9 @@ class H(BaseHTTPRequestHandler):
         if self.path == "/mock/config":
             STATE.update(body)
             return self._json(STATE)
+        if self.path == "/api/generate" and body.get("keep_alive") == 0:
+            STATE["unloaded"].append(body.get("model"))
+            return self._json({"done": True, "done_reason": "unload"})
         if self.path == "/api/show":
             return self._json({"capabilities": ["completion", "vision"]})
         STATE["calls"] += 1

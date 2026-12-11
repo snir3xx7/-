@@ -76,6 +76,7 @@ export const STATUS_HE: Record<string, string> = {
   waiting: "ממתין לאישור",
   done: "הושלם",
   superseded: "הוחלף",
+  info: "לידיעה",
 };
 
 export const fmt = (t?: number | null) => (t == null ? "—" : `${Number(t).toFixed(2)}`);

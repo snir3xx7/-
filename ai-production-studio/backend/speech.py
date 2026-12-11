@@ -518,7 +518,11 @@ def h_talking_short(job, ctx):
     thumb = thumbnail(pid, doc, tl, out.with_name(out.stem + "-thumb.jpg"), out) \
         if (p.get("options") or {}).get("thumbnail", True) else None
     ver = {"status": final, "checks": rounds[-1]["checks"], "rounds": rounds, "rounds_agree": agree}
-    exp = {"id": db.new_id("e_"), "kind": "film", "path": tools.rel(out), "poster": tools.rel(thumb) if thumb else None,
+    try:  # the measured length of the delivered file (what the producer may quote)
+        measured = round(float(media.probe(out).get("duration") or 0), 2) or None
+    except Exception:  # noqa: BLE001
+        measured = None
+    exp = {"id": db.new_id("e_"), "kind": "film", "path": tools.rel(out), "duration": measured, "poster": tools.rel(thumb) if thumb else None,
            "aspect": tl["aspect"], "verification": ver, "origins": {"upload": len(tl["video"])}, "created": db.now(),
            "doc_version": doc["_version"], "srt": tools.rel(Path(r["srt"])) if r.get("srt") else None,
            "label_he": "שורט מדבר", "talking_report": rep}

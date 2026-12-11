@@ -165,6 +165,7 @@ Assumptions = Annotated[List[Dict[str, Any]], BeforeValidator(
 
 class BriefOut(BaseModel):
     concept: Text
+    concept_en: Text = ""
     logline: Text = ""
     audience: Text = ""
     tone: Text = ""
@@ -419,7 +420,9 @@ def _run_step(pid: str, aid: str, agent: Dict[str, Any], mode: str, req: Dict[st
     _task_update(tid, input={"sections": list(inputs.keys())})
     if aid == "preprod":
         if mode == "llm":
-            o = _call_agent(agent, BriefOut, "Fill the production brief in Hebrew. Keep user-given numbers.",
+            o = _call_agent(agent, BriefOut, "Fill the production brief in Hebrew. Keep user-given numbers. concept_en: one short "
+                            "concrete English phrase of what the viewer sees in the whole clip (e.g. 'sunset over a "
+                            "calm sea, warm orange sky') — it is added to every shot's prompt.",
                             {**inputs, "request": req.get("raw")}, tid)
             base = planner.tmpl_brief(req, doc["brief"], doc.get("references", []))
 
@@ -459,8 +462,11 @@ def _run_step(pid: str, aid: str, agent: Dict[str, Any], mode: str, req: Dict[st
             return {"he": f"{len(board['shots'])} שוטים לפי {len(music['sections'])} מקטעי שיר"}
         board = planner.tmpl_board(doc, req)
         if mode == "llm":
+            idea = doc["brief"].get("concept_en") or doc["brief"].get("concept") or ""
             o = _call_agent(agent, BoardOut, f"Plan exactly {len(board['shots'])} shots whose durations sum to "
-                            f"{doc['brief'].get('duration')} seconds. action in Hebrew, action_en in English.",
+                            f"{doc['brief'].get('duration')} seconds. action in Hebrew, action_en in English. "
+                            f"Every shot shows the clip's idea — {idea} — from a different angle or moment; "
+                            f"no shot may drift to another subject or place.",
                             {**inputs, "request": req.get("raw")}, tid)
             if len(o.shots) != len(board["shots"]):
                 raise ValueError("מספר השוטים בפלט לא תואם לבקשה")
@@ -549,10 +555,17 @@ def regenerate_prompts(pid: str, mode: str = "template", agent=None, tid=None, o
     llm_prompts: Dict[str, PromptOut] = {}
     if mode == "llm" and agent:
         targets = [s for s in doc["shots"] if (only is None or s["id"] in only) and not s.get("locked")]
+        theme = (doc["brief"].get("concept_en") or "").strip()
         o = _call_agent(agent, PromptsOut, "For each shot write an English prompt built ONLY from the shot spec. "
-                        "No details that contradict it.", {"shots": targets, "characters": doc.get("characters"),
-                                                            "continuity": doc.get("continuity")}, tid)
+                        "No details that contradict it." + (f" Every prompt must show the clip's subject: {theme}."
+                                                             if theme else ""),
+                        {"shots": targets, "characters": doc.get("characters"), "continuity": doc.get("continuity"),
+                         "clip_subject_en": theme}, tid)
         llm_prompts = {p.shot_id: p for p in o.prompts}
+        missed = [s["id"] for s in targets if s["id"] not in llm_prompts]
+        if missed and tid:
+            _task_update(tid, log="המודל לא החזיר פרומפט ל־" + ", ".join(missed) +
+                         " — לשוטים האלה נבנה פרומפט מהמפרט ומנושא הקליפ (מסומן ״תבנית״)")
 
     def mut(d):
         for s in d["shots"]:
@@ -564,7 +577,12 @@ def regenerate_prompts(pid: str, mode: str = "template", agent=None, tid=None, o
             p = planner.build_prompt(d, s, prof)
             if s["id"] in llm_prompts:
                 lp = llm_prompts[s["id"]]
-                p.update({"main": lp.main, "explanation_he": lp.explanation_he, "source": "agent:prompt_engineer"})
+                main = lp.main
+                theme = (d["brief"].get("concept_en") or "").strip().rstrip(".")
+                words = [w for w in re.findall(r"[a-zA-Z]{4,}", theme.lower())]
+                if words and sum(w in main.lower() for w in words) * 2 < len(words):
+                    main = theme + ". " + main  # the model left out the clip's subject: put it back
+                p.update({"main": main, "explanation_he": lp.explanation_he, "source": "agent:prompt_engineer"})
                 p["variants"] = [{"name": "שמרנית", "text": lp.conservative, "why_he": "גרסת המודל"},
                                  {"name": "קולנועית", "text": lp.cinematic, "why_he": "גרסת המודל"}]
             hist = (s.get("prompt") or {}).get("history") or []
@@ -672,9 +690,15 @@ def _num(v) -> Optional[float]:
         return None
 
 
-def _command_for(o: Dict[str, Any], doc: Dict[str, Any]) -> Optional[str]:
-    """Turn the model's reading into the plain command the rules understand (shown to the user)."""
+def _command_for(o: Dict[str, Any], doc: Dict[str, Any], text: str = "") -> Optional[str]:
+    """Turn the model's reading into the plain command the rules understand (shown to the user).
+    Numbers the user wrote (length, aspect) always win over the model's reading or a default."""
     act = o["action"]
+    said = planner.parse_request(text) if text else {}
+    if said.get("duration"):
+        o["duration"] = said["duration"]
+    if said.get("aspect"):
+        o["aspect"] = said["aspect"]
     n = int(_num(o.get("shot")) or 0)
     if act in ("edit_shot", "lock_shot", "unlock_shot"):
         if not n or not projects.shot_by_number(doc, n):
@@ -771,7 +795,7 @@ def handle_chat(pid: str, text: str, asset_ids: Optional[List[str]] = None) -> D
             mid = add_message(pid, "producer", q, {"mode": "llm", "intent": "ask"})
             return {"id": mid, "text": q, "meta": {"mode": "llm", "intent": "ask"}}
         if act in CONFIRM:
-            cmd = _command_for(o, doc)
+            cmd = _command_for(o, doc, text)
             if cmd:
                 reply = (f"הבנתי שאתה רוצה: {CONFIRM[act]}.\nבפקודה מדויקת זה: ״{cmd}״\n"
                          "לבצע? אפשר לענות ״כן״, ללחוץ על הכפתור, או לתקן אותי במילים.")
@@ -1028,7 +1052,10 @@ def _auto_produce(pid: str, doc: Dict[str, Any], text: str, req: Dict[str, Any],
             d["brief"]["aspect"] = req["aspect"]
             w, h = planner.wh_for(req["aspect"])
             d["brief"]["resolution"] = f"{w}x{h}"
-        d["brief"]["concept"] = idea[:2000] or d["brief"].get("concept") or text
+        new_concept = idea[:2000] or d["brief"].get("concept") or text
+        if new_concept != d["brief"].get("concept"):
+            d["brief"].pop("concept_en", None)  # the English subject belongs to the old idea
+        d["brief"]["concept"] = new_concept
         if auto.get("enabled"):
             d["approval_mode"] = "auto"
     projects.mutate(pid, mut, "בריף מהפקודה להפקה אוטומטית", "producer")
@@ -1150,6 +1177,8 @@ PRODUCER_SYS = (
     "אם חסר פרט אחד שבלעדיו אי אפשר להתקדם, שאל עליו בשאלה אחת. "
     "אם משהו לא אפשרי באולפן היום, אמור את זה במפורש והצע את החלופה הקרובה.\n"
     "כללים: אל תמציא עובדות, מספרים, זמני סיום או תוצאות ניתוח שלא מופיעים בהקשר. "
+    "האורך של סרטון מוגמר נלקח רק מ־finished_videos.duration_s (נמדד מהקובץ). requested_duration_s הוא רק מה "
+    "שהתבקש, ואם הוא שונה מהאורך שנמדד, אמור את שניהם. "
     "אתה לא מבצע פעולות בעצמך מתוך התשובה הזאת — אם צריך פעולה, אמור למשתמש איזה משפט לכתוב או על איזה כפתור ללחוץ.\n"
     "פעולות שהאולפן יודע לבצע כשכותבים לו: ״נתח את הוידאו״ (אפשר עם שם קובץ), ״מצא את הרגעים הכי טובים״ "
     "(סריקת כל הסרטונים ובחירת קטעים), ״נתח את השיר״, ״תכנן קליפ של X שניות ב־16:9״, ״תשנה רק את שוט N: ...״, "
@@ -1165,7 +1194,13 @@ def _llm_conversation(pid: str, doc: Dict[str, Any], text: str) -> str:
     vids = [a for a in doc["assets"] if a["type"] == "video" and a.get("origin") == "upload"]
     mo = doc.get("moments") or {}
     ctx = {
-        "project": doc.get("name"), "brief": {k: doc["brief"].get(k) for k in ("concept", "duration", "aspect", "style")},
+        "project": doc.get("name"),
+        "brief": {"concept": doc["brief"].get("concept"), "requested_duration_s": doc["brief"].get("duration"),
+                  "aspect": doc["brief"].get("aspect"), "style": doc["brief"].get("style")},
+        # measured from the delivered files — the only lengths that may be quoted for a finished video
+        "finished_videos": [{"label": e.get("label_he") or e.get("kind"), "duration_s": e.get("duration"),
+                             "aspect": e.get("aspect"), "check": (e.get("verification") or {}).get("status")}
+                            for e in (doc.get("exports") or [])[-5:] if e.get("kind") == "film"],
         "videos_uploaded": len(vids), "video_files": [a["filename"] for a in vids[:20]],
         "song": bool((doc.get("music") or {}).get("asset_id")),
         "song_analyzed": bool((doc.get("music") or {}).get("analysis")),

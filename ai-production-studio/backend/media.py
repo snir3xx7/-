@@ -364,7 +364,7 @@ def technical_qc(path: Path, spec: Dict[str, Any], log: Log = None) -> Dict[str,
     checks: List[Dict[str, Any]] = []
 
     def add(name, ok, detail, at=None, severity="error"):
-        checks.append({"name": name, "status": "pass" if ok else ("warn" if severity == "warn" else "fail"),
+        checks.append({"name": name, "status": "pass" if ok else severity if severity in ("warn", "info") else "fail",
                        "detail": detail, "at": at})
 
     try:
@@ -383,12 +383,18 @@ def technical_qc(path: Path, spec: Dict[str, Any], log: Log = None) -> Dict[str,
     w, h = spec.get("width"), spec.get("height")
     if w and h:
         ok_res = meta.get("width") == w and meta.get("height") == h
-        add("רזולוציה", ok_res, f"{meta.get('width')}x{meta.get('height')} (יעד {w}x{h})", severity="warn")
+        # a model renders at its own size; the edit scales every clip to the delivery size, so a different size
+        # (same aspect) is information, not a reason to render again — the same settings give the same size
+        small = (meta.get("width") or 0) * 2 < w
+        add("רזולוציה", ok_res, f"{meta.get('width')}x{meta.get('height')} (יעד {w}x{h})" +
+            ("" if ok_res else " — יוגדל לגודל היעד בעריכה" + (" (פחות מחצי מהיעד: החדות תיפגע)" if small else "")),
+            severity="warn" if small else "info")
         ar_ok = abs(meta["width"] / meta["height"] - w / h) < 0.02
         add("יחס מסך", ar_ok, f"{meta['width'] / meta['height']:.3f} (יעד {w / h:.3f})")
     if spec.get("fps"):
-        add("FPS", abs((meta.get("fps") or 0) - spec["fps"]) < 0.6, f"{meta.get('fps')} (יעד {spec['fps']})",
-            severity="warn")
+        fps_ok = abs((meta.get("fps") or 0) - spec["fps"]) < 0.6
+        add("FPS", fps_ok, f"{meta.get('fps')} (יעד {spec['fps']})" + ("" if fps_ok else " — מותאם בעריכה"),
+            severity="info")
     rng = spec.get("range")  # footage takes: check only the part that is used
     errs = decode_check(path, log, rng)
     add("פענוח מלא", not errs, "ללא שגיאות פענוח" if not errs else "; ".join(errs[:3]))

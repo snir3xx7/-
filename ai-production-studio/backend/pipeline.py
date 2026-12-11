@@ -471,7 +471,11 @@ def h_render_film(job, ctx):
     post = editor.poster(pid, doc, tl, out, out.with_name(out.stem + "-poster.jpg"))
     for c in ver["checks"]:
         ctx.log(f"  {c['status']}: {c['name']} — {c['detail']}")
-    exp = {"id": db.new_id("e_"), "kind": "film", "path": tools.rel(out), "poster": tools.rel(post),
+    try:  # the measured length of the delivered file (what the producer may quote)
+        measured = round(float(media.probe(out).get("duration") or 0), 2) or None
+    except Exception:  # noqa: BLE001
+        measured = None
+    exp = {"id": db.new_id("e_"), "kind": "film", "path": tools.rel(out), "duration": measured, "poster": tools.rel(post),
            "aspect": aspect, "verification": ver, "origins": origins, "created": db.now(),
            "doc_version": doc["_version"], "srt": tools.rel(Path(r["srt"])) if r.get("srt") else None,
            "label_he": "סרט מוגמר" + (" — מבוסס נכסי דמו (לא וידאו של מודל)" if origins.get("demo") else "")}

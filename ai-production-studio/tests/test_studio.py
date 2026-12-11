@@ -369,7 +369,7 @@ class StudioTests(unittest.TestCase):
         c.patch(f"/api/projects/{pid}", {"section": "brief", "value": {"resolution": "512x288"}})
         c.patch(f"/api/projects/{pid}", {"section": "approval_mode", "value": "auto"})
         mock = Client(COMFY_PORT, "")
-        mock.post("/mock/config", {"delay": 4, "fail_next": 0, "scale": 0.5})  # half-res → QC "needs human review"
+        mock.post("/mock/config", {"delay": 4, "fail_next": 0, "scale": 0.4})  # under half size → "needs human review"
         submitted0 = mock.get("/mock/state")["submitted"]
         c.post(f"/api/projects/{pid}/produce", {"engine": "comfyui", "workflow_id": wid})
         approve_pending(c, pid)  # budget approval required even in auto mode
@@ -908,8 +908,12 @@ class StudioTests(unittest.TestCase):
         self.assertAlmostEqual(rep["output_duration"], 7.7, delta=0.4)
         # third run (direct API): HDR-tagged phone clip, crop fill, 16:9, background song that dips under speech
         hdr = WORK / "inputs" / "talk_hlg.mp4"
+        # the HLG tags are also written into the H.264 stream itself (VUI), as a phone does: FFmpeg 8 does not
+        # always carry the container-level options into the stream, and ffprobe reads the stream
         ffmpeg("-i", str(self.inputs / "talk.mp4"), "-c:v", "libx264", "-color_primaries", "bt2020", "-color_trc",
-               "arib-std-b67", "-colorspace", "bt2020nc", "-c:a", "copy", str(hdr))
+               "arib-std-b67", "-colorspace", "bt2020nc", "-bsf:v",
+               "h264_metadata=colour_primaries=9:transfer_characteristics=18:matrix_coefficients=9",
+               "-c:a", "copy", str(hdr))
         h = c.upload(pid, str(hdr), "footage")
         c.upload(pid, str(self.inputs / "song.mp3"), "song")
         c.wait_jobs(pid, timeout=200)
@@ -982,6 +986,7 @@ class StudioTests(unittest.TestCase):
                 return p if p.get("stage") == "delivered" else None
             prod = wait_until(delivered, 600, 1.5, "delivered without clicks")
             self.assertEqual(prod["delivery"]["verification"]["status"], "pass")
+            self.assertAlmostEqual(prod["delivery"]["duration"], 12, delta=0.3)  # measured from the file
             aps = c.get(f"/api/approvals?project_id={pid}")
             self.assertFalse([a for a in aps if a["status"] == "pending"], aps)
             ok_b = [a for a in aps if a["kind"] == "budget" and a["status"] == "approved"]
@@ -1026,6 +1031,10 @@ class StudioTests(unittest.TestCase):
         self.assertEqual([i["name"] for i in by["prop"]], ["MOCK מטריה"])
         self.assertEqual(by["prop"][0]["shots"], ["S03"])
         self.assertEqual([i["ref"] for i in by["frame"]], ["S01", "S02", "S03"])
+        # every shot carries the clip's subject, so no shot drifts away from it
+        self.assertEqual(doc["brief"].get("concept_en"), "MOCK sunset over a calm sea")
+        self.assertTrue(all("MOCK sunset over a calm sea" in s["prompt"]["main"] for s in doc["shots"]),
+                        [s["prompt"]["main"] for s in doc["shots"]])
         ch = next(x for x in doc["characters"] if x["name"] == "MOCK דנה")
         self.assertIn(ch["id"], doc["shots"][0]["character_ids"])
         self.assertNotIn(ch["id"], doc["shots"][2]["character_ids"])
@@ -1135,6 +1144,8 @@ class StudioTests(unittest.TestCase):
                                                               "item_ids": [f2["id"]]})
             c.wait_jobs(pid, timeout=180)
             self.assertEqual(lm.get("/mock/state")["identity_calls"], 2)
+            # memory: the chat model was unloaded from (mock) Ollama before each local render
+            self.assertIn("mock-model", lm.get("/mock/state")["unloaded"])
             f2 = next(i for i in c.get(f"/api/projects/{pid}")["lookbook"] if i["id"] == f2["id"])
             self.assertEqual(len(f2["images"]), 2, f2)
             self.assertEqual([im["identity"]["min"] for im in f2["images"]], [4, 8])

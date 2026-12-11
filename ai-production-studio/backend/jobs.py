@@ -146,6 +146,10 @@ def set_paused(paused: bool) -> None:
 
 # ---------------------------------------------------------------- worker
 
+# local renders that load a large model: a loaded chat model is unloaded first (see llm.free_memory)
+MEMORY_HEAVY = {"render_take", "look_image"}
+
+
 class Worker:
     def __init__(self) -> None:
         self._stop = threading.Event()
@@ -232,6 +236,12 @@ class Worker:
         ctx = Ctx(j)
         fn = HANDLERS[j["type"]]
         ctx.log(f"התחלה (ניסיון {j['attempts']}/{j['max_attempts']})")
+        if j["heavy"] and j["type"] in MEMORY_HEAVY and (j.get("params") or {}).get("engine") not in ("demo", None):
+            try:
+                from . import llm
+                llm.free_memory(ctx.log)
+            except Exception:  # noqa: BLE001 — freeing memory is a courtesy; the job runs either way
+                pass
         try:
             res = fn(j, ctx) or {}
             prev = get(jid)["result"] or {}

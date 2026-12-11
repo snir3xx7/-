@@ -31,6 +31,7 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
         "model": "",
         "chat_model": "",
         "vision": False,
+        "unload_before_heavy": True,  # free the chat model's memory (Ollama) before a local image/video render
         "timeout_s": 120,
     },
     "cloud": {"enabled": False, "provider": "", "base_url": "", "model": "", "note": "כבוי כברירת מחדל"},

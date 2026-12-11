@@ -8,7 +8,7 @@ from pathlib import Path
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from backend import builtin_wf, comfy, orchestrator, tools  # noqa: E402
+from backend import builtin_wf, comfy, media, orchestrator, tools  # noqa: E402
 
 FFMPEG7 = """Filters:
   T.. = Timeline support
@@ -78,6 +78,33 @@ class BuiltinWorkflowTests(unittest.TestCase):
             for n in b["custom_nodes"]:
                 self.assertIn(n["commit"], sh)
                 self.assertIn(n["pip"], sh)
+
+
+class MacReportFixes(unittest.TestCase):
+    def test_user_length_wins_over_model_reading(self):
+        doc = {"brief": {"duration": 20, "aspect": "16:9"}, "shots": []}
+        # the local model understood "make a clip" but returned no length: the 10 the user wrote is kept
+        cmd = orchestrator._command_for({"action": "auto_produce", "idea": "שקיעה בים"}, doc,
+                                        "תפיק לי מאפס קליפ של 10 שניות ב־9:16 על שקיעה בים")
+        self.assertIn("10 שניות", cmd)
+        self.assertIn("9:16", cmd)
+        cmd = orchestrator._command_for({"action": "plan", "duration": 30}, doc, "תכנן קליפ של 15 שניות")
+        self.assertIn("15 שניות", cmd)
+
+    def test_model_size_is_information_not_a_retry(self):
+        import subprocess
+        import tempfile
+        d = Path(tempfile.mkdtemp())
+        for size, expect in (("1024x576", "info"), ("480x270", "warn")):
+            f = d / f"{size}.mp4"
+            subprocess.run(["ffmpeg", "-y", "-v", "error", "-f", "lavfi", "-i", f"testsrc2=s={size}:r=25:d=2",
+                            "-pix_fmt", "yuv420p", str(f)], check=True)
+            r = media.technical_qc(f, {"duration": 2, "width": 1920, "height": 1080, "fps": 24})
+            res = next(c for c in r["checks"] if c["name"] == "רזולוציה")
+            fps = next(c for c in r["checks"] if c["name"] == "FPS")
+            self.assertEqual(res["status"], expect, res)
+            self.assertEqual(fps["status"], "info")
+            self.assertEqual(r["status"], "pass" if expect == "info" else "warn", r["checks"])
 
 
 if __name__ == "__main__":
