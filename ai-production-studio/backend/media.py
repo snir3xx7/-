@@ -29,7 +29,8 @@ def probe(path: Path) -> Dict[str, Any]:
         res.update({"width": v.get("width"), "height": v.get("height"), "vcodec": v.get("codec_name"),
                     "fps": _rate(v.get("avg_frame_rate") or v.get("r_frame_rate")),
                     "nb_frames": int(v.get("nb_frames") or 0) or None,
-                    "pix_fmt": v.get("pix_fmt")})
+                    "pix_fmt": v.get("pix_fmt"), "color_transfer": v.get("color_transfer"),
+                    "hdr": v.get("color_transfer") in ("arib-std-b67", "smpte2084")})
         rot = 0
         try:
             rot = int(float((v.get("tags") or {}).get("rotate") or 0))

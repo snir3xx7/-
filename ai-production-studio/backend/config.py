@@ -36,11 +36,17 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
     "cloud": {"enabled": False, "provider": "", "base_url": "", "model": "", "note": "כבוי כברירת מחדל"},
     "mlx": {"python": "", "command": "", "model": "", "label": "", "steps": 9},
     "tools": {"ffmpeg": "", "ffprobe": ""},
+    # transcription for talking shorts: an already-installed Python with faster-whisper / mlx-whisper + a model on disk
+    "speech": {"python": "", "engine": "", "model": "", "label": "", "language": "he"},
     "queue": {"heavy_concurrency": 1, "light_concurrency": 2, "max_attempts": 3, "paused": False},
-    "approval_mode": "concept_test_roughcut",  # milestones | concept_test_roughcut | auto
+    "approval_mode": "concept_test_roughcut",
+    # standing approval for automatic runs (the user asked for full automation with no limits).
+    # Installs, cloud, deleting files and system access are never covered by it and still ask.
+    "automation": {"enabled": True, "unlimited": True, "max_shots": 50, "max_minutes": 120, "max_gb": 20,
+                   "min_free_gb": 10},  # milestones | concept_test_roughcut | auto
     "uploads": {"max_mb": 4096},
     "allowed_folders": [],
-    "video_engine": "",  # "" | "comfyui" | "demo"
+    "video_engine": "auto",  # "auto" (what is connected) | "" (ask) | "comfyui" | "mlx" | "demo"
 }
 
 _lock = threading.Lock()

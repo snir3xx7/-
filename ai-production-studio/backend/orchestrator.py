@@ -495,10 +495,12 @@ def messages(pid: Optional[str]) -> List[Dict[str, Any]]:
 
 
 ROUTABLE = {"analyze_video": "ניתוח סרטון", "analyze_audio": "ניתוח השיר", "moments": "בחירת הקטעים הכי טובים",
-            "status": "מצב וצפי סיום", "produce_film": "הפקת סרט מוגמר", "animatic": "אנימטיק מסטילס"}
+            "status": "מצב וצפי סיום", "produce_film": "הפקת סרט מוגמר", "animatic": "אנימטיק מסטילס",
+            "talking_short": "שורט מדבר (חיתוך שתיקות וטייקים, כתוביות לפי בחירה)"}
 # actions that change the project: the model's reading is shown as a command and runs only after "כן"
 CONFIRM = {"plan": "תכנון לוח שוטים", "edit_shot": "שינוי שוט", "lock_shot": "נעילת שוט", "unlock_shot": "ביטול נעילה",
-           "trim_edit": "קיצור בעריכה", "prompts": "יצירת פרומפטים מחדש"}
+           "trim_edit": "קיצור בעריכה", "prompts": "יצירת פרומפטים מחדש",
+           "auto_produce": "הפקה אוטומטית מלאה מאפס ועד קובץ מוגמר"}
 
 UNDERSTAND_SYS = (
     "You are the request interpreter of a local video production studio. The user writes Hebrew, often casually. "
@@ -512,6 +514,8 @@ UNDERSTAND_SYS = (
     "analyze_video = analyze an uploaded video (file = exact file name if mentioned);\n"
     "analyze_audio = analyze the song; moments = go over all videos and pick the best parts;\n"
     "status = progress, how long, is it done; produce_film = make the finished film; animatic = animatic from stills;\n"
+    "auto_produce = create a whole clip from scratch, fully automatic, from an idea (idea, duration, aspect);\n"
+    "talking_short = turn a talking-to-camera video into a short/reel (cut silences and retakes, optional captions);\n"
     "prompts = rewrite the generation prompts;\n"
     "ask = the request needs one missing detail: put ONE short Hebrew clarifying question in question;\n"
     "none = a question, opinion, idea discussion or small talk (no action).\n"
@@ -562,6 +566,13 @@ def _command_for(o: Dict[str, Any], doc: Dict[str, Any]) -> Optional[str]:
             asp = "16:9"
         idea = str(o.get("idea") or "").strip()[:200]
         return f"תכנן קליפ של {d:g} שניות ב־{asp}" + (f" — {idea}" if idea else "")
+    if act == "auto_produce":
+        d = _num(o.get("duration")) or float(doc["brief"].get("duration") or 20)
+        asp = str(o.get("aspect") or doc["brief"].get("aspect") or "16:9")
+        if not re.match(r"^\d{1,2}:\d{1,2}$", asp):
+            asp = "16:9"
+        idea = str(o.get("idea") or "").strip()[:300]
+        return f"תפיק לי מאפס קליפ של {d:g} שניות ב־{asp}" + (f" על {idea}" if idea else "")
     if act == "trim_edit":
         sec = _num(o.get("seconds")) or 1.0
         return f"קצר את ה{'פתיחה' if o.get('part') != 'ending' else 'סיום'} ב־{sec:g} שניות"
@@ -651,7 +662,20 @@ def handle_chat(pid: str, text: str, asset_ids: Optional[List[str]] = None) -> D
                 text = text + " " + str(o["file"])[:200]
     focus_v = [a for a in att if a["type"] == "video"]
     try:
-        if att and intent == "chat":
+        imgs = [a for a in att if a["type"] == "image"]
+        if att and intent == "chat" and text and imgs and producer._vision_ready():
+            # a question about attached images goes to the vision model, with the images
+            st = config.load_settings()["llm"]
+            ans = (llm.chat([{"role": "system", "content": "אתה מחלקת הרפרנסים באולפן הפקה. ענה בעברית בלבד, "
+                                                           "קצר ומקצועי, רק על סמך מה שרואים בתמונות."},
+                             {"role": "user", "content": text}],
+                            images=[projects.asset_path(pid, a) for a in imgs[:6]], actor="agent:ref_analyst")
+                   or "").strip()
+            reply = (f"מחלקת הרפרנסים הסתכלה על {', '.join(a['filename'] for a in imgs[:6])}:\n{ans}"
+                     if ans else "מודל הראייה החזיר תשובה ריקה. נסה לנסח שוב.")
+            meta.update({"mode": "llm", "agents": ["ref_analyst"],
+                         "vision_used": {"model": st.get("model"), "images": len(imgs[:6]), "answered": bool(ans)}})
+        elif att and intent == "chat":
             reply, m2 = producer.intake(pid, [a["id"] for a in att], text)
             meta["mode"] = "rules"
             meta["agents"] = m2.get("agents", [])
@@ -802,6 +826,11 @@ def handle_chat(pid: str, text: str, asset_ids: Optional[List[str]] = None) -> D
                          "אעדכן אותך כאן במהלך העבודה עם צפי מעודכן לפי הקצב האמיתי, ובסוף אכתוב מה הטובים ביותר. "
                          "אפשר לשאול בכל רגע ״מה המצב?״.")
                 meta["actions"].append({"kind": "tab", "tab": "moments", "label": "פתח את טאב רגעים"})
+        elif intent == "auto_produce":
+            reply = _auto_produce(pid, doc, text, req, meta)
+        elif intent == "talking_short":
+            reply = _talking(pid, doc, text, focus_v, req.get("options") or planner.parse_request(
+                "שורט " + text).get("options") or {}, meta)
         elif intent == "animatic":
             jobs.enqueue(pid, "animatic", "אנימטיק מסטילס", {}, heavy=False)
             reply = "מרכיב אנימטיק מסטילס (מסומן ״אנימטיק״, לא וידאו של מודל)."
@@ -828,6 +857,128 @@ def handle_chat(pid: str, text: str, asset_ids: Optional[List[str]] = None) -> D
     return {"id": mid, "text": reply, "meta": meta}
 
 
+def _pick_engine(doc: Dict[str, Any]) -> Tuple[str, str]:
+    """'auto' engine: the first real generator that is connected right now. Never the demo engine."""
+    from . import comfy, mlx_adapter
+    reasons = []
+    wid = doc.get("workflow_id") or next((w["id"] for w in db.q("SELECT id FROM workflows ORDER BY created DESC")), None)
+    if wid:
+        if comfy.test_connection().get("ok"):
+            if doc.get("workflow_id") != wid:
+                projects.mutate(doc["id"], lambda d: d.__setitem__("workflow_id", wid), "בחירת workflow", "producer")
+            return "comfyui", ""
+        reasons.append("ComfyUI לא עונה כרגע")
+    else:
+        reasons.append("אין workflow וידאו של ComfyUI מיובא")
+    if mlx_adapter.test_connection().get("ok"):
+        return "mlx", ""
+    reasons.append("MLX לא מחובר")
+    return "", "לא מצאתי מנוע יצירה מחובר: " + ", ".join(reasons) + "."
+
+
+def _auto_produce(pid: str, doc: Dict[str, Any], text: str, req: Dict[str, Any], meta: Dict[str, Any]) -> str:
+    """One command → plan → generate → QC → edit → mix → verified file. Stops only where the rules say it must."""
+    from . import pipeline
+    st = config.load_settings()
+    auto = st.get("automation") or {}
+    engine = st.get("video_engine") or ""
+    if (doc.get("production") or {}).get("active"):
+        return "כבר יש הפקה פעילה בפרויקט הזה.\n" + producer.status_reply(pid)
+    why_not = ""
+    if engine == "auto":
+        engine, why_not = _pick_engine(doc)
+    if engine not in pipeline.ENGINES or engine == "footage":
+        for k, e in pipeline.ENGINES.items():
+            if k != "footage":
+                meta["actions"].append({"kind": "produce", "engine": k, "label": e["label"], "note": e["proves_he"]})
+        return ((why_not + "\n\n" if why_not else "") +
+                "כדי להפיק מאפס צריך מנוע שיוצר את התמונה. בחר אחד כאן, או הגדר אותו פעם אחת בהגדרות ← ״אוטומציה מלאה״.")
+    idea = re.sub(r"^(?:תפיק|הפק|תייצר|צור|תיצור)\s+(?:לי\s+)?(?:מאפס\s+)?", "", text).strip()
+
+    def mut(d):
+        if req.get("duration"):
+            d["brief"]["duration"] = req["duration"]
+        if req.get("aspect"):
+            d["brief"]["aspect"] = req["aspect"]
+            w, h = planner.wh_for(req["aspect"])
+            d["brief"]["resolution"] = f"{w}x{h}"
+        d["brief"]["concept"] = idea[:2000] or d["brief"].get("concept") or text
+        if auto.get("enabled"):
+            d["approval_mode"] = "auto"
+    projects.mutate(pid, mut, "בריף מהפקודה להפקה אוטומטית", "producer")
+    has_music = bool((doc.get("music") or {}).get("asset_id"))
+    if doc["shots"] and not has_music:
+        plan(pid, {**req, "intent": "plan", "raw": idea or text})  # new idea → new board (locked shots stay)
+    try:
+        pipeline.start(pid, engine, {})
+    except ValueError as e:
+        return f"לא התחלתי: {e}"
+    d2 = projects.get(pid)
+    refs = len([a for a in d2["assets"] if a["type"] == "image"])
+    lines = [f"מתחיל הפקה אוטומטית: {idea[:120] or 'לפי הבריף'}",
+             f"מנוע: {pipeline.ENGINES[engine]['label']} — {pipeline.ENGINES[engine]['proves_he']}.",
+             "השלבים: תכנון ולוח שוטים" + (" לפי מבנה השיר" if has_music else "")
+             + (f" (עם {refs} תמונות רפרנס)" if refs else "")
+             + " → טייק מבחן ומדידה → כל השוטים + בקרת איכות לכל טייק (טייק שנפסל נוצר מחדש) → עריכה → מיקס → "
+               "רנדר → בדיקת הקובץ המוגמר → מסירה."]
+    if auto.get("enabled") and auto.get("unlimited"):
+        lines.append("לא אעצור לשאול אותך עד הקובץ המוגמר — ללא מגבלות, כפי שביקשת. טייק שלא עובר בקרה נוצר מחדש; "
+                     "אם אחרי כל הניסיונות נשאר רק טייק מפוקפק, אבחר את הטוב ביותר ואכתוב בסיכום מה בחרתי ולמה. "
+                     "העצירה היחידה: אם הדיסק כמעט מלא.")
+    elif auto.get("enabled"):
+        lines.append(f"לא אעצור לשאול, כל עוד המקרה הגרוע (לפי טייק המבחן) בתוך המגבלות שקבעת: עד "
+                     f"{auto.get('max_shots')} שוטים, {auto.get('max_minutes')} דקות, {auto.get('max_gb')}GB. "
+                     "אם זה חורג — אעצור ואשאל.")
+    else:
+        lines.append("האישור הקבוע לאוטומציה כבוי, אז אעצור לאישורים לפי מצב האישורים של הפרויקט. "
+                     "להפעלה: הגדרות ← ״אוטומציה מלאה״.")
+    lines.append("אעדכן כאן בכל שלב. אפשר לשאול בכל רגע ״מה המצב?״.")
+    meta["agents"] = ["screenwriter", "film_editor", "qc"]
+    meta["actions"].append({"kind": "tab", "tab": "production", "label": "פתח טאב הפקה"})
+    return "\n".join(lines)
+
+
+def _talking(pid: str, doc: Dict[str, Any], text: str, focus_v, opts: Dict[str, Any], meta: Dict[str, Any]) -> str:
+    from . import speech
+    vids = [a for a in doc["assets"] if a["type"] == "video" and a.get("origin") == "upload"]
+    if not vids:
+        return "לא מצאתי סרטון. גרור לכאן את הסרטון שבו אתה מדבר למצלמה, ואז כתוב ״תעשה מזה שורט״."
+    if any(j["type"] == "talking_short" and j["status"] in ("queued", "running") for j in jobs.list_jobs(pid)):
+        return "השורט כבר בעבודה.\n" + producer.status_reply(pid)
+    a = _pick_asset(focus_v or vids, text)
+    if not (a.get("meta") or {}).get("has_audio"):
+        return f"ב־{a['filename']} אין ערוץ קול, אז אין דיבור לחתוך. בחר סרטון אחר."
+    o = {**speech.DEFAULTS, **opts}
+    eng = speech.status()
+    notes = []
+    if o["transcribe"] and not eng["ready"]:
+        notes.append("אין מנוע תמלול מותקן, אז הפעם אחתוך שתיקות לפי עוצמת הקול בלבד, בלי כתוביות ובלי זיהוי "
+                     "טייקים חוזרים. להתקנה: מסך חיבורים ← תמלול דיבור.")
+    ahead = producer.ahead_of(pid)
+    jid = jobs.enqueue(pid, "talking_short", f"שורט מדבר מ־{a['filename']}", {"asset_id": a["id"], "options": opts},
+                       heavy=True)
+    est = producer.estimate_job(jobs.get(jid), doc)
+    dur = (a.get("meta") or {}).get("duration") or 0
+    tr = o["transcribe"] and eng["ready"]
+    meta["agents"] = ["film_editor", "qc"]
+    meta["actions"].append({"kind": "tab", "tab": "talking", "label": "פתח טאב שורט מדבר"})
+    lines = [f"קיבלתי. עושה שורט מ־{a['filename']} ({producer.fmt_dur(dur)}). התוכנית:"]
+    lines.append("1. " + ("תמלול מקומי מילה־מילה (" + eng.get("label", "") + ")" if tr
+                          else "בלי תמלול — זיהוי דיבור ושקט לפי עוצמת הקול"))
+    lines.append("2. הוצאת שתיקות" + (", מילות מילוי (״רגע״, ״עוד פעם״) וטייקים חוזרים — נשאר הטייק האחרון"
+                                       if tr and o["remove_retakes"] else ""))
+    lines.append("3. " + ("כתוביות בעברית, עד 3 מילים בכל פעם, צרובות בווידאו + קובץ SRT" if tr and o["captions"]
+                          else "בלי כתוביות" + (" (ביקשת)" if not opts.get("captions", True) or not opts.get("transcribe", True)
+                                                 else "")))
+    lines.append(f"4. מסגור {o['aspect']} "
+                 + {"blur": "עם רקע מטושטש מאחור (בלי פסים שחורים)", "crop": "בחיתוך למילוי המסך",
+                    "pad": "עם פסים שחורים"}[o["fill"]]
+                 + f", עוצמה לרשתות {o['loudness']} LUFS" + (", מוזיקה שיורדת כשמדברים" if o["music"] else ""))
+    lines.append("5. סוכן בקרה בודק את הקובץ המוגמר פעמיים, בנפרד: משך, פענוח מלא, כל קטע במקום, קול, עוצמה, כתוביות")
+    lines.append(producer.eta_text(est, ahead) + ". כשאסיים אכתוב כאן מה הוצאתי ולמה, ומה הבודק מצא.")
+    return "\n".join(lines + notes)
+
+
 def _pick_asset(items: List[Dict[str, Any]], text: str) -> Dict[str, Any]:
     """The file the user named (by full name or name without extension), else the last uploaded."""
     low = text.lower()
@@ -840,14 +991,21 @@ def _pick_asset(items: List[Dict[str, Any]], text: str) -> Dict[str, Any]:
 
 
 PRODUCER_SYS = (
-    "אתה ״המפיק הראשי״ באולפן הפקה מקומי. אתה מדבר עם יוצר שאינו מתכנת. ענה בעברית בלבד (בלי מילים באנגלית), טבעית, חמה ומקצועית, "
-    "בפסקאות קצרות. תן דעה, הסבר מה כדאי לעשות ולמה, ושאל שאלת הבהרה אחת אם חסר מידע.\n"
+    "אתה ״המפיק הראשי״ באולפן הפקה מקומי. אתה מדבר עם יוצר שאינו מתכנת. ענה בעברית בלבד (בלי מילים באנגלית), טבעית, חמה ומקצועית.\n"
+    "סגנון: תשובה ישירה במשפט הראשון. אחריה רק מה שעוזר: למה, ומה הצעד הבא. "
+    "בלי הקדמות, בלי חזרה על השאלה, בלי מחמאות ריקות. כשיש כמה צעדים, כתוב רשימה ממוספרת קצרה. "
+    "תן דעה מקצועית אמיתית, גם אם היא לא מה שהמשתמש רצה לשמוע. "
+    "אם חסר פרט אחד שבלעדיו אי אפשר להתקדם, שאל עליו בשאלה אחת. "
+    "אם משהו לא אפשרי באולפן היום, אמור את זה במפורש והצע את החלופה הקרובה.\n"
     "כללים: אל תמציא עובדות, מספרים, זמני סיום או תוצאות ניתוח שלא מופיעים בהקשר. "
     "אתה לא מבצע פעולות בעצמך מתוך התשובה הזאת — אם צריך פעולה, אמור למשתמש איזה משפט לכתוב או על איזה כפתור ללחוץ.\n"
     "פעולות שהאולפן יודע לבצע כשכותבים לו: ״נתח את הוידאו״ (אפשר עם שם קובץ), ״מצא את הרגעים הכי טובים״ "
     "(סריקת כל הסרטונים ובחירת קטעים), ״נתח את השיר״, ״תכנן קליפ של X שניות ב־16:9״, ״תשנה רק את שוט N: ...״, "
-    "״נעל שוט N״, ״הפק סרט מוגמר״, ״קצר את הפתיחה בשנייה״, ״מה המצב?״ (סטטוס וצפי סיום). "
-    "טאבים: בריף, לוח, רגעים, רפרנסים, מוזיקה, פרומפטים, הפקה, עריכה, ייצוא, גרסאות.")
+    "״נעל שוט N״, ״הפק סרט מוגמר״, ״קצר את הפתיחה בשנייה״, ״מה המצב?״ (סטטוס וצפי סיום), "
+    "״תעשה מזה שורט״ (סרטון שמדברים בו למצלמה: חיתוך שתיקות וטייקים, תמלול וכתוביות לפי בחירה — "
+    "״בלי כתוביות״, ״בלי תמלול״, ״בריבוע״, ״עם מוזיקה״). "
+    "בסוף כל הפקה סוכן בקרה בודק את הקובץ המוגמר פעמיים ומדווח. "
+    "טאבים: בריף, לוח, רגעים, שורט מדבר, רפרנסים, מוזיקה, פרומפטים, הפקה, עריכה, ייצוא, גרסאות.")
 
 
 def _llm_conversation(pid: str, doc: Dict[str, Any], text: str) -> str:
@@ -865,6 +1023,9 @@ def _llm_conversation(pid: str, doc: Dict[str, Any], text: str) -> str:
         "video_analyses": [{"file": next((a["filename"] for a in doc["assets"] if a["id"] == x.get("asset_id")), "?"),
                             "shots": len(x.get("shots") or [])} for x in (doc.get("analyses") or [])][-5:],
         "production_active": bool((doc.get("production") or {}).get("active")),
+        "talking_short": ((doc.get("talking") or {}).get("report") or {}) and {
+            k: doc["talking"]["report"].get(k) for k in ("source", "source_duration", "output_duration", "segments",
+                                                         "captions", "removed_seconds")},
         "status_now": producer.status_reply(pid),
     }
     hist = [m for m in messages(pid) if m["role"] in ("user", "producer")][-9:-1]

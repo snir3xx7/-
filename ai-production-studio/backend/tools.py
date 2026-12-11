@@ -1,8 +1,9 @@
 """Approved local tools only. Every external program is called with a fixed
 argument list (never through a shell) and every call is logged.
 
-Allowed executables: ffmpeg, ffprobe, the configured MLX command, and the
-macOS ``open`` command for the Finder bridge. Nothing else can be started.
+Allowed executables: ffmpeg, ffprobe, the configured MLX command, the
+macOS ``open`` command for the Finder bridge, and the configured speech Python
+running only the studio's own whisper_run.py. Nothing else can be started.
 """
 import os
 import shutil
@@ -94,7 +95,11 @@ def run(args: List[str], *, job_id: Optional[str] = None, timeout: float = 3600,
     s = config.load_settings()
     allowed = {"ffmpeg", "ffprobe", "open"}
     mlx_cmd = (s.get("mlx") or {}).get("command") or ""
-    if not (base in allowed or (mlx_cmd and os.path.realpath(exe) == os.path.realpath(mlx_cmd))):
+    speech_ok = False
+    if base.startswith("python"):
+        from . import speech  # only the configured speech Python running the studio's own runner script
+        speech_ok = speech.is_runner_call(args)
+    if not (base in allowed or speech_ok or (mlx_cmd and os.path.realpath(exe) == os.path.realpath(mlx_cmd))):
         security.audit(actor, "tool.refused", base, {"reason": "not on approved tool list"}, ok=False)
         raise ToolError(f"הכלי {base} אינו ברשימת הכלים המאושרים", "not_allowed")
     for a in args:

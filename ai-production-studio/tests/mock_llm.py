@@ -13,6 +13,9 @@ STATE = {"calls": 0, "invalid_next": 0, "last_user": "", "reject_json_object": F
 
 
 def answer(system: str, user: str) -> dict:
+    if "הכן 3 שוטים" in user:
+        return {"shots": [{"description": f"MOCK תיאור {i}", "shot_type": "Wide shot", "prompt": f"MOCK prompt {i}"}
+                          for i in range(1, 4)]}
     if "request interpreter" in system:
         msg = user.split("New message (Hebrew):")[-1]
         if "תסיים" in msg:
@@ -69,6 +72,10 @@ class H(BaseHTTPRequestHandler):
             return self._json({"data": [{"id": "mock-model"}]})
         if self.path == "/mock/state":
             return self._json(STATE)
+        if self.path == "/api/version":  # Ollama-style endpoints
+            return self._json({"version": "0.0.0-mock"})
+        if self.path == "/api/tags":
+            return self._json({"models": [{"name": "mock-model"}]})
         self._json({}, 404)
 
     def do_POST(self):
@@ -77,14 +84,22 @@ class H(BaseHTTPRequestHandler):
         if self.path == "/mock/config":
             STATE.update(body)
             return self._json(STATE)
+        if self.path == "/api/show":
+            return self._json({"capabilities": ["completion", "vision"]})
         STATE["calls"] += 1
         if STATE["reject_json_object"] and (body.get("response_format") or {}).get("type") == "json_object":
             return self._json({"error": "'response_format.type' must be 'json_schema' or 'text'"}, 400)
         msgs = body.get("messages", [])
         system = next((m["content"] for m in msgs if m["role"] == "system"), "")
         user = next((m["content"] for m in reversed(msgs) if m["role"] == "user"), "")
+        n_img = 0
         if isinstance(user, list):
-            STATE["images"] += sum(1 for p in user if p.get("type") == "image_url")
+            n_img = sum(1 for p in user if p.get("type") == "image_url")
+            STATE["images"] += n_img
+            utext = " ".join(p.get("text", "") for p in user if p.get("type") == "text")
+            if not body.get("response_format") and "Return JSON" not in system:
+                content = "red" if "main color" in utext else f"MOCK-VISION: ראיתי {n_img} תמונות"
+                return self._json({"choices": [{"message": {"role": "assistant", "content": content}}]})
         STATE["last_user"] = user if isinstance(user, str) else "[multimodal]"
         if STATE["invalid_next"] > 0:
             STATE["invalid_next"] -= 1

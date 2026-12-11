@@ -9,6 +9,7 @@ finished work.
 """
 import math
 import os
+import shutil
 import time
 import traceback
 from pathlib import Path
@@ -45,6 +46,18 @@ def h_render_take(job, ctx):
         ctx.log("הטייק כבר נוצר בעבר — לא מריץ שוב")
         return {}
     doc = projects.get(pid)
+    # the server may have stopped after the take was saved but before this job was marked done: don't render twice
+    prev = next((t for t in doc.get("takes") or [] if t.get("job_id") == job["id"]), None)
+    if prev:
+        ctx.log("הטייק כבר נשמר לפני שהשרת נעצר — לא מריץ שוב")
+        qc = next((j["id"] for j in jobs.list_jobs(pid) if j["type"] == "qc_take"
+                   and j["params"].get("take_id") == prev["id"]), None)
+        if not qc:
+            qc = jobs.enqueue(pid, "qc_take", f"בקרת איכות {prev['shot_id']}",
+                              {"take_id": prev["id"], "shot_id": prev["shot_id"]}, heavy=False, priority=3,
+                              batch_id=job.get("batch_id"))
+        a = next((x for x in doc["assets"] if x["id"] == prev.get("asset_id")), {})
+        return {"take_id": prev["id"], "qc_job": qc, "file": a.get("path"), "origin": prev.get("origin")}
     shot = _shot(doc, p["shot_id"])
     spec = _spec(doc, shot)
     engine = p["engine"]
@@ -494,6 +507,34 @@ def _needs(mode: str, step: str) -> bool:
     return step in ("concept", "budget", "roughcut")  # default
 
 
+def standing_rule_allows(mode: str, shots: int, est_s: Optional[float], est_b: Optional[float],
+                         max_att: int) -> Dict[str, Any]:
+    """The user's one-time standing approval for automatic runs (Settings), with hard limits.
+    Worst case (every shot needs every attempt) must fit; without a measured test take nothing is approved."""
+    a = config.load_settings().get("automation") or {}
+    if mode != "auto" or not a.get("enabled"):
+        return {"ok": False, "why": ""}
+    free = shutil.disk_usage(str(config.DATA_DIR)).free / 1e9
+    floor = float(a.get("min_free_gb", 10))
+    if free < floor:
+        return {"ok": False, "why": f"נשארו רק {free:.0f}GB פנויים בדיסק (מתחת ל־{floor:.0f}GB) — עוצר כדי שהמחשב לא ייתקע"}
+    if a.get("unlimited"):
+        return {"ok": True, "why": f"{shots} שוטים, ללא מגבלות (כפי שביקשת); פנויים {free:.0f}GB"}
+    if not est_s:
+        return {"ok": False, "why": "אין מדידה מטייק מבחן, אז אין דרך לדעת שזה בתוך המגבלות שקבעת"}
+    worst_min = est_s * shots * max_att / 60
+    worst_gb = (est_b or 0) * shots * max_att / 1e9
+    lim_s, lim_m, lim_g = int(a.get("max_shots", 50)), float(a.get("max_minutes", 120)), float(a.get("max_gb", 20))
+    if shots > lim_s:
+        return {"ok": False, "why": f"{shots} שוטים — מעל המגבלה שקבעת ({lim_s})"}
+    if worst_min > lim_m:
+        return {"ok": False, "why": f"עד {worst_min:.0f} דקות במקרה הגרוע — מעל המגבלה שקבעת ({lim_m:.0f})"}
+    if worst_gb > lim_g:
+        return {"ok": False, "why": f"עד {worst_gb:.1f}GB במקרה הגרוע — מעל המגבלה שקבעת ({lim_g:.0f}GB)"}
+    return {"ok": True, "why": f"{shots} שוטים, עד {worst_min:.0f} דק׳ ו־{worst_gb:.1f}GB במקרה הגרוע "
+                              f"(מגבלות: {lim_s} שוטים, {lim_m:.0f} דק׳, {lim_g:.0f}GB)"}
+
+
 def start(pid: str, engine: str, opts: Dict[str, Any]) -> Dict[str, Any]:
     if engine not in ENGINES:
         raise ValueError("מנוע לא מוכר")
@@ -677,12 +718,22 @@ def _advance(pid: str) -> None:
                 payload = {"shots": n, "max_attempts": max_att, "est_seconds": est_s and est_s * n,
                            "est_bytes": est_b and est_b * n, "test": test, "engine": engine}
                 title = "אישור טייק מבחן ותקציב הרצה" if mode != "auto" else "אישור תקציב (מצב אוטומטי)"
-                approvals.create(pid, "budget", title, detail, payload)
+                aid = approvals.create(pid, "budget", title, detail, payload)
+                rule = standing_rule_allows(mode, n, est_s, est_b, max_att)
+                if rule["ok"]:
+                    approvals.decide(aid, True, "אושר אוטומטית לפי האישור הקבוע שלך: " + rule["why"])
+                    security.audit("standing_rule", "approval.auto", aid, {"kind": "budget", "why": rule["why"]})
+                    goto("rendering", "תקציב אושר אוטומטית (אישור קבוע) — הפקת חומרי גלם")
+                    return _advance(pid)
+                if mode == "auto" and rule.get("why"):
+                    _mark(pid, "budget", "waiting", "ממתין לאישור: " + rule["why"])
+                    return
                 _mark(pid, "budget", "waiting", "ממתין לאישור תקציב")
                 return
         goto("rendering", "תקציב אושר — הפקת חומרי גלם")
         return _advance(pid)
     if stage == "rendering":
+        auto_on = mode == "auto" and bool((config.load_settings().get("automation") or {}).get("enabled"))
         sj = _shot_jobs(pid)
         busy = False
         missing = []
@@ -705,11 +756,16 @@ def _advance(pid: str) -> None:
                 continue
             takes = [t for t in doc["takes"] if t["shot_id"] == s["id"]]
             needs_review = [t for t in takes if (t.get("qc") or {}).get("verdict") == "needs_review"]
-            if needs_review:
-                missing.append({"shot": s["id"], "why": "דורש בדיקה אנושית", "takes": [t["id"] for t in needs_review]})
-                continue
             # count every render attempt (a job may auto-retry), not just jobs
             tries = sum(max(1, int(j.get("attempts") or 1)) for j in js if not j["params"].get("ab")) - int((prod.get("retry_base") or {}).get(s["id"], 0))
+            if needs_review and auto_on and tries >= max_att:
+                # full automation: no one to ask — take the best doubtful take and say so in the delivery report
+                best = min(needs_review, key=_doubts)
+                _auto_accept(pid, s["id"], best, max_att)
+                continue  # the shot is usable now; nothing else will wake the production up, so don't wait
+            if needs_review and not auto_on:
+                missing.append({"shot": s["id"], "why": "דורש בדיקה אנושית", "takes": [t["id"] for t in needs_review]})
+                continue
             if tries < max_att:
                 jobs.enqueue(pid, "render_take", f"טייק {s['id']} (ניסיון {tries + 1}/{max_att})",
                              {"shot_id": s["id"], "engine": engine, "workflow_id": prod.get("workflow_id"),
@@ -866,6 +922,37 @@ def _after_job(job: Dict[str, Any]) -> None:
 
 
 jobs.AFTER_HOOKS.append(_after_job)
+
+
+def _doubt_list(t: Dict[str, Any]) -> List[str]:
+    qc = t.get("qc") or {}
+    out = [f"{c.get('name')}: {c.get('detail')}" for c in (qc.get("technical") or {}).get("checks") or []
+           if c.get("status") not in ("pass", None)]
+    if (qc.get("visual") or {}).get("status") == "needs_review":
+        out.append("בדיקה חזותית: " + str((qc.get("visual") or {}).get("note") or "")[:120])
+    return out
+
+
+def _doubts(t: Dict[str, Any]) -> int:
+    return len(_doubt_list(t))
+
+
+def _auto_accept(pid: str, shot_id: str, take: Dict[str, Any], max_att: int) -> None:
+    why = "; ".join(_doubt_list(take)[:3])
+    note = (f"{shot_id}: אחרי {max_att} ניסיונות אף טייק לא עבר בקרה נקייה — נבחר אוטומטית הטוב מבין הטייקים "
+            f"שדרשו בדיקה ({take['id']})" + (f". הסיבה: {why}" if why else ""))
+
+    def mut(d):
+        for t in d["takes"]:
+            if t["id"] == take["id"]:
+                t["auto_accepted"] = True
+                t["auto_note"] = note
+        for sh in d["shots"]:
+            if sh["id"] == shot_id and not sh.get("locked"):
+                sh["selected_take"] = take["id"]
+        d["production"].setdefault("notes", []).append(note)
+    projects.mutate(pid, mut, f"בחירה אוטומטית של טייק ל־{shot_id}", "agent:qc")
+    security.audit("standing_rule", "take.auto_accept", take["id"], {"shot": shot_id})
 
 
 def approve_review_takes(pid: str, approval: Dict[str, Any]) -> List[str]:

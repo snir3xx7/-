@@ -30,6 +30,42 @@ export default function Settings() {
         <p className="muted">גם במצב אוטומטי: חריגה מתקציב, התקנה, ענן, שינוי החלטה נעולה או טייק חסר הכרחי — דורשים אישור.</p>
       </div>
       <div className="panel">
+        <h3>אוטומציה מלאה — אישור קבוע מראש (פעיל כברירת מחדל)</h3>
+        <label className="row">
+          <input type="checkbox" checked={!!s.automation?.enabled}
+            onChange={(e) => save({ automation: { ...s.automation, enabled: e.target.checked } })} />
+          אני מאשר מראש הפקות אוטומטיות (״הפק מאפס…״, ״הפק סרט מוגמר״) בתוך המגבלות האלה, בלי לעצור לשאול אותי
+        </label>
+        <label className="row">
+          <input type="checkbox" checked={!!s.automation?.unlimited} disabled={!s.automation?.enabled}
+            onChange={(e) => save({ automation: { ...s.automation, unlimited: e.target.checked } })} />
+          ללא מגבלות (עוצר רק אם הדיסק כמעט מלא)
+        </label>
+        <div className="row" style={{ gap: 16, marginTop: 6, opacity: s.automation?.unlimited ? 0.4 : 1 }}>
+          <label>עד <input type="number" min={1} max={200} style={{ width: 70 }} defaultValue={s.automation?.max_shots}
+            onBlur={(e) => save({ automation: { ...s.automation, max_shots: Number(e.target.value) } })} /> שוטים</label>
+          <label>עד <input type="number" min={1} max={1440} style={{ width: 70 }} defaultValue={s.automation?.max_minutes}
+            onBlur={(e) => save({ automation: { ...s.automation, max_minutes: Number(e.target.value) } })} /> דקות רנדר</label>
+          <label>עד <input type="number" min={1} max={500} style={{ width: 70 }} defaultValue={s.automation?.max_gb}
+            onBlur={(e) => save({ automation: { ...s.automation, max_gb: Number(e.target.value) } })} /> GB</label>
+        </div>
+        <p className="muted">
+          הבדיקה היא לפי המקרה הגרוע: כל שוט × כל הניסיונות, לפי טייק מבחן שנמדד בפועל. אם אין מדידה, או שהיא חורגת
+          מהמגבלה, ההפקה עוצרת ושואלת. התקנות, ענן וגישה לקבצים מחוץ לפרויקט תמיד דורשים אישור נפרד. כל אישור אוטומטי
+          נרשם ביומן.
+        </p>
+        <div className="field">
+          <label>מנוע ברירת מחדל ליצירה מאפס</label>
+          <select value={s.video_engine || ""} onChange={(e) => save({ video_engine: e.target.value })}>
+            <option value="auto">אוטומטי — מה שמחובר (ComfyUI, ואם לא אז MLX)</option>
+            <option value="">— לשאול אותי —</option>
+            <option value="comfyui">ComfyUI (וידאו שנוצר במודל)</option>
+            <option value="mlx">MLX (סטילס → אנימטיק)</option>
+            <option value="demo">דמו (בדיקת המערכת בלבד, מסומן DEMO)</option>
+          </select>
+        </div>
+      </div>
+      <div className="panel">
         <h3>תור עבודה</h3>
         <div className="field">
           <label>רנדר כבד במקביל</label>

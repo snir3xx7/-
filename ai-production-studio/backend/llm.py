@@ -95,3 +95,135 @@ def chat_json(system: str, user: str, **kw) -> Dict[str, Any]:
         out = out[out.find("{"):]
     start, end = out.find("{"), out.rfind("}")
     return json.loads(out[start:end + 1])
+
+
+# ---------------------------------------------------------------- capability check (before a model is marked active)
+
+def _red_png() -> bytes:
+    """A 32x32 solid red PNG, built in memory (no files, no tools)."""
+    import struct
+    import zlib
+    w = h = 32
+    raw = b"".join(b"\x00" + b"\xd0\x10\x10" * w for _ in range(h))
+
+    def chunk(t: bytes, d: bytes) -> bytes:
+        return struct.pack(">I", len(d)) + t + d + struct.pack(">I", zlib.crc32(t + d) & 0xFFFFFFFF)
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0))
+            + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b""))
+
+
+def _post(url: str, body: Dict[str, Any], timeout: float) -> Dict[str, Any]:
+    req = urllib.request.Request(url, data=json.dumps(body).encode(), headers={"Content-Type": "application/json"})
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        return json.loads(r.read().decode() or "{}")
+
+
+def _get(url: str, timeout: float = 4) -> Any:
+    with urllib.request.urlopen(url, timeout=timeout) as r:
+        return json.loads(r.read().decode() or "null")
+
+
+def probe(base_url: str, model: str, timeout: float = 180) -> Dict[str, Any]:
+    """Check one local model step by step, with a tiny real example for each capability.
+    Nothing is marked active unless its own test passed."""
+    import time as _t
+    _check_url(base_url)
+    root = base_url.rstrip("/")
+    root = root[:-3] if root.endswith("/v1") else root
+    res: Dict[str, Any] = {"model": model, "base_url": base_url, "steps": [], "tested": _t.time()}
+
+    def step(key: str, label: str, ok: Optional[bool], detail: str = "", sec: Optional[float] = None):
+        res["steps"].append({"key": key, "label": label, "ok": ok, "detail": detail[:300],
+                             "sec": round(sec, 1) if sec is not None else None})
+        res.setdefault("ok", {})[key] = ok
+        return ok
+
+    # 1. server
+    try:
+        v = _get(root + "/api/version")
+        step("server", "השרת עונה", True, f"Ollama {v.get('version', '?')}")
+        ollama = True
+    except Exception:
+        ollama = False
+        try:
+            _get(base_url.rstrip("/") + "/models")
+            step("server", "השרת עונה", True, "שרת תואם OpenAI")
+        except Exception as e:
+            step("server", "השרת עונה", False, f"אין תשובה מ־{root}: {e.__class__.__name__}")
+            return res
+    # 2. installed
+    try:
+        if ollama:
+            names = [m.get("name") for m in (_get(root + "/api/tags") or {}).get("models", [])]
+        else:
+            names = [m.get("id") for m in (_get(base_url.rstrip("/") + "/models") or {}).get("data", [])]
+        inst = model in names or (":" not in model and f"{model}:latest" in names)
+        step("installed", "המודל מותקן", inst, "" if inst else f"לא נמצא. מותקנים: {', '.join(n for n in names if n)[:200]}")
+        if not inst:
+            return res
+    except Exception as e:
+        step("installed", "המודל מותקן", False, str(e))
+        return res
+    # 3. what the server says the model can do (Ollama only)
+    caps: List[str] = []
+    if ollama:
+        try:
+            caps = list((_post(root + "/api/show", {"model": model}, 15) or {}).get("capabilities") or [])
+            step("capabilities", "יכולות לפי השרת", True, ", ".join(caps) or "השרת לא פירט")
+        except Exception as e:
+            step("capabilities", "יכולות לפי השרת", None, f"לא ידוע ({e.__class__.__name__})")
+    res["capabilities"] = caps
+    chat_url = base_url.rstrip("/") + "/chat/completions"
+
+    def ask(msgs, json_mode=False):
+        body: Dict[str, Any] = {"model": model, "messages": msgs, "temperature": 0.2}
+        if json_mode:
+            body["response_format"] = {"type": "json_object"}
+        t0 = _t.time()
+        try:
+            out = _post(chat_url, body, timeout)
+        except urllib.error.HTTPError as e:
+            if e.code != 400 or not json_mode:
+                raise
+            body.pop("response_format")
+            out = _post(chat_url, body, timeout)
+        return out["choices"][0]["message"]["content"] or "", _t.time() - t0
+
+    # 4. Hebrew answer
+    try:
+        txt, sec = ask([{"role": "user", "content": "ענה במשפט אחד בעברית: מה עושה במאי צילום?"}])
+        heb = any("֐" <= ch <= "׿" for ch in txt)
+        step("chat", "עונה בעברית", heb, txt.strip()[:160], sec)
+    except Exception as e:
+        step("chat", "עונה בעברית", False, f"{e.__class__.__name__}: {e}")
+        return res
+    # 5. structured output: the same shape the pre-production agents return
+    try:
+        txt, sec = ask([{"role": "system", "content": "Return JSON only."},
+                        {"role": "user", "content": "הכן 3 שוטים לקליפ קצר על רוכב אופניים בעיר בלילה. החזר JSON: "
+                         "{\"shots\": [{\"description\": \"תיאור בעברית\", \"shot_type\": \"סוג צילום\", "
+                         "\"prompt\": \"English image/video generation prompt\"}]}"}], json_mode=True)
+        s = txt.strip()
+        o = json.loads(s[s.find("{"):s.rfind("}") + 1])
+        shots = o.get("shots") or []
+        good = len(shots) == 3 and all(str(x.get(k) or "").strip() for x in shots
+                                       for k in ("description", "shot_type", "prompt"))
+        res["sample_shots"] = shots[:3]
+        step("json", "מחזיר מבנה מסודר (3 שוטים)", good, f"{len(shots)} שוטים" + ("" if good else " — חסרים שדות"), sec)
+    except Exception as e:
+        step("json", "מחזיר מבנה מסודר (3 שוטים)", False, f"{e.__class__.__name__}: {str(e)[:120]}")
+    # 6. vision: a red square — does it see red?
+    if caps and "vision" not in caps:
+        step("vision", "רואה תמונות", False, "השרת מדווח שהמודל לא תומך בתמונות")
+    else:
+        try:
+            b64 = base64.b64encode(_red_png()).decode()
+            txt, sec = ask([{"role": "user", "content": [
+                {"type": "text", "text": "What is the main color of this image? Answer with one word."},
+                {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{b64}"}}]}])
+            seen = any(w in txt.lower() for w in ("red", "אדום", "crimson", "scarlet"))
+            step("vision", "רואה תמונות", seen, f"ענה: {txt.strip()[:80]}", sec)
+        except Exception as e:
+            step("vision", "רואה תמונות", False, f"{e.__class__.__name__}: {str(e)[:120]}")
+    security.audit("user", "llm.probe", model, {"ok": res["ok"]})
+    return res

@@ -74,6 +74,34 @@ def parse_request(text: str) -> Dict[str, Any]:
     if re.search(r"מה\s+המצב|מה\s+קורה|סטטוס|התקדמות|איפה\s+(?:אתה|זה)\s+עומד|כמה\s+זמן|מתי\s+(?:זה\s+)?"
                  r"(?:יסתיים|ייגמר|יגמר|תסיים|יהיה\s+מוכן|מוכן)|כמה\s+(?:עוד\s+)?נשאר|סיימת", t):
         res["intent"] = "status"
+    elif re.search(r"שורט|ריל(?:ס)?\b|טיקטוק|רילז|מדבר\s+למצלמה|דיבור\s+למצלמה|תחתוך\s+(?:את\s+)?(?:ה)?שתיקות|"
+                   r"(?:הוצא|תוציא|תוריד|הורד|חתוך|תחתוך)\s+(?:את\s+)?(?:ה)?(?:שתיקות|טייקים|גמגומים)", t) and not (
+            re.search(r"\?\s*$", t) and not re.search(r"תעשה|תכין|הכן|צור|תחתוך|תוציא|תוריד", t)):
+        res["intent"] = "talking_short"
+        opts: Dict[str, Any] = {}
+        if re.search(r"בלי\s+(?:ה)?תמלול|ללא\s+(?:ה)?תמלול|לא\s+(?:צריך\s+)?(?:ל)?תמלל", t):
+            opts.update({"transcribe": False, "captions": False})
+        if re.search(r"בלי\s+(?:ה)?כתוביות|ללא\s+(?:ה)?כתוביות|לא\s+(?:צריך\s+)?כתוביות", t):
+            opts["captions"] = False
+        if re.search(r"(?:עם|ו?תוסיף|הוסף)\s+(?:ה)?מוזיקה|(?:עם|ו?תוסיף|הוסף)\s+(?:את\s+)?(?:ה)?שיר", t):
+            opts["music"] = True
+        if re.search(r"ריבוע|1:1", t):
+            opts["aspect"] = "1:1"
+        elif re.search(r"אופקי|16:9|יוטיוב", t):
+            opts["aspect"] = "16:9"
+        elif re.search(r"4:5|אינסטגרם\s+פיד", t):
+            opts["aspect"] = "4:5"
+        if re.search(r"(?:בלי|ללא)\s+(?:רקע\s+)?(?:מטושטש|טשטוש)|חיתוך\s+מלא|תמלא\s+את\s+המסך", t):
+            opts["fill"] = "crop"
+        if re.search(r"פסים\s+שחורים", t):
+            opts["fill"] = "pad"
+        if re.search(r"(?:תשאיר|השאר|בלי\s+להוריד)\s+(?:את\s+)?(?:ה)?טייקים", t):
+            opts["remove_retakes"] = False
+        res["options"] = opts
+    elif re.search(r"מאפס|עד\s+(?:ל)?(?:ה)?מוצר\s+(?:ה)?מוגמר|מההתחלה\s+(?:ו)?עד\s+הסוף|באוטומציה\s+מלאה|"
+                   r"(?:תפיק|הפק|תייצר|צור|תיצור)\s+(?:לי\s+)?(?:קליפ|סרט|סרטון|פרסומת)\s+(?:על|של|עם|ש)", t) and not (
+            re.search(r"\?\s*$", t) and not re.search(r"תפיק|הפק|תייצר|צור|תיצור", t)):
+        res["intent"] = "auto_produce"
     elif re.search(r"הפק\s+(?:סרט|קליפ)\s+מוגמר|הפק\s+מזה\s+קליפ|קליפ\s+מלא|סרט\s+מוגמר", t):
         res["intent"] = "produce_film"
     elif re.search(r"(קצר|הארך|קיצור|הארכה).{0,12}(פתיחה|סיום|התחלה)", t):

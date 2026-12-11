@@ -21,8 +21,10 @@ PRIORS = {
     "vision_frame": 10.0,     # per frame rated by a local 7B vision model
     "analyze_video_media": 0.6,
     "analyze_audio_media": 0.15,
+    "transcribe_media": 0.4,  # per second of speech, whisper large-v3-turbo int8 on CPU (first guess)
+    "talking_media": 0.5,     # per second of source: render + 2 checking passes
 }
-UNIT_FLOOR = {"analyze_video_media": 6.0, "analyze_audio_media": 3.0}
+UNIT_FLOOR = {"analyze_video_media": 6.0, "analyze_audio_media": 3.0, "talking_media": 10.0}
 
 
 # ---------------------------------------------------------------- rates
@@ -132,6 +134,13 @@ def estimate_job(job: Dict[str, Any], doc: Optional[Dict[str, Any]] = None) -> O
         if job["type"] == "analyze_video" and config.load_settings()["llm"].get("vision"):
             parts.append(("vision_frame", 1.5))  # one call with up to 6 thumbnails
         return estimate(parts)
+    if job["type"] == "talking_short":
+        from . import speech
+        d = _media_dur(_asset(doc, p.get("asset_id"))) or 30.0
+        parts = [("talking_media", d)]
+        if (p.get("options") or {}).get("transcribe", True) and speech.status()["ready"]:
+            parts.append(("transcribe_media", d))
+        return estimate(parts)
     return None
 
 
@@ -186,7 +195,7 @@ class ScanProgress:
 
 # ---------------------------------------------------------------- summaries after a job
 
-SUMMARY_TYPES = ("analyze_video", "analyze_audio", "scan_moments", "render_film", "describe_refs")
+SUMMARY_TYPES = ("analyze_video", "analyze_audio", "scan_moments", "render_film", "describe_refs", "talking_short")
 
 
 def _summ_video(doc, job) -> Tuple[str, Dict[str, Any]]:
@@ -284,6 +293,35 @@ def _summ_film(doc, job) -> Tuple[str, Dict[str, Any]]:
             (f" — {r['path']}" if r.get("path") else "") + "."), {}
 
 
+def _summ_talking(doc, job) -> Tuple[str, Dict[str, Any]]:
+    r = job.get("result") or {}
+    rep = r.get("report") or {}
+    exp = next((e for e in reversed(doc.get("exports") or []) if e.get("path") == r.get("path")), {})
+    ver = exp.get("verification") or {}
+    lines = [f"השורט מוכן: {rep.get('source_duration', 0):.1f} ש׳ → {rep.get('output_duration', 0):.1f} ש׳ "
+             f"({rep.get('segments', 0)} קטעים, הוצאו {rep.get('removed_seconds', 0):.1f} ש׳)."]
+    rem = rep.get("removed") or []
+    if rem:
+        lines.append("מה הוצאתי:")
+        lines += [f"• ״{x['text'][:60]}״ — {x['why']}" for x in rem[:8]]
+        if len(rem) > 8:
+            lines.append(f"• ועוד {len(rem) - 8}")
+    lines.append(f"כתוביות: {rep['captions']} (עד 3 מילים בכל אחת)" if rep.get("captions") else "בלי כתוביות.")
+    if rep.get("hdr"):
+        lines.append("הסרטון צולם ב־HDR — הומר לצבעים רגילים (SDR) כדי שלא ייראה דהוי ברשתות.")
+    lines += ["• " + n for n in rep.get("notes") or []]
+    rounds = ver.get("rounds") or []
+    if rounds:
+        bad = [c for c in rounds[-1]["checks"] if c["status"] != "pass"]
+        lines.append(f"סוכן הבקרה בדק את הקובץ המוגמר {len(rounds)} פעמים"
+                     + (" והתוצאות זהות" if ver.get("rounds_agree") else " (התוצאות לא זהות בין הבדיקות — כדאי לצפות)")
+                     + ": " + ("הכול תקין." if not bad else "; ".join(f"{c['name']}: {c['detail']}" for c in bad)))
+    lines.append("הקובץ בטאב ״ייצוא״" + (f": {r['path']}" if r.get("path") else "") + ".")
+    facts = {"before_sec": rep.get("source_duration"), "after_sec": rep.get("output_duration"),
+             "removed": [x["why"] for x in rem[:10]], "captions": rep.get("captions"), "qc": ver.get("status")}
+    return "\n".join(lines), facts
+
+
 def _opinion(facts: Dict[str, Any], kind: str) -> Optional[str]:
     from . import llm
     if not llm.status().get("available"):
@@ -311,15 +349,18 @@ def _summarize(job: Dict[str, Any]) -> None:
         return
     doc = projects.get(pid)
     fn = {"analyze_video": _summ_video, "analyze_audio": _summ_audio, "scan_moments": _summ_scan,
-          "render_film": _summ_film, "describe_refs": _summ_refs}[job["type"]]
+          "render_film": _summ_film, "describe_refs": _summ_refs, "talking_short": _summ_talking}[job["type"]]
     text, facts = fn(doc, job)
     if not text:
         return
     meta: Dict[str, Any] = {"kind": "job_summary", "job_id": job["id"], "mode": "rules"}
     if job["type"] == "scan_moments":
         meta["actions"] = [{"kind": "tab", "tab": "moments", "label": "פתח את הרגעים"}]
+    if job["type"] == "talking_short":
+        meta["actions"] = [{"kind": "tab", "tab": "export", "label": "פתח ייצוא"}]
     meta["agents"] = [{"analyze_video": "video_analyst", "analyze_audio": "sound_editor", "scan_moments": "video_analyst",
-                       "render_film": "film_editor", "describe_refs": "ref_analyst"}[job["type"]]]
+                       "render_film": "film_editor", "describe_refs": "ref_analyst",
+                       "talking_short": "film_editor"}[job["type"]]]
     if facts:
         op = _opinion(facts, job["type"])
         if op:
@@ -337,6 +378,12 @@ def _after_job(job: Dict[str, Any]) -> None:
         kind = "analyze_video_media" if job["type"] == "analyze_video" else "analyze_audio_media"
         if _media_dur(a) > 0:
             record_rate(kind, (job.get("finished") or time.time()) - job["started"], _media_dur(a))
+    if job["type"] == "talking_short" and job["status"] == "succeeded" and job.get("started"):
+        a = _asset(projects.get(job["project_id"]), job["params"].get("asset_id"))
+        took = (job.get("finished") or time.time()) - job["started"] - float(
+            ((job.get("result") or {}).get("report") or {}).get("transcript", {}).get("seconds") or 0)
+        if _media_dur(a) > 0 and took > 0:
+            record_rate("talking_media", took, _media_dur(a))
     # the summary may ask the local model for an opinion: don't hold the worker thread
     threading.Thread(target=lambda: _safe(_summarize, job), daemon=True).start()
 
@@ -413,7 +460,8 @@ def status_reply(pid: str) -> str:
 # ---------------------------------------------------------------- files dropped into the chat
 
 AGENT_HE = {"video_analyst": "מנתח הווידאו", "sound_editor": "עורך הסאונד", "ref_analyst": "מחלקת הרפרנסים",
-            "screenwriter": "התסריטאי", "film_editor": "העורך"}
+            "screenwriter": "התסריטאי", "film_editor": "העורך",
+            "qc": "סוכן הבקרה", "transcriber": "המתמלל"}
 ROLE_HE = {"object": "אובייקט", "character": "דמות", "lighting": "תאורה", "style": "סגנון", "location": "לוקיישן",
            "color": "צבע", "composition": "קומפוזיציה", "motion": "תנועה"}
 

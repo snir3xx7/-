@@ -244,6 +244,24 @@ async function chat(page, text, expect) {
     fs.writeFileSync(vf, await (await page.request.get(new URL(vsrc, `http://127.0.0.1:${PORT}/`).toString())).body());
     execFileSync("ffmpeg", ["-y", "-v", "error", "-ss", "1.8", "-i", vf, "-frames:v", "1", path.join(SHOTS, "18-moments-title-frame.png")]);
 
+    // --- talking-short tab renders, with transcription / captions as separate choices
+    await page.goto(`http://127.0.0.1:${PORT}/#/p/${pid3}/talking`);
+    const talk = path.join(WORK, "talk.mp4");
+    execFileSync("ffmpeg", ["-y", "-v", "error", "-f", "lavfi", "-i", "testsrc2=s=1280x720:r=30:d=6", "-f", "lavfi",
+      "-i", "aevalsrc='0.3*(between(t,0.2,2)+between(t,3.5,5.5))*sin(2*PI*220*t)':s=48000:d=6", "-shortest",
+      "-pix_fmt", "yuv420p", "-c:a", "aac", talk]);
+    {
+      await page.locator("select").filter({ has: page.locator('option[value="footage"]') }).first().selectOption("footage");
+      await page.locator('input[type="file"]').first().setInputFiles(talk);
+      await page.waitForTimeout(6000);  // upload + probe, then the tab lists the video with sound
+    }
+    await page.waitForTimeout(2000);
+    const tOk = await page.getByText("שורט מדבר — מסרטון").isVisible().catch(() => false);
+    const capOk = await page.getByText("כתוביות צרובות").isVisible().catch(() => false);
+    const engOk = await page.getByText("מנוע תמלול").first().isVisible().catch(() => false);
+    await shot("19-talking-tab");
+    ok("talking-short tab shows transcription/captions choices and engine status", tOk && capOk && engOk);
+
     // --- system action needs approval: the Finder button asks first, and we decline
     await page.goto(`http://127.0.0.1:${PORT}/#/p/${pid2}/production`);
     page.removeAllListeners("dialog");

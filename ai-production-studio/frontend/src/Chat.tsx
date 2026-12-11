@@ -165,6 +165,8 @@ const AGENT_HE: Record<string, string> = {
   video_analyst: "מנתח הווידאו",
   sound_editor: "עורך הסאונד",
   ref_analyst: "מחלקת הרפרנסים",
+  qc: "סוכן הבקרה",
+  transcriber: "המתמלל",
   screenwriter: "התסריטאי",
   film_editor: "העורך",
 };

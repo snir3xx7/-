@@ -79,11 +79,67 @@ def make_inputs():
     ffmpeg("-f", "lavfi", "-i", "testsrc2=s=640x360:r=25:d=6", "-f", "lavfi", "-i", "sine=f=440:d=6",
            "-vf", "drawbox=enable='gte(t,3)':x=0:y=0:w=iw:h=ih:color=black@0.9:t=fill",
            "-shortest", "-pix_fmt", "yuv420p", str(d / "footage.mp4"))
+    # 12 s "talking to camera": speech (tone) with pauses, a retake and "רגע עוד פעם" (see make_speech_env)
+    talk = "+".join(f"between(t,{a},{b})" for a, b in ((0.2, 1.9), (3.6, 5.0), (7.1, 9.6), (10.0, 11.0)))
+    ffmpeg("-f", "lavfi", "-i", "testsrc2=s=1280x720:r=30:d=12", "-f", "lavfi", "-i",
+           f"aevalsrc='0.3*({talk})*sin(2*PI*220*t)':s=48000:d=12", "-shortest", "-pix_fmt", "yuv420p",
+           "-c:a", "aac", str(d / "talk.mp4"))
     (d / "bad.png").write_text("this is not an image")
     (d / "tool.exe").write_bytes(b"MZ....")
     with open(d / "big.png", "wb") as f:
         f.write(os.urandom(2 * 1024 * 1024))
     return d
+
+
+FAKE_WHISPER = '''"""TEST DOUBLE of faster_whisper: returns scripted words; never a real transcription."""
+import json, os
+__version__ = "1.1.1"
+class _W:
+    def __init__(self, d): self.word, self.start, self.end, self.probability = d["w"], d["s"], d["e"], 0.9
+class _S:
+    def __init__(self, ws): self.words = ws
+class _I:
+    language = "he"
+class WhisperModel:
+    def __init__(self, path, **kw):
+        assert kw.get("local_files_only") is True, "must never download"
+        assert os.path.isdir(path), path
+    def transcribe(self, audio, **kw):
+        assert os.path.getsize(audio) > 1000
+        ws = json.load(open(os.environ["FAKE_WHISPER_WORDS"], encoding="utf-8"))
+        return iter([_S([_W(d) for d in ws])]), _I()
+'''
+
+
+def make_speech_env():
+    """A separate Python with a fake faster-whisper package + a 'model' folder (test doubles)."""
+    env = WORK / "speechenv"
+    if not (env / "bin" / "python").exists():
+        subprocess.run([PY, "-m", "venv", "--without-pip", str(env)], check=True)
+    sp = next((env / "lib").glob("python*/site-packages"))
+    (sp / "faster_whisper").mkdir(exist_ok=True)
+    (sp / "faster_whisper" / "__init__.py").write_text(FAKE_WHISPER)
+    di = sp / "faster_whisper-1.1.1.dist-info"
+    di.mkdir(exist_ok=True)
+    (di / "METADATA").write_text("Metadata-Version: 2.1\nName: faster-whisper\nVersion: 1.1.1\n")
+    model = WORK / "fake-whisper-model"
+    model.mkdir(exist_ok=True)
+    (model / "model.bin").write_bytes(b"fake")
+
+    def seq(text, s, e):
+        ws = text.split()
+        d = (e - s) / len(ws)
+        return [{"w": w, "s": round(s + i * d, 3), "e": round(s + (i + 1) * d - 0.05, 3)} for i, w in enumerate(ws)]
+    words = (seq("היום אני אראה לכם", 0.2, 1.9) + seq("איך לערוך סרטון", 3.6, 5.0)
+             + seq("רגע עוד פעם איך לערוך סרטון קצר.", 7.1, 9.6) + seq("תודה רבה.", 10.0, 11.0))
+    (WORK / "fake_words.json").write_text(json.dumps(words, ensure_ascii=False))
+    os.environ.update({"STUDIO_SPEECH_PYTHON": str(env / "bin" / "python"), "STUDIO_SPEECH_MODEL": str(model),
+                       "FAKE_WHISPER_WORDS": str(WORK / "fake_words.json")})
+    return env, model
+
+
+def editor_usable(t):
+    return (t.get("qc") or {}).get("verdict") == "pass" or t.get("user_approved") or t.get("auto_accepted")
 
 
 def wait_until(fn, timeout=240, every=0.7, what=""):
@@ -124,6 +180,7 @@ class StudioTests(unittest.TestCase):
         if DATA.exists():
             shutil.rmtree(DATA)
         cls.inputs = make_inputs()
+        cls.speech_env, cls.speech_model = make_speech_env()
         cls.comfy = subprocess.Popen([PY, str(ROOT / "tests" / "mock_comfy.py"), str(COMFY_PORT), str(WORK / "comfy")])
         cls.llm = subprocess.Popen([PY, str(ROOT / "tests" / "mock_llm.py"), str(LLM_PORT)])
         cls.c = Server.start()
@@ -304,6 +361,9 @@ class StudioTests(unittest.TestCase):
         rl = c.post("/api/workflows", {"name": "leak", "workflow": leak})
         self.assertTrue(rl["problems"])
         # produce 2 shots through the (mock) ComfyUI, then restart mid-render and re-attach
+        # this part checks the manual path (a person approves doubtful takes), so the standing approval is off here
+        c.patch("/api/settings", {"automation": {"enabled": False}})
+        self.addCleanup(lambda: StudioTests.c.patch("/api/settings", {"automation": {"enabled": True}}))
         pid = c.post("/api/projects", {"name": "comfy"})["id"]
         c.post(f"/api/projects/{pid}/chat", {"text": "תכנן קליפ של 4 שניות ב־16:9, 2 שוטים"})
         c.patch(f"/api/projects/{pid}", {"section": "brief", "value": {"resolution": "512x288"}})
@@ -508,11 +568,16 @@ class StudioTests(unittest.TestCase):
         Server.kill(hard=True)
         StudioTests.c = c = Server.start()
         doc = drive_production(c, pid, 900)
-        per_shot = {}
+        per_shot, per_job = {}, {}
         for t in doc["takes"]:
             per_shot[t["shot_id"]] = per_shot.get(t["shot_id"], 0) + 1
+            per_job[t["job_id"]] = per_job.get(t["job_id"], 0) + 1
         self.assertEqual(len(per_shot), 50)
-        self.assertTrue(all(v == 1 for v in per_shot.values()), per_shot)
+        # the restart must never turn one render job into two takes (extra takes for a shot are re-renders of
+        # takes that QC doubted — full automation retries those instead of waiting for a person)
+        self.assertTrue(all(v == 1 for v in per_job.values()), per_job)
+        self.assertTrue(all(any(editor_usable(t) for t in doc["takes"] if t["shot_id"] == s["id"])
+                            for s in doc["shots"]))
         d = doc["production"]["delivery"]
         self.assertEqual(d["verification"]["status"], "pass")
         self.assertEqual(len(doc["timeline"]["video"]), 50)
@@ -695,9 +760,198 @@ class StudioTests(unittest.TestCase):
             self.assertEqual(r["text"], "MOCK: לאיזה שוט התכוונת?")
         finally:
             c.patch("/api/settings", {"llm": {"enabled": False}})
+        # capability check: each step is a real call; the model is used only if it passed, vision only if it saw red
+        mock = Client(LLM_PORT, "")
+        before = mock.get("/mock/state")["images"]
+        r = c.post("/api/llm/probe", {"base_url": f"http://127.0.0.1:{LLM_PORT}/v1", "model": "mock-model",
+                                      "use_for": "main"})
+        self.assertEqual(r["ok"], {"server": True, "installed": True, "capabilities": True, "chat": True,
+                                   "json": True, "vision": True}, r["steps"])
+        self.assertEqual(len(r["sample_shots"]), 3)
+        self.assertEqual(mock.get("/mock/state")["images"], before + 1)
+        st = c.get("/api/settings")["llm"]
+        self.assertTrue(st["enabled"] and st["vision"] and st["model"] == "mock-model")
+        r = c.post("/api/llm/probe", {"base_url": f"http://127.0.0.1:{LLM_PORT}/v1", "model": "not-installed",
+                                      "use_for": "main"})
+        self.assertFalse(r["ok"]["installed"])
+        self.assertEqual(c.get("/api/settings")["llm"]["model"], "mock-model")  # unchanged
+        try:
+            # an image attached with a question is answered by the vision model, with the image
+            img = c.upload(pid, str(self.inputs / "lighting_ref.jpg"), "lighting")["asset_id"]
+            before = mock.get("/mock/state")["images"]
+            r = c.post(f"/api/projects/{pid}/chat", {"text": "איך התאורה בתמונה הזאת?", "asset_ids": [img]})
+            self.assertIn("MOCK-VISION: ראיתי 1 תמונות", r["text"])
+            self.assertEqual(r["meta"]["vision_used"]["images"], 1)
+            self.assertEqual(mock.get("/mock/state")["images"], before + 1)
+            # pre-production through the chat with the local model: 3 shots, each with description, size, prompt
+            p2 = c.post("/api/projects", {"name": "שלושה שוטים"})["id"]
+            calls0 = mock.get("/mock/state")["calls"]
+            r = c.post(f"/api/projects/{p2}/chat", {"text": "תכנן קליפ קצר של 12 שניות עם 3 שוטים על רוכב אופניים בלילה"})
+            self.assertIn("(מודל מקומי)", r["text"])
+            shots = c.get(f"/api/projects/{p2}")["shots"]
+            self.assertEqual(len(shots), 3)
+            for sh in shots:
+                self.assertTrue(sh["action"] and sh["frame_size"] and (sh.get("prompt") or {}).get("main"), sh)
+            self.assertGreater(mock.get("/mock/state")["calls"], calls0)
+        finally:
+            c.patch("/api/settings", {"llm": {"enabled": False}})
         note("producer conversation: files routed to agents, estimates labelled (first guess → measured rate), "
              "status answers, result summaries posted, local-model routing limited to safe actions", True,
              "routing/conversation via MOCK model")
+
+    # ------------------------------------------------------------------ talking short
+    def test_12_talking_short(self):
+        c = self.c
+        info = c.get("/api/speech")
+        self.assertFalse(info["status"]["ready"])
+        eng = next(e for e in info["engines"] if e["python"] == os.environ["STUDIO_SPEECH_PYTHON"])
+        self.assertEqual(eng["engine"], "faster")
+        self.assertEqual(eng["version"], "1.1.1")
+        c.post("/api/speech/select", {"python": eng["python"], "engine": "faster", "model": "/etc"}, expect=400)
+        c.post("/api/speech/select", {"python": "/usr/bin/python3", "engine": "faster",
+                                      "model": str(self.speech_model)}, expect=400)
+        c.post("/api/speech/select", {"python": eng["python"], "engine": "faster", "model": str(self.speech_model)})
+        self.assertTrue(c.get("/api/speech")["status"]["ready"])
+        pid = c.post("/api/projects", {"name": "שורט מדבר"})["id"]
+        c.upload(pid, str(self.inputs / "talk.mp4"), "footage")
+        c.wait_jobs(pid)
+        r = c.post(f"/api/projects/{pid}/chat", {"text": "תעשה מזה שורט לטיקטוק"})
+        self.assertEqual(r["meta"]["intent"], "talking_short", r)
+        self.assertIn("תמלול מקומי", r["text"])
+        self.assertIn("כתוביות בעברית", r["text"])
+        js = c.wait_jobs(pid, timeout=400)
+        j = next(x for x in js if x["type"] == "talking_short")
+        self.assertEqual(j["status"], "succeeded", j.get("error"))
+        doc = c.get(f"/api/projects/{pid}")
+        rep = doc["talking"]["report"]
+        whys = " | ".join(x["text"] + ": " + x["why"] for x in rep["removed"])
+        self.assertIn("טייק חוזר", whys)
+        self.assertIn("רגע עוד פעם", whys)
+        self.assertEqual(rep["segments"], 3, rep)
+        self.assertAlmostEqual(rep["output_duration"], 4.45, delta=0.15)
+        caps = [t for t in doc["timeline"]["text"] if t.get("kind") == "caption"]
+        self.assertGreaterEqual(len(caps), 4)
+        self.assertTrue(all(len(t["text"].split()) <= 3 for t in caps), caps)
+        self.assertNotIn("איך לערוך סרטון", [t["text"] for t in caps if t["start"] < 1.7])
+        exp = doc["production"]["delivery"]
+        ver = exp["verification"]
+        self.assertEqual(len(ver["rounds"]), 2)
+        self.assertNotEqual(ver["status"], "fail", ver)
+        names = {ch["name"]: ch for ch in ver["rounds"][-1]["checks"]}
+        self.assertEqual(names["מידות לפי היחס שנבחר"]["status"], "pass")
+        self.assertIn("עוצמה לרשתות", names)
+        self.assertEqual(names["כל הקטעים בציר הזמן קיימים בקובץ"]["status"], "pass",
+                         names["כל הקטעים בציר הזמן קיימים בקובץ"])
+        out = DATA / exp["path"]
+        pr = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "stream=codec_type,width,height", "-of", "json",
+                             str(out)], capture_output=True, text=True).stdout
+        st = json.loads(pr)["streams"]
+        v = next(x for x in st if x["codec_type"] == "video")
+        self.assertEqual((v["width"], v["height"]), (1080, 1920))
+        self.assertTrue(any(x["codec_type"] == "audio" for x in st))
+        self.assertTrue(exp.get("poster") and (DATA / exp["poster"]).exists())
+        # the speech audio really is the clip's own sound, cut: no long silence left inside
+        sd = subprocess.run(["ffmpeg", "-hide_banner", "-nostats", "-i", str(out), "-af",
+                             "silencedetect=noise=-35dB:d=0.5", "-f", "null", "-"], capture_output=True, text=True).stderr
+        self.assertNotIn("silence_start", sd, "a pause longer than 0.5 s survived the cut")
+        msgs = wait_until(lambda: [m for m in c.get(f"/api/projects/{pid}/messages")
+                                   if "השורט מוכן" in (m["text"] or "")], 60, 1, "summary")
+        self.assertIn("סוכן הבקרה בדק את הקובץ המוגמר 2 פעמים", msgs[-1]["text"])
+        # second run: no transcription (and so no captions), square, cut by sound level only
+        r = c.post(f"/api/projects/{pid}/chat", {"text": "תעשה שורט בלי תמלול בריבוע"})
+        self.assertEqual(r["meta"]["intent"], "talking_short", r)
+        self.assertIn("בלי תמלול", r["text"])
+        js = c.wait_jobs(pid, timeout=400)
+        j = [x for x in js if x["type"] == "talking_short"]
+        self.assertTrue(all(x["status"] == "succeeded" for x in j), [x.get("error") for x in j])
+        doc = c.get(f"/api/projects/{pid}")
+        rep = doc["talking"]["report"]
+        self.assertEqual(rep["captions"], 0)
+        self.assertEqual(rep["segments"], 3, rep)  # the 0.4 s pause at 9.6 s is shorter than a cut
+        self.assertEqual((doc["timeline"]["width"], doc["timeline"]["height"]), (1080, 1080))
+        self.assertAlmostEqual(rep["output_duration"], 7.7, delta=0.4)
+        # third run (direct API): HDR-tagged phone clip, crop fill, 16:9, background song that dips under speech
+        hdr = WORK / "inputs" / "talk_hlg.mp4"
+        ffmpeg("-i", str(self.inputs / "talk.mp4"), "-c:v", "libx264", "-color_primaries", "bt2020", "-color_trc",
+               "arib-std-b67", "-colorspace", "bt2020nc", "-c:a", "copy", str(hdr))
+        h = c.upload(pid, str(hdr), "footage")
+        c.upload(pid, str(self.inputs / "song.mp3"), "song")
+        c.wait_jobs(pid, timeout=200)
+        doc = c.get(f"/api/projects/{pid}")
+        ha = next(a for a in doc["assets"] if a["filename"] == "talk_hlg.mp4")
+        self.assertTrue(ha["meta"].get("hdr"), ha["meta"])
+        self.assertTrue((doc.get("music") or {}).get("asset_id"))
+        c.post(f"/api/projects/{pid}/talking", {"asset_id": ha["id"], "options": {"aspect": "bogus"}}, expect=400)
+        c.post(f"/api/projects/{pid}/talking", {"asset_id": ha["id"], "options": {
+            "aspect": "16:9", "fill": "crop", "music": True, "captions": False}})
+        js = c.wait_jobs(pid, timeout=400)
+        j = [x for x in js if x["type"] == "talking_short"][-1]
+        self.assertEqual(j["status"], "succeeded", j.get("error"))
+        self.assertIn("1 ערוצי אודיו", j["log"])  # the song went into the mix (ducked under the speech)
+        doc = c.get(f"/api/projects/{pid}")
+        rep = doc["talking"]["report"]
+        self.assertTrue(rep["hdr"])
+        self.assertEqual(rep["captions"], 0)
+        self.assertEqual(doc["timeline"]["audio"][0]["role"], "song")
+        self.assertNotEqual(doc["production"]["delivery"]["verification"]["status"], "fail")
+        note("talking short: optional transcription/captions, silence + retake + filler removal, 9:16 blur fill, "
+             "loudness, two independent QC passes, producer summary", True, "transcription via a FAKE faster-whisper")
+
+    # ------------------------------------------------------------------ one command → finished film, no clicks
+    def test_13_auto_produce_from_scratch(self):
+        c = self.c
+        pid = c.post("/api/projects", {"name": "מאפס"})["id"]
+        c.upload(pid, str(self.inputs / "object_ref.png"), "object")
+        c.patch(f"/api/projects/{pid}", {"section": "brief", "value": {"resolution": "320x180"}})
+        # without a default engine the producer asks which one (and starts nothing)
+        c.patch("/api/settings", {"video_engine": ""})
+        r = c.post(f"/api/projects/{pid}/chat", {"text": "תפיק לי מאפס קליפ של 12 שניות ב־16:9 על שקיעה בים"})
+        self.assertEqual(r["meta"]["intent"], "auto_produce", r)
+        self.assertTrue(any(a["kind"] == "produce" for a in r["meta"]["actions"]))
+        self.assertFalse((c.get(f"/api/projects/{pid}").get("production") or {}).get("active"))
+        self.assertTrue(c.get("/api/settings")["automation"]["unlimited"])  # the user's choice is the default
+        c.patch("/api/settings", {"automation": {"bogus": 1}}, expect=400)
+        c.patch("/api/settings", {"video_engine": "rm -rf"}, expect=400)
+        c.patch("/api/settings", {"video_engine": "demo", "automation": {
+            "enabled": True, "unlimited": False, "max_shots": 2, "max_minutes": 60, "max_gb": 5}})
+        try:
+            # limit too small (2 shots): it must stop and ask, not run
+            r = c.post(f"/api/projects/{pid}/chat", {"text": "תפיק לי מאפס קליפ של 12 שניות ב־16:9 על שקיעה בים"})
+            self.assertIn("לא אעצור לשאול", r["text"])
+            self.assertIn("2 שוטים", r["text"])
+
+            def waiting():
+                p = c.get(f"/api/projects/{pid}")["production"]
+                st = next(s for s in p["steps"] if s["key"] == "budget")
+                return st if st["status"] == "waiting" else None
+            st = wait_until(waiting, 200, 1, "budget waits over the limit")
+            self.assertIn("מעל המגבלה", st.get("detail") or "")
+            c.post(f"/api/projects/{pid}/produce/stop", {})
+            c.wait_jobs(pid, timeout=120)
+            # within the limits: nobody clicks anything until the verified film is there
+            c.patch("/api/settings", {"automation": {"enabled": True, "unlimited": True}})
+            r = c.post(f"/api/projects/{pid}/chat", {"text": "תפיק לי מאפס קליפ של 12 שניות ב־16:9 על שקיעה בים"})
+            self.assertEqual(r["meta"]["intent"], "auto_produce", r)
+
+            def delivered():
+                p = c.get(f"/api/projects/{pid}")["production"]
+                if p.get("halted"):
+                    raise AssertionError("halted: " + p["halted"])
+                return p if p.get("stage") == "delivered" else None
+            prod = wait_until(delivered, 600, 1.5, "delivered without clicks")
+            self.assertEqual(prod["delivery"]["verification"]["status"], "pass")
+            aps = c.get(f"/api/approvals?project_id={pid}")
+            self.assertFalse([a for a in aps if a["status"] == "pending"], aps)
+            ok_b = [a for a in aps if a["kind"] == "budget" and a["status"] == "approved"]
+            self.assertTrue(ok_b and "ללא מגבלות" in (ok_b[-1].get("decision_note") or ""), ok_b)
+            doc = c.get(f"/api/projects/{pid}")
+            self.assertIn("שקיעה", doc["brief"]["concept"])
+            self.assertEqual(doc["approval_mode"], "auto")
+        finally:
+            c.patch("/api/settings", {"video_engine": "auto", "automation": {
+                "enabled": True, "unlimited": True, "max_shots": 50, "max_minutes": 120, "max_gb": 20}})
+        note("one Hebrew command → plan → takes + QC → edit → mix → verified film with no clicks, inside the user's "
+             "standing limits; over the limit it stops and asks", True, "DEMO engine (labelled), not a real video model")
 
 
 if __name__ == "__main__":

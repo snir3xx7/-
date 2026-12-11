@@ -14,7 +14,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTex
 from pydantic import BaseModel
 
 from . import (approvals, bridge, comfy, config, db, editor, exports, jobs, llm, media, mlx_adapter, moments, orchestrator,
-               pipeline, planner, projects, security, skills, syscheck, tools)
+               pipeline, planner, projects, security, skills, speech, syscheck, tools)
 
 app = FastAPI(title="אולפן הפקה AI", docs_url=None, redoc_url=None, openapi_url=None)
 TOKEN = ""
@@ -118,7 +118,7 @@ def get_settings():
 
 
 ALLOWED_SETTINGS = {"comfyui", "llm", "cloud", "mlx", "tools", "queue", "approval_mode", "uploads", "allowed_folders",
-                    "video_engine"}
+                    "video_engine", "automation"}
 
 
 @app.patch("/api/settings")
@@ -150,6 +150,20 @@ def patch_settings(body: Dict[str, Any]):
         for f in body["allowed_folders"]:
             if not os.path.isabs(f) or not os.path.isdir(f) or os.path.realpath(f) in ("/", str(Path.home())):
                 err(400, f"תיקייה לא מתאימה: {f}")
+    if "video_engine" in body and body["video_engine"] not in ("", "auto", "demo", "comfyui", "mlx", "footage"):
+        err(400, "מנוע לא מוכר")
+    if "automation" in body:
+        au = body["automation"]
+        if set(au) - {"enabled", "unlimited", "max_shots", "max_minutes", "max_gb", "min_free_gb"}:
+            err(400, "הגדרת אוטומציה לא מוכרת")
+        try:
+            if not (1 <= int(au.get("max_shots", 50)) <= 200 and 1 <= float(au.get("max_minutes", 120)) <= 24 * 60
+                    and 0.1 <= float(au.get("max_gb", 20)) <= 500):
+                err(400, "מגבלות: 1–200 שוטים, עד 24 שעות, עד 500GB")
+        except (TypeError, ValueError):
+            err(400, "מגבלות לא חוקיות")
+        security.audit("user", "automation.standing_rule", "on" if au.get("enabled") else "off",
+                       {k: au.get(k) for k in ("unlimited", "max_shots", "max_minutes", "max_gb")})
     if "queue" in body:
         hc = int(body["queue"].get("heavy_concurrency", 1))
         if not 1 <= hc <= 4:
@@ -160,6 +174,44 @@ def patch_settings(body: Dict[str, Any]):
     return s
 
 
+class ProbeIn(BaseModel):
+    base_url: str = "http://127.0.0.1:11434/v1"
+    model: str
+    use_for: str = ""  # "" = only test; "main" / "chat" = use it if the checks pass
+
+
+@app.post("/api/llm/probe")
+def llm_probe(body: ProbeIn):
+    from urllib.parse import urlparse
+    if urlparse(body.base_url).hostname not in ("127.0.0.1", "localhost") and \
+            not config.load_settings()["cloud"].get("enabled"):
+        err(400, "כתובת מודל לא מקומית דורשת הפעלה מפורשת של מסלול הענן")
+    try:
+        r = llm.probe(body.base_url, body.model.strip())
+    except llm.LLMUnavailable as e:
+        err(400, str(e))
+    ok = r.get("ok") or {}
+    probes = dict(config.load_settings()["llm"].get("probes") or {})
+    probes[body.model] = {"ok": ok, "tested": r["tested"], "caps": r.get("capabilities") or [],
+                          "times": {s["key"]: s["sec"] for s in r["steps"] if s.get("sec") is not None}}
+    patch: Dict[str, Any] = {"probes": probes}
+    applied = ""
+    if body.use_for and ok.get("chat"):
+        if body.use_for == "chat":
+            patch["chat_model"] = body.model
+            applied = "נבחר כמודל לשיחה"
+        else:
+            patch.update({"enabled": True, "base_url": body.base_url, "model": body.model,
+                          "vision": bool(ok.get("vision"))})
+            applied = "נבחר כמודל ראשי" + (" (כולל ראייה — עבר בדיקת תמונה)" if ok.get("vision")
+                                            else " (בלי ראייה — לא עבר בדיקת תמונה)")
+    elif body.use_for:
+        applied = "לא נבחר: המודל לא עבר את בדיקת השיחה"
+    config.save_settings({"llm": patch})
+    r["applied_he"] = applied
+    return r
+
+
 @app.post("/api/connections/test/{name}")
 def test_connection(name: str):
     if name == "comfyui":
@@ -168,6 +220,9 @@ def test_connection(name: str):
         return mlx_adapter.test_connection()
     if name == "llm":
         return llm.status()
+    if name == "llm_probe":
+        st = config.load_settings()["llm"]
+        return llm.probe(st.get("base_url") or "http://127.0.0.1:11434/v1", st.get("model") or "")
     if name == "ffmpeg":
         try:
             rc, out, _ = tools.run([tools.ffmpeg(), "-version"], timeout=10)
@@ -615,6 +670,8 @@ def shot_action(pid: str, sid: str, body: ShotAction):
         err(409, f"{sid} נעול — לא שולחים לעיבוד שוט נעול")
     if a == "render":
         eng = body.engine or config.load_settings().get("video_engine") or ""
+        if eng == "auto":
+            eng = orchestrator._pick_engine(doc)[0]
         if eng not in pipeline.ENGINES:
             err(400, "בחר מנוע: demo / footage / comfyui / mlx")
         if eng == "comfyui" and not comfy.test_connection()["ok"]:
@@ -798,6 +855,53 @@ def video_analyze(pid: str, body: AssetRef):
         err(400, "נדרש קובץ וידאו")
     return {"job_id": jobs.enqueue(pid, "analyze_video", f"ניתוח {a['filename']}",
                                    {"asset_id": a["id"], "threshold": body.threshold})}
+
+
+# ---------------------------------------------------------------- talking shorts (speech to camera)
+
+@app.get("/api/speech")
+def speech_info():
+    return {"status": speech.status(), "engines": speech.engines(), "defaults": speech.DEFAULTS}
+
+
+class SpeechSelect(BaseModel):
+    python: str
+    engine: str
+    model: str
+
+
+@app.post("/api/speech/select")
+def speech_select(body: SpeechSelect):
+    found = speech.engines()
+    e = next((x for x in found if x["python"] == body.python and x["engine"] == body.engine), None)
+    if not e or body.model not in [m["path"] for m in e["models"]]:
+        err(400, "אפשר לבחור רק מנוע ומודל תמלול שנמצאו בבדיקה (לא מורידים כלום מכאן)")
+    label = f"{'faster-whisper' if e['engine'] == 'faster' else 'mlx-whisper'} {e['version']} · {e['label']}"
+    s = config.save_settings({"speech": {"python": e["python"], "engine": e["engine"], "model": body.model,
+                                         "label": label, "language": "he"}})
+    security.audit("user", "speech.select", label)
+    return s["speech"]
+
+
+class TalkingIn(BaseModel):
+    asset_id: str
+    options: Dict[str, Any] = {}
+
+
+@app.post("/api/projects/{pid}/talking")
+def talking_start(pid: str, body: TalkingIn):
+    doc = projects.get(pid)
+    a = projects.find(doc, "assets", body.asset_id)
+    if a["type"] != "video":
+        err(400, "נדרש סרטון")
+    o = {k: v for k, v in body.options.items() if k in speech.DEFAULTS}
+    if o.get("aspect", "9:16") not in speech.ASPECTS or o.get("fill", "blur") not in ("blur", "crop", "pad"):
+        err(400, "יחס או מילוי לא מוכרים")
+    if any(j["type"] == "talking_short" and j["status"] in ("queued", "running") for j in jobs.list_jobs(pid)):
+        err(409, "שורט מדבר כבר בעבודה בפרויקט הזה")
+    jid = jobs.enqueue(pid, "talking_short", f"שורט מדבר מ־{a['filename']}", {"asset_id": a["id"], "options": o},
+                       heavy=True)
+    return {"job_id": jid}
 
 
 # ---------------------------------------------------------------- best moments (many videos → best parts)

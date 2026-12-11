@@ -31,7 +31,7 @@ def _take(doc, tid):
 
 def take_usable(t: Dict[str, Any]) -> bool:
     qc = t.get("qc") or {}
-    return qc.get("verdict") == "pass" or t.get("user_approved") is True
+    return qc.get("verdict") == "pass" or t.get("user_approved") is True or t.get("auto_accepted") is True
 
 
 def build_timeline(pid: str, doc: Dict[str, Any], log: Optional[Log] = None,
@@ -220,11 +220,14 @@ def write_ass(items: List[Dict[str, Any]], path: Path, W: int, H: int) -> None:
         f"{max(2, H // 300)},{max(1, H // 400)},5,40,40,40,1",
         f"Style: Caption,Arial,{max(18, H // 20)},&H00FFFFFF,&H00FFFFFF,&H96000000,&H80000000,0,0,0,0,100,100,0,0,1,"
         f"{max(2, H // 360)},1,2,60,60,{max(20, H // 14)},1",
+        # talking shorts: big bold words, white with a dark outline, a little below the middle (under the chin)
+        f"Style: Short,Arial,{max(24, min(W, H) // 11)},&H00FFFFFF,&H00FFFFFF,&H00101010,&H80000000,1,0,0,0,100,100,0,0,1,"
+        f"{max(3, min(W, H) // 120)},0,2,60,60,{int(H * 0.30)},1",
         "", "[Events]", "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text"]
     ev = []
     for it in sorted(items, key=lambda x: x["start"]):
-        st = "Title" if it.get("kind") == "title" else "Caption"
-        fade = "{\\fad(500,500)}" if st == "Title" else "{\\fad(150,150)}"
+        st = "Title" if it.get("kind") == "title" else ("Short" if it.get("style") == "short" else "Caption")
+        fade = {"Title": "{\\fad(500,500)}", "Short": "", "Caption": "{\\fad(150,150)}"}[st]
         ev.append(f"Dialogue: 0,{ts(it['start'])},{ts(it['end'])},{st},,0,0,0,,{fade}{clean(it['text'])}")
     path.write_text("\n".join(head + ev) + "\n", "utf-8")
 
@@ -283,6 +286,19 @@ def propose_trim(tl: Dict[str, Any], part: str, seconds: float) -> Tuple[Dict[st
 
 # ---------------------------------------------------------------- rendering
 
+TONEMAP = ("zscale=t=linear:npl=100,format=gbrpf32le,zscale=p=bt709,tonemap=tonemap=hable:desat=0,"
+           "zscale=t=bt709:m=bt709:r=tv,format=yuv420p")
+
+
+def _fill_blur(src_lab: str, w: int, h: int, fps: int, out_lab: str, n: int) -> str:
+    """The whole frame fitted in the middle over a blurred, enlarged copy of itself (no black bars)."""
+    return (f"{src_lab}split=2[bg{n}][fg{n}];"
+            f"[bg{n}]scale={w}:{h}:force_original_aspect_ratio=increase,crop={w}:{h},"
+            f"scale={max(2, w // 8) // 2 * 2}:{max(2, h // 8) // 2 * 2},boxblur=8:2,scale={w}:{h},eq=brightness=-0.08[bgb{n}];"
+            f"[fg{n}]scale={w}:{h}:force_original_aspect_ratio=decrease[fgs{n}];"
+            f"[bgb{n}][fgs{n}]overlay=(W-w)/2:(H-h)/2,fps={fps},setsar=1,format=yuv420p{out_lab}")
+
+
 def _norm_chain(w: int, h: int, fps: int, vertical_from: Optional[float] = None) -> str:
     if vertical_from is not None:
         rx = max(0.0, min(1.0, vertical_from))
@@ -333,9 +349,21 @@ def render(pid: str, doc: Dict[str, Any], tl: Dict[str, Any], out: Path, *, aspe
         idx = inputs
         inputs += 1
         chain = f"[{idx}:v]trim=start={c['in']:.3f}:duration={seg:.3f},setpts=PTS-STARTPTS"
+        if c.get("hdr"):
+            if "zscale" in tools.ffmpeg_filters() and "tonemap" in tools.ffmpeg_filters():
+                chain += "," + TONEMAP
+            elif log and i == 0:
+                log("אזהרה: הסרטון מצולם ב־HDR ול־FFmpeg אין zscale — הצבעים עלולים לצאת דהויים")
         if c.get("speed", 1.0) != 1.0:
             chain += f",setpts=PTS/{float(c['speed']):.4f}"
-        chain += "," + _norm_chain(W, H, fps, c.get("reframe_x", 0.5) if vertical else None)
+        fill = tl.get("fill") if tl.get("kind") == "talking" else None
+        if fill == "blur":
+            filters.append(_fill_blur(chain + ",", W, H, fps, f"[n{i}]", i))
+            chain = f"[n{i}]null"
+        elif fill == "crop":
+            chain += "," + _norm_chain(W, H, fps, c.get("reframe_x", 0.5))
+        else:
+            chain += "," + _norm_chain(W, H, fps, c.get("reframe_x", 0.5) if vertical else None)
         if c.get("still"):
             chain += f",zoompan=z='min(zoom+0.0006,1.08)':d=1:s={W}x{H}:fps={fps}"
         if c.get("exposure"):
@@ -381,6 +409,18 @@ def render(pid: str, doc: Dict[str, Any], tl: Dict[str, Any], out: Path, *, aspe
     filters.append(f"[{cur}]" + ",".join(p for p in post if p) + "[vout]")
     # audio
     alabels = []
+    own = [(i, c) for i, c in enumerate(clips) if c.get("use_audio")]
+    speech_lab = None
+    if own:
+        # the clips' own sound (talking to camera), cut exactly like the picture
+        parts = []
+        for k, (i, c) in enumerate(own):
+            filters.append(f"[{i}:a]atrim=start={c['in']:.3f}:duration={c['dur']:.3f},asetpts=PTS-STARTPTS,"
+                           f"aresample=48000,aformat=channel_layouts=stereo,"
+                           f"afade=t=in:d=0.01,afade=t=out:st={max(0, c['dur'] - 0.012):.3f}:d=0.012[sp{k}]")
+            parts.append(f"[sp{k}]")
+        filters.append("".join(parts) + f"concat=n={len(parts)}:v=0:a=1[speech]")
+        speech_lab = "speech"
     vo_ranges = [(a["start"], a["start"] + a["dur"]) for a in tl.get("audio", []) if a["role"] == "vo"
                  and not a.get("mute")]
     for a in tl.get("audio", []):
@@ -409,8 +449,22 @@ def render(pid: str, doc: Dict[str, Any], tl: Dict[str, Any], out: Path, *, aspe
         lab = f"a{len(alabels)}"
         filters.append(ch + f"[{lab}]")
         alabels.append((lab, a))
-    has_audio = bool(alabels)
-    if has_audio:
+    has_audio = bool(alabels) or bool(speech_lab)
+    loud = tl.get("loudness") or {}
+    lnorm = (f",loudnorm=I={float(loud['target']):.1f}:TP={float(loud.get('tp', -1.5)):.1f}:LRA=11,aresample=48000"
+             if loud.get("target") is not None else "")
+    if speech_lab:
+        if alabels:
+            # music under the voice: it dips automatically while someone speaks
+            music = "".join(f"[{l}]" for l, _ in alabels)
+            mix = f"{music}amix=inputs={len(alabels)}:normalize=0[mus];" if len(alabels) > 1 else ""
+            mlab = "mus" if len(alabels) > 1 else alabels[0][0]
+            filters.append(f"{mix}[speech]asplit=2[sp_a][sp_b];[{mlab}][sp_b]sidechaincompress=threshold=0.02:"
+                           f"ratio=8:attack=15:release=350[duck];[sp_a][duck]amix=inputs=2:normalize=0:duration=first,"
+                           f"apad,atrim=duration={total:.3f}{lnorm},alimiter=limit=0.84:level=disabled[aout]")
+        else:
+            filters.append(f"[speech]apad,atrim=duration={total:.3f}{lnorm},alimiter=limit=0.84:level=disabled[aout]")
+    elif has_audio:
         if len(alabels) == 1:
             only = alabels[0][1]
             ch = f"[{alabels[0][0]}]apad,atrim=duration={total:.3f}"
@@ -481,7 +535,8 @@ def verify(pid: str, doc: Dict[str, Any], tl: Dict[str, Any], out: Path, *, vert
     add("משך", abs((meta.get("duration") or 0) - exp) <= 0.12, f"{meta.get('duration'):.2f} ש׳ (צפוי {exp:.2f})")
     errs = media.decode_check(out, log)
     add("פענוח מלא של וידאו ואודיו", not errs, "ללא שגיאות" if not errs else "; ".join(errs[:3]))
-    has_audio_tracks = any(not a.get("mute") for a in tl.get("audio", []))
+    has_audio_tracks = any(not a.get("mute") for a in tl.get("audio", [])) or any(c.get("use_audio")
+                                                                                  for c in tl["video"])
     if has_audio_tracks:
         add("ערוץ אודיו קיים", bool(meta.get("has_audio")), meta.get("acodec") or "חסר")
         if meta.get("audio_duration"):
@@ -513,10 +568,32 @@ def verify(pid: str, doc: Dict[str, Any], tl: Dict[str, Any], out: Path, *, vert
         # compare like with like: the source frame gets the same fit (bars) the render applied
         crop = (f"scale={int(tl['width'])}:{int(tl['height'])}:force_original_aspect_ratio=decrease,"
                 f"pad={int(tl['width'])}:{int(tl['height'])}:(ow-iw)/2:(oh-ih)/2")
-        if vertical:
+        out_crop = None
+        fill = tl.get("fill") if tl.get("kind") == "talking" else None
+        if c.get("hdr"):
+            crop = None  # tone-mapped output vs. HDR source: skip pixel comparison below
+        if fill == "crop":
+            vertical_c = True
+        else:
+            vertical_c = vertical
+        if fill == "blur" and crop:
+            # compare only the sharp middle picture; the blurred sides are expected to differ
+            sw, sh = (a.get("meta") or {}).get("width") or 16, (a.get("meta") or {}).get("height") or 9
+            k = min(tl["width"] / sw, tl["height"] / sh)
+            fw, fh = int(sw * k) // 2 * 2, int(sh * k) // 2 * 2
+            out_crop = f"crop={fw}:{fh}:({int(tl['width'])}-{fw})/2:({int(tl['height'])}-{fh})/2"
+            crop = f"scale={fw}:{fh}"
+        if crop is None:
+            present += 1
+            continue
+        if vertical_c and fill == "crop":
+            W_, H_ = int(tl["width"]), int(tl["height"])
+            crop = (f"scale={W_}:{H_}:force_original_aspect_ratio=increase,"
+                    f"crop={W_}:{H_}:(iw-{W_})*{c.get('reframe_x', 0.5):.3f}:(ih-{H_})/2")
+        elif vertical:
             crop = (f"scale=1080:1920:force_original_aspect_ratio=increase,"
                     f"crop=1080:1920:(iw-1080)*{c.get('reframe_x', 0.5):.3f}:(ih-1920)/2")
-        g1 = _gray(out, mid_tl, tmpdir / "_o.gray")
+        g1 = _gray(out, mid_tl, tmpdir / "_o.gray", crop=out_crop)
         g2 = _gray(projects.asset_path(pid, a), src_t, tmpdir / "_s.gray", crop=crop)
         if g1 and g2 and len(g1) == len(g2):
             diff = sum(abs(x - y) for x, y in zip(g1, g2)) / len(g1)

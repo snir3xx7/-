@@ -2,6 +2,37 @@ import React, { useEffect, useState } from "react";
 import { api } from "../api";
 import { Badge, Blocker, run, toast } from "../ui";
 
+function ProbeResult({ r }: { r: any }) {
+  if (!r) return null;
+  return (
+    <div className="panel" style={{ marginTop: 6 }}>
+      <b dir="ltr">{r.model}</b> {r.applied_he && <span className="muted"> — {r.applied_he}</span>}
+      <table className="tbl">
+        <tbody>
+          {r.steps.map((st: any) => (
+            <tr key={st.key}>
+              <td>{st.ok === true ? "✓" : st.ok === false ? "✗" : "?"}</td>
+              <td>{st.label}</td>
+              <td className="muted">{st.detail}</td>
+              <td className="muted" dir="ltr">{st.sec != null ? `${st.sec}s` : ""}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      {r.sample_shots?.length > 0 && (
+        <details>
+          <summary>3 השוטים שהמודל החזיר בבדיקה</summary>
+          {r.sample_shots.map((x: any, i: number) => (
+            <div key={i} className="muted">
+              {i + 1}. {x.description} · <b>{x.shot_type}</b> · <span dir="ltr">{x.prompt}</span>
+            </div>
+          ))}
+        </details>
+      )}
+    </div>
+  );
+}
+
 function WorkflowPanel() {
   const [wfs, setWfs] = useState<any[]>([]);
   const [sel, setSel] = useState<any>(null);
@@ -117,6 +148,17 @@ export default function Connections() {
     load();
   }, []);
   const test = async (n: string) => setTests({ ...tests, [n]: await api.post(`/api/connections/test/${n}`) });
+  const [probe, setProbe] = useState<any>(null);
+  const [probing, setProbing] = useState("");
+  const doProbe = async (base_url: string, model: string, use_for: string) => {
+    setProbing(model);
+    const r: any = await run(api.post("/api/llm/probe", { base_url, model, use_for }));
+    setProbing("");
+    if (r) {
+      setProbe(r);
+      setS(await api.get("/api/settings"));
+    }
+  };
   const save = async (patch: any) => {
     const r = await run(api.patch("/api/settings", patch), "נשמר");
     if (r) setS(r);
@@ -237,9 +279,25 @@ export default function Connections() {
             <div key={l.name}>
               <b>{l.name}</b> <span className="mono">{l.base_url}</span>
               <div className="row">
-                {l.models.map((m: string) => (
-                  <button key={m} className={s.llm.model === m ? "primary" : ""} onClick={() => save({ llm: { enabled: true, base_url: l.base_url, model: m, vision: /vl|vision|llava|gemma3|minicpm-v|moondream/i.test(m) } })}>{m}</button>
-                ))}
+                {l.models.map((m: string) => {
+                  const pr = s.llm.probes?.[m]?.ok;
+                  return (
+                    <span key={m} className="row" style={{ gap: 4 }}>
+                      <button
+                        className={s.llm.model === m ? "primary" : ""}
+                        disabled={!!probing}
+                        title="בודק את המודל (שיחה בעברית, 3 שוטים, תמונה) ומשתמש בו רק אם עבר"
+                        onClick={() => doProbe(l.base_url, m, "main")}
+                      >
+                        {probing === m ? `בודק ${m}…` : m}
+                        {pr ? ` ${pr.chat ? "💬" : ""}${pr.json ? "🎬" : ""}${pr.vision ? "👁" : ""}` : ""}
+                      </button>
+                      <button className="small" disabled={!!probing} onClick={() => doProbe(l.base_url, m, "chat")}>
+                        לשיחה
+                      </button>
+                    </span>
+                  );
+                })}
               </div>
             </div>
           ))}
@@ -259,6 +317,9 @@ export default function Connections() {
             </select>
             <div className="muted">השיחה וההבנה של הבקשות ילכו למודל הזה. ניתוח תמונות ממשיך במודל הראייה שלמעלה.</div>
           </div>
+          <div className="muted">לחיצה על שם מודל מריצה בדיקה קצרה: השרת עונה, המודל מותקן, תשובה בעברית, 3 שוטים במבנה מסודר, וזיהוי צבע בתמונה. המודל נבחר רק אם עבר את בדיקת השיחה, וראייה מופעלת רק אם עבר את בדיקת התמונה. 💬 שיחה · 🎬 שוטים · 👁 ראייה</div>
+          {probing && <div className="muted">בודק את {probing}… בפעם הראשונה המודל נטען לזיכרון וזה יכול לקחת דקה.</div>}
+          <ProbeResult r={probe} />
           <button onClick={() => test("llm")}>בדיקת חיבור</button> {tests.llm && <span>{tests.llm.available ? "✓ זמין" : tests.llm.reason_he}</span>}
           <p className="muted">מנוי Claude Code אינו נותן API לאפליקציה. המודל כאן הוא מה שרץ אצלך מקומית.</p>
         </div>
