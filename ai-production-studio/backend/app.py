@@ -978,6 +978,14 @@ def export(pid: str, kind: str):
     if kind == "edit.edl":
         return Response(exports.edl(doc), media_type="text/plain",
                         headers={"Content-Disposition": "attachment; filename=edit.edl"})
+    if kind == "premiere.zip":
+        try:
+            data = exports.premiere_zip(pid, doc)
+        except ValueError as e:
+            err(409, str(e))
+        security.audit("user", "export.premiere", pid, {"clips": len((doc.get("timeline") or {}).get("video") or [])})
+        return Response(data, media_type="application/zip",
+                        headers={"Content-Disposition": "attachment; filename=premiere.zip"})
     if kind == "backup.zip":
         p = projects.backup_zip(pid)
         return FileResponse(str(p), filename=p.name)

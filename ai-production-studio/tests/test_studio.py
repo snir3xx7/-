@@ -440,6 +440,33 @@ class StudioTests(unittest.TestCase):
         c.post(f"/api/projects/{pid}/timeline/render", {"aspect": "9:16"}, expect=409)
         StudioTests.song_film = str(out)
         StudioTests.song_pid = pid
+        # Premiere Pro package: FCP7 XML with every clip linked to a real file, song on A1, srt
+        import io as _io
+        import xml.etree.ElementTree as ET
+        import zipfile as _zf
+        z = _zf.ZipFile(_io.BytesIO(c.req("GET", f"/api/projects/{pid}/export/premiere.zip", raw=True)[1]))
+        self.assertIn("sequence.xml", z.namelist())
+        root = ET.fromstring(z.read("sequence.xml"))
+        vclips = root.findall("./sequence/media/video/track/clipitem")
+        self.assertEqual(len(vclips), len(doc["timeline"]["video"]))
+        from urllib.parse import unquote
+        for el in root.iter("pathurl"):
+            self.assertTrue(Path(unquote(el.text.replace("file://localhost", ""))).is_file(), el.text)
+        self.assertEqual(len(root.findall("./sequence/media/audio/track/clipitem")), 1)
+        fps = int(root.find("./sequence/rate/timebase").text)
+        self.assertEqual(int(root.find("./sequence/duration").text), round(doc["timeline"]["duration"] * fps))
+        if os.environ.get("OTIO_PY"):  # optional cross-check with OpenTimelineIO's independent FCP XML reader
+            xp = WORK / "premiere_sequence.xml"
+            xp.write_bytes(z.read("sequence.xml"))
+            o = subprocess.run([os.environ["OTIO_PY"], "-c",
+                                "import sys,opentimelineio as o;t=o.adapters.read_from_file(sys.argv[1]);"
+                                "v=t.video_tracks()[0];print(len(v.find_clips()),len(t.audio_tracks()),"
+                                "t.duration().to_seconds())", str(xp)], capture_output=True, text=True)
+            self.assertEqual(o.returncode, 0, o.stderr[-800:])
+            n, na, dur = o.stdout.split()
+            self.assertEqual(int(n), len(doc["timeline"]["video"]))
+            self.assertGreaterEqual(int(na), 1)
+            self.assertAlmostEqual(float(dur), doc["timeline"]["duration"], delta=1.0 / fps + 0.6)
         note("song→clip: analysis, music map, ≥5 takes, mix, verified MP4 with audio; one-shot change; "
              "vertical export blocked until reviewed", True, f"file: {out}")
 
