@@ -756,6 +756,7 @@ class StudioTests(unittest.TestCase):
             self.assertIn("MOCK", r["text"])
             # a change is understood, shown as a plain command, and runs only after "כן"
             c.post(f"/api/projects/{pid}/chat", {"text": "תכנן קליפ של 10 שניות ב־16:9"})
+            c.wait_jobs(pid, timeout=240)  # background analysis from the uploads may still be saving
             before = c.get(f"/api/projects/{pid}")
             r = c.post(f"/api/projects/{pid}/chat", {"text": "תעשה את השני יותר דרמטי"})
             self.assertIn("תשנה רק את שוט 2", r["text"])
@@ -988,11 +989,104 @@ class StudioTests(unittest.TestCase):
             doc = c.get(f"/api/projects/{pid}")
             self.assertIn("שקיעה", doc["brief"]["concept"])
             self.assertEqual(doc["approval_mode"], "auto")
+            look = next(s for s in prod["steps"] if s["key"] == "look")
+            self.assertEqual(look["status"], "done", look)
+            self.assertIn("לוק ויזואלי מוכן", look.get("detail") or "")
+            frames = [i for i in doc["lookbook"] if i["kind"] == "frame"]
+            self.assertEqual(len(frames), len(doc["shots"]))
+            self.assertTrue(all(i["images"] for i in doc["lookbook"]))
+            # demo pictures never become start frames on their own
+            self.assertFalse(any(i["approved"] for i in frames))
+            self.assertFalse(any(s.get("start_frame") for s in doc["shots"]))
         finally:
             c.patch("/api/settings", {"video_engine": "auto", "automation": {
                 "enabled": True, "unlimited": True, "max_shots": 50, "max_minutes": 120, "max_gb": 20}})
         note("one Hebrew command → plan → takes + QC → edit → mix → verified film with no clicks, inside the user's "
              "standing limits; over the limit it stops and asks", True, "DEMO engine (labelled), not a real video model")
+
+    # ------------------------------------------------------------------ visual look (pre-production pictures)
+    def test_14_lookbook(self):
+        c = self.c
+        c.patch("/api/settings", {"llm": {"enabled": True, "base_url": f"http://127.0.0.1:{LLM_PORT}/v1",
+                                          "model": "mock-model"}})
+        try:
+            pid = c.post("/api/projects", {"name": "לוק"})["id"]
+            r = c.post(f"/api/projects/{pid}/chat", {"text": "תכנן קליפ של 12 שניות ב־16:9, 3 שוטים"})
+            self.assertIn("לוק ויזואלי", r["text"])
+        finally:
+            c.patch("/api/settings", {"llm": {"enabled": False}})
+        doc = c.get(f"/api/projects/{pid}")
+        lb = doc["lookbook"]
+        by = {k: [i for i in lb if i["kind"] == k] for k in ("character", "location", "prop", "frame")}
+        dana = next(i for i in by["character"] if i["name"] == "MOCK דנה")
+        self.assertIn("red wool coat", dana["prompt_en"])
+        self.assertEqual(dana["shots"], ["S01", "S02"])
+        self.assertTrue(any(i["name"] == "MOCK חוף" for i in by["location"]))
+        self.assertTrue(any(i["name"] == "MOCK בית קפה" for i in by["location"]))
+        self.assertEqual([i["name"] for i in by["prop"]], ["MOCK מטריה"])
+        self.assertEqual(by["prop"][0]["shots"], ["S03"])
+        self.assertEqual([i["ref"] for i in by["frame"]], ["S01", "S02", "S03"])
+        ch = next(x for x in doc["characters"] if x["name"] == "MOCK דנה")
+        self.assertIn(ch["id"], doc["shots"][0]["character_ids"])
+        self.assertNotIn(ch["id"], doc["shots"][2]["character_ids"])
+        # engines: demo is always listed and labelled; unknown engines are refused
+        es = c.get("/api/lookbook/engines")["engines"]
+        self.assertTrue(any(e["id"] == "demo" and "DEMO" in e["label"] for e in es))
+        c.post(f"/api/projects/{pid}/lookbook/generate", {"engine": "rm -rf"}, expect=400)
+        c.post(f"/api/projects/{pid}/lookbook/generate", {"engine": "comfyui", "workflow_id": "nope"}, expect=400)
+        g = c.post(f"/api/projects/{pid}/lookbook/generate", {"engine": "demo"})
+        self.assertEqual(len(g["job_ids"]), len(lb))
+        c.wait_jobs(pid, timeout=180)
+        doc = c.get(f"/api/projects/{pid}")
+        for it in doc["lookbook"]:
+            self.assertEqual(len(it["images"]), 1, it)
+            self.assertEqual(it["images"][0]["origin"], "demo")
+            a = next(x for x in doc["assets"] if x["id"] == it["selected"])
+            self.assertIn("DEMO", a["label"])
+            self.assertTrue((DATA / "projects" / pid / a["path"]).exists())
+            w, h = a["meta"].get("width"), a["meta"].get("height")
+            self.assertEqual((w, h), {"character": (768, 1024), "prop": (768, 768)}.get(it["kind"], (1024, 576)))
+            self.assertFalse(it["approved"])
+        fr = next(i for i in doc["lookbook"] if i["kind"] == "frame" and i["ref"] == "S02")
+        # the frame prompt carries the shot spec and the look of the character in it
+        job = next(j for j in c.get(f"/api/jobs?project_id={pid}")["jobs"] if j["type"] == "look_image"
+                   and j["params"]["item_id"] == fr["id"])
+        self.assertTrue(job["status"] == "succeeded")
+        self.assertIn("red wool coat", fr["images"][0]["prompt"])
+        self.assertIn("storyboard keyframe", fr["images"][0]["prompt"])
+        # nothing new to make → no jobs; "again" makes a second version
+        self.assertEqual(c.post(f"/api/projects/{pid}/lookbook/generate", {"engine": "demo"})["job_ids"], [])
+        c.post(f"/api/projects/{pid}/lookbook/generate", {"engine": "demo", "item_ids": [fr["id"]], "again": True})
+        c.wait_jobs(pid, timeout=120)
+        fr = next(i for i in c.get(f"/api/projects/{pid}")["lookbook"] if i["id"] == fr["id"])
+        self.assertEqual(len(fr["images"]), 2)
+        self.assertEqual(fr["selected"], fr["images"][1]["asset_id"])
+        first = fr["images"][0]["asset_id"]
+        c.patch(f"/api/projects/{pid}/lookbook/{fr['id']}", {"asset_id": "a_nope"}, expect=400)
+        r = c.patch(f"/api/projects/{pid}/lookbook/{fr['id']}", {"asset_id": first, "approved": True})
+        self.assertIn("תמונת הפתיחה", r["note"])
+        doc = c.get(f"/api/projects/{pid}")
+        self.assertEqual(next(s for s in doc["shots"] if s["id"] == "S02")["start_frame"], first)
+        html = c.get(f"/api/projects/{pid}/export/storyboard.html")
+        self.assertIn("MOCK דנה", html)
+        self.assertIn("MOCK מטריה", html)
+        self.assertGreaterEqual(html.count("data:image/"), 6)
+        c.patch(f"/api/projects/{pid}/lookbook/{fr['id']}", {"approved": False})
+        self.assertIsNone(next(s for s in c.get(f"/api/projects/{pid}")["shots"] if s["id"] == "S02")["start_frame"])
+        # manual card; deleting needs explicit consent; cards made from the plan are changed in the plan
+        c.post(f"/api/projects/{pid}/lookbook/items", {"kind": "shell", "name": "x"}, expect=400)
+        it = c.post(f"/api/projects/{pid}/lookbook/items", {"kind": "prop", "name": "כובע", "prompt_en": "straw hat"})
+        c.post(f"/api/projects/{pid}/lookbook/{it['id']}/delete", {}, expect=400)
+        c.post(f"/api/projects/{pid}/lookbook/{it['id']}/delete", {"confirm": True})
+        c.post(f"/api/projects/{pid}/lookbook/{fr['id']}/delete", {"confirm": True}, expect=409)
+        # the producer chat understands the request; with no real image engine it says so instead of faking it
+        r = c.post(f"/api/projects/{pid}/chat", {"text": "תראה לי איך הדמויות נראות"})
+        self.assertEqual(r["meta"]["intent"], "lookbook", r)
+        self.assertIn("מנוע תמונות", r["text"])
+        self.assertTrue(any(a.get("tab") == "look" for a in r["meta"]["actions"]))
+        note("visual look: local model lists characters/locations/props, one frame per shot with the character's "
+             "look, DEMO pictures labelled, versions, approved frame becomes the shot's start frame, storyboard "
+             "export, consent for delete, honest chat without an image engine", True, "DEMO pictures, MOCK model")
 
 
 if __name__ == "__main__":

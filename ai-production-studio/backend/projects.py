@@ -22,7 +22,7 @@ class NotFound(Exception):
     pass
 
 
-SUBDIRS = ["refs", "media", "takes", "stills", "renders", "exports", "analysis", "workflows", "thumbs", "audio"]
+SUBDIRS = ["refs", "media", "takes", "stills", "renders", "exports", "analysis", "workflows", "thumbs", "audio", "look"]
 
 
 def project_dir(pid: str) -> Path:
@@ -36,7 +36,7 @@ def empty_doc(pid: str, name: str) -> Dict[str, Any]:
                   "resolution": "1920x1080", "fps": 24, "duration": 20, "constraints": [], "deliverables": [],
                   "schedule": "", "assumptions": [], "source": "user"},
         "script": {"structure": "", "narration": "", "dialogue": "", "text": "", "source": "user"},
-        "characters": [], "scenes": [], "shots": [], "continuity": [], "references": [], "assets": [],
+        "characters": [], "scenes": [], "shots": [], "continuity": [], "lookbook": [], "references": [], "assets": [],
         "takes": [], "music": None, "timeline": None, "exports": [],
         "production": {"stage": "idle", "steps": [], "budget": None, "notes": []},
         "approval_mode": config.load_settings().get("approval_mode", "concept_test_roughcut"),

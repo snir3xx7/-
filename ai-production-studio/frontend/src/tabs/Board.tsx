@@ -3,6 +3,7 @@ import { api, fileUrl, fmt, ORIGIN_HE } from "../api";
 import type { TabProps } from "../pages/Project";
 import { Badge, Editable, Empty, Modal, run, Select } from "../ui";
 import { patchItem, SourceTag } from "./Docs";
+import CameraDiagram from "../CameraDiagram";
 
 export const FRAME = ["Extreme wide shot", "Wide shot", "Medium wide shot", "Medium shot", "Medium close-up", "Close-up", "Extreme close-up", "Insert"];
 export const ANGLE = ["Eye level", "Low angle", "High angle", "Top-down", "Dutch angle", "Over-the-shoulder"];
@@ -17,6 +18,11 @@ export function shotThumb(pid: string, doc: any, s: any): string {
     if (a?.thumb) return fileUrl(pid, a.thumb);
     if (a?.type === "image") return fileUrl(pid, a.path);
   }
+  const sf = s.start_frame && assets.find((x: any) => x.id === s.start_frame);
+  if (sf) return fileUrl(pid, sf.thumb || sf.path);
+  const look = (doc.lookbook || []).find((i: any) => i.kind === "frame" && i.ref === s.id && i.selected);
+  const la = look && assets.find((x: any) => x.id === look.selected);
+  if (la) return fileUrl(pid, la.thumb || la.path);
   const rid = s.ref_ids?.[0];
   const r = doc.references.find((x: any) => x.id === rid);
   const a = r && assets.find((x: any) => x.id === r.asset_id);
@@ -141,6 +147,7 @@ function ShotCard({ pid, doc, s, reload, engine }: any) {
       <div className="muted ltr" style={{ fontSize: 12 }}>
         {s.frame_size} · {s.angle} · {s.camera_move} · {s.lighting}
       </div>
+      <CameraDiagram frame={s.frame_size} angle={s.angle} move={s.camera_move} aspect={doc.brief?.aspect} small />
       <div className="row" style={{ marginTop: 4 }}>
         <SourceTag source={s.source} />
         <span className="muted">טייקים: {(s.takes || []).length}</span>

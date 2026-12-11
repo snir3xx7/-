@@ -262,6 +262,30 @@ async function chat(page, text, expect) {
     await shot("19-talking-tab");
     ok("talking-short tab shows transcription/captions choices and engine status", tOk && capOk && engOk);
 
+    // --- visual look: cards for characters/location/frames, camera diagrams, DEMO pictures, approve a frame
+    await page.goto(`http://127.0.0.1:${PORT}/#/p/${pid}/look`);
+    await page.getByText("לוק ויזואלי — לראות את הסרט").waitFor();
+    await page.getByRole("button", { name: "עדכן כרטיסים מהתוכנית" }).click();
+    await page.locator('[data-look="frame"]').first().waitFor({ timeout: 20000 });
+    const nFrames = await page.locator('[data-look="frame"]').count();
+    const nDiag = await page.locator('[data-look="frame"] .cam-diagram').count();
+    await page.getByLabel("מנוע תמונה").selectOption({ label: "דמו (מסומן DEMO, לא מודל)" });
+    await page.getByRole("button", { name: /צור את כל התמונות החסרות/ }).click();
+    const nCards = await page.locator("[data-look]").count();
+    for (let i = 0; i < 60 && (await page.locator("[data-look] .look-img").count()) < nCards; i++) await page.waitForTimeout(1000);
+    const nImgs = await page.locator("[data-look] .look-img").count();
+    const demoBadge = await page.locator("[data-look] .b-demo").count();
+    await page.locator('[data-look="frame"]').first().getByRole("button", { name: "אשר כתמונת פתיחה לשוט" }).click();
+    await page.locator('[data-look="frame"]').first().getByText("אושר").first().waitFor({ timeout: 10000 });
+    await shot("20-look-tab");
+    await page.locator('[data-look="frame"]').first().scrollIntoViewIfNeeded();
+    await shot("21-look-frames");
+    ok("visual look tab: frame per shot with camera diagram, DEMO pictures for every card, frame approved",
+      nFrames === 5 && nDiag === 5 && nImgs === nCards && demoBadge === nCards, `${nFrames} frames, ${nImgs}/${nCards} pictures`);
+    await page.goto(`http://127.0.0.1:${PORT}/#/p/${pid}/board`);
+    await page.waitForTimeout(800);
+    ok("board cards show the camera diagram", (await page.locator(".shot .cam-diagram").count()) === 5);
+
     // --- system action needs approval: the Finder button asks first, and we decline
     await page.goto(`http://127.0.0.1:${PORT}/#/p/${pid2}/production`);
     page.removeAllListeners("dialog");

@@ -13,7 +13,7 @@ from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTextResponse, RedirectResponse, Response
 from pydantic import BaseModel
 
-from . import (approvals, bridge, comfy, config, db, editor, exports, jobs, llm, media, mlx_adapter, moments, orchestrator,
+from . import (approvals, bridge, comfy, config, db, editor, exports, jobs, llm, lookbook, media, mlx_adapter, moments, orchestrator,
                pipeline, planner, projects, security, skills, speech, syscheck, tools)
 
 app = FastAPI(title="אולפן הפקה AI", docs_url=None, redoc_url=None, openapi_url=None)
@@ -154,7 +154,7 @@ def patch_settings(body: Dict[str, Any]):
         err(400, "מנוע לא מוכר")
     if "automation" in body:
         au = body["automation"]
-        if set(au) - {"enabled", "unlimited", "max_shots", "max_minutes", "max_gb", "min_free_gb"}:
+        if set(au) - {"enabled", "unlimited", "lookbook", "max_shots", "max_minutes", "max_gb", "min_free_gb"}:
             err(400, "הגדרת אוטומציה לא מוכרת")
         try:
             if not (1 <= int(au.get("max_shots", 50)) <= 200 and 1 <= float(au.get("max_minutes", 120)) <= 24 * 60
@@ -902,6 +902,105 @@ def talking_start(pid: str, body: TalkingIn):
     jid = jobs.enqueue(pid, "talking_short", f"שורט מדבר מ־{a['filename']}", {"asset_id": a["id"], "options": o},
                        heavy=True)
     return {"job_id": jid}
+
+
+# ---------------------------------------------------------------- visual look (pre-production pictures)
+
+class LookGen(BaseModel):
+    engine: str
+    workflow_id: Optional[str] = None
+    item_ids: Optional[List[str]] = None
+    again: bool = False
+
+
+class LookItemIn(BaseModel):
+    kind: str
+    name: str
+    description: str = ""
+    prompt_en: str = ""
+
+
+class LookPatch(BaseModel):
+    name: Optional[str] = None
+    description: Optional[str] = None
+    prompt_en: Optional[str] = None
+    approved: Optional[bool] = None
+    asset_id: Optional[str] = None
+
+
+@app.get("/api/lookbook/engines")
+def look_engines():
+    return {"engines": lookbook.engines()}
+
+
+@app.post("/api/projects/{pid}/lookbook/sync")
+def look_sync(pid: str, body: Dict[str, Any]):
+    return orchestrator.refresh_look(pid, bool(body.get("llm")))
+
+
+@app.post("/api/projects/{pid}/lookbook/generate")
+def look_generate(pid: str, body: LookGen):
+    eng = next((e for e in lookbook.engines() if e["id"] == body.engine
+                and (body.engine != "comfyui" or e.get("workflow_id") == body.workflow_id)), None)
+    if not eng:
+        err(400, "מנוע התמונה לא זמין. חבר MLX או ייבא workflow של תמונה ב־ComfyUI במסך ״חיבורים״.")
+    projects.mutate(pid, lambda d: lookbook.sync(d) and None, "לוק: סנכרון מהתוכנית", "user")
+    ids = lookbook.enqueue_missing(pid, eng, item_ids=body.item_ids, again=body.again)
+    security.audit("user", "look.generate", pid, {"engine": body.engine, "jobs": len(ids)})
+    return {"job_ids": ids, "engine": eng}
+
+
+@app.post("/api/projects/{pid}/lookbook/items")
+def look_add(pid: str, body: LookItemIn):
+    if body.kind not in ("character", "location", "prop"):
+        err(400, "סוג לא מוכר")
+    name = body.name.strip()[:80]
+    if not name:
+        err(400, "חסר שם")
+    it = lookbook._new_item(body.kind, name, body.description.strip()[:800], body.prompt_en.strip()[:800],
+                            source="user")
+    it["edited"] = True
+    projects.mutate(pid, lambda d: d.setdefault("lookbook", []).append(it), f"לוק: נוסף {name}", "user")
+    return it
+
+
+@app.patch("/api/projects/{pid}/lookbook/{iid}")
+def look_patch(pid: str, iid: str, body: LookPatch):
+    out = {"note": ""}
+
+    def mut(d):
+        it = next((i for i in d.get("lookbook", []) if i["id"] == iid), None)
+        if not it:
+            raise projects.NotFound(iid)
+        for k, lim in (("name", 80), ("description", 800), ("prompt_en", 800)):
+            v = getattr(body, k)
+            if v is not None:
+                it[k] = v.strip()[:lim]
+                it["edited"] = True
+        if body.asset_id is not None or body.approved is not None:
+            try:
+                out["note"] = lookbook.approve(d, iid, body.asset_id or None,
+                                               it.get("approved") if body.approved is None else body.approved)
+            except ValueError as e:
+                err(400, str(e))
+    doc = projects.mutate(pid, mut, "לוק: עדכון", "user")
+    return {"item": next(i for i in doc["lookbook"] if i["id"] == iid), "note": out["note"]}
+
+
+@app.post("/api/projects/{pid}/lookbook/{iid}/delete")
+def look_delete(pid: str, iid: str, body: Confirm):
+    if not body.confirm:
+        err(400, "מחיקה דורשת אישור מפורש")
+
+    def mut(d):
+        it = next((i for i in d.get("lookbook", []) if i["id"] == iid), None)
+        if not it:
+            raise projects.NotFound(iid)
+        if it.get("ref"):
+            err(409, "הכרטיס נוצר מהתוכנית (דמות/סצנה/שוט). שנה או מחק אותו שם.")
+        d["lookbook"] = [i for i in d["lookbook"] if i["id"] != iid]
+    projects.mutate(pid, mut, "לוק: הוסר כרטיס (התמונות נשארות במדיה)", "user")
+    return {"ok": True}
 
 
 # ---------------------------------------------------------------- best moments (many videos → best parts)

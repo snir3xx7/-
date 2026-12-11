@@ -44,6 +44,11 @@ export default function Settings() {
             onChange={(e) => save({ automation: { ...s.automation, unlimited: e.target.checked } })} />
           ללא מגבלות (עוצר רק אם הדיסק כמעט מלא)
         </label>
+        <label className="row">
+          <input type="checkbox" checked={s.automation?.lookbook !== false}
+            onChange={(e) => save({ automation: { ...s.automation, lookbook: e.target.checked } })} />
+          לפני הצילום: ליצור לוק ויזואלי — תמונה לכל דמות, לוקיישן ואביזר ופריים לכל שוט (צריך מנוע תמונות: MLX או ComfyUI)
+        </label>
         <div className="row" style={{ gap: 16, marginTop: 6, opacity: s.automation?.unlimited ? 0.4 : 1 }}>
           <label>עד <input type="number" min={1} max={200} style={{ width: 70 }} defaultValue={s.automation?.max_shots}
             onBlur={(e) => save({ automation: { ...s.automation, max_shots: Number(e.target.value) } })} /> שוטים</label>

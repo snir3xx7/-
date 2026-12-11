@@ -17,7 +17,7 @@ from typing import Annotated, Any, Dict, List, Optional, Tuple
 
 from pydantic import BaseModel, BeforeValidator, Field, ValidationError
 
-from . import approvals, config, db, editor, jobs, llm, planner, producer, projects, security, skills
+from . import approvals, config, db, editor, jobs, llm, lookbook, planner, producer, projects, security, skills
 
 MAX_DEPTH = 3
 MAX_TASKS = 40
@@ -193,6 +193,39 @@ class BoardOut(BaseModel):
     emotion: Text = ""
 
 
+def _shot_nums(v: Any) -> Any:
+    if isinstance(v, (str, int)):
+        v = [v]
+    if isinstance(v, list):
+        return [str(x) for x in v if not isinstance(x, (dict, list))]
+    return []
+
+
+ShotNums = Annotated[List[str], BeforeValidator(_shot_nums)]
+
+
+class LookChar(BaseModel):
+    name: Text
+    kind: Text = "person"
+    look: Text = ""
+    wardrobe: Text = ""
+    look_en: Text = ""
+    shots: ShotNums = []
+
+
+class LookPlace(BaseModel):
+    name: Text
+    description: Text = ""
+    description_en: Text = ""
+    shots: ShotNums = []
+
+
+class LookOut(BaseModel):
+    characters: List[LookChar] = []
+    locations: List[LookPlace] = []
+    props: List[LookPlace] = []
+
+
 class ScriptOut(BaseModel):
     structure: Text
     text: Text
@@ -351,6 +384,35 @@ def plan(pid: str, req: Dict[str, Any], actor: str = "producer", force_template:
     return {"run_id": rid, "ok": ok, "summary": summary, "sources": sources}
 
 
+def refresh_look(pid: str, use_llm: bool) -> Dict[str, Any]:
+    """Rebuild the visual look cards from the plan; with the local model, also characters/locations/props."""
+    doc = projects.get(pid)
+    if not doc.get("shots"):
+        def m0(d):
+            lookbook.sync(d)
+        projects.mutate(pid, m0, "לוק: סנכרון", "agent:visual")
+        return {"ok": True, "source": "template", "he": "אין עדיין שוטים — כתוב למפיק ״תכנן קליפ…״ קודם",
+                "summary": lookbook.summary(projects.get(pid))}
+    agent = get_agent("visual") or {"id": "visual", "name": "מעצב חזותי", "mission": "", "enabled": True}
+    rid = _new_run(pid, "look", "לוק ויזואלי")
+    tid = _task(rid, pid, "visual", "לוק ויזואלי", [])
+    mode = _agent_mode(agent, not use_llm)
+    _task_update(tid, status="running", started=db.now(), source=mode)
+    try:
+        out = _run_step(pid, "visual", agent, mode, {}, tid)
+        _task_update(tid, status="done", finished=db.now(), output=out)
+        db.x("UPDATE runs SET status=?, finished=?, summary=? WHERE id=?", ("done", db.now(), out["he"], rid))
+        return {"ok": True, "source": mode, "he": out["he"], "summary": lookbook.summary(projects.get(pid))}
+    except Exception as e:  # noqa: BLE001
+        _task_update(tid, status="failed", finished=db.now(), error=str(e)[:1000])
+        db.x("UPDATE runs SET status=?, finished=?, summary=? WHERE id=?", ("failed", db.now(), str(e)[:500], rid))
+        def m1(d):
+            lookbook.sync(d)
+        projects.mutate(pid, m1, "לוק: סנכרון", "agent:visual")
+        return {"ok": False, "source": mode, "he": f"המודל המקומי לא הצליח ({e}). הכרטיסים עודכנו מהתוכנית בלבד.",
+                "summary": lookbook.summary(projects.get(pid))}
+
+
 def _run_step(pid: str, aid: str, agent: Dict[str, Any], mode: str, req: Dict[str, Any], tid: str) -> Dict[str, Any]:
     doc = projects.get(pid)
     inputs = _sections(doc, agent.get("inputs") or [])
@@ -423,6 +485,26 @@ def _run_step(pid: str, aid: str, agent: Dict[str, Any], mode: str, req: Dict[st
         projects.mutate(pid, mut, "לוח שוטים", "agent:director")
         return {"he": f"{len(board['shots'])} שוטים, {doc['brief'].get('duration')} ש׳"}
     if aid == "visual":
+        look_err = ""
+        if mode == "llm" and doc.get("shots"):
+            try:
+                o = _call_agent(agent, LookOut, "From the brief and the shots, list who appears (characters: people, "
+                                "animals or a hero object), where it happens (locations) and important props. "
+                                "name/look/wardrobe/description in Hebrew; look_en/description_en: a short concrete visual "
+                                "description in English for an image model (age, build, hair, clothes, colors, materials). "
+                                "shots = the shot numbers (n) where each appears. Only what the brief and shots imply.",
+                                _sections(doc, ["brief", "characters", "scenes", "shots", "references"]), tid)
+                got: Dict[str, int] = {}
+
+                def mut_l(d):
+                    got.update(lookbook.apply_llm(d, o.model_dump()))
+                projects.mutate(pid, mut_l, "לוק: דמויות, לוקיישנים ואביזרים", "agent:visual")
+                doc = projects.get(pid)
+            except llm.LLMUnavailable:
+                raise
+            except Exception as e:  # noqa: BLE001 — the look is an aid; the plan goes on from the template
+                look_err = f" (המודל לא החזיר דמויות/לוקיישנים תקינים: {str(e)[:120]} — נשאר לפי התוכנית)"
+
         def mut(d):
             for c in d.get("characters", []):
                 c["shots"] = [s["id"] for s in d["shots"] if c["id"] in (s.get("character_ids") or [])]
@@ -432,8 +514,12 @@ def _run_step(pid: str, aid: str, agent: Dict[str, Any], mode: str, req: Dict[st
                     c["ref_ids"] = refs
             if not d.get("continuity"):
                 d["continuity"] = planner.tmpl_board(d, {"shots": 1})["continuity"]
+            lookbook.sync(d)
         projects.mutate(pid, mut, "דמויות והמשכיות", "agent:visual")
-        return {"he": "דפי דמות והמשכיות עודכנו (קישור רפרנסים לשוטים)"}
+        sm = lookbook.summary(projects.get(pid))
+        return {"he": f"דפי דמות והמשכיות; לוק ויזואלי: {sm['character']['total']} דמויות, "
+                      f"{sm['location']['total']} לוקיישנים, {sm['prop']['total']} אביזרים, "
+                      f"{sm['frame']['total']} פריימים" + look_err}
     if aid == "writer":
         if mode == "llm":
             o = _call_agent(agent, ScriptOut, "Write the script/scene card in Hebrew, one line per shot.", inputs, tid)
@@ -532,7 +618,8 @@ def messages(pid: Optional[str]) -> List[Dict[str, Any]]:
 
 ROUTABLE = {"analyze_video": "ניתוח סרטון", "analyze_audio": "ניתוח השיר", "moments": "בחירת הקטעים הכי טובים",
             "status": "מצב וצפי סיום", "produce_film": "הפקת סרט מוגמר", "animatic": "אנימטיק מסטילס",
-            "talking_short": "שורט מדבר (חיתוך שתיקות וטייקים, כתוביות לפי בחירה)"}
+            "talking_short": "שורט מדבר (חיתוך שתיקות וטייקים, כתוביות לפי בחירה)",
+            "lookbook": "לוק ויזואלי: תמונות לדמויות, לוקיישן, אביזרים ופריים לכל שוט"}
 # actions that change the project: the model's reading is shown as a command and runs only after "כן"
 CONFIRM = {"plan": "תכנון לוח שוטים", "edit_shot": "שינוי שוט", "lock_shot": "נעילת שוט", "unlock_shot": "ביטול נעילה",
            "trim_edit": "קיצור בעריכה", "prompts": "יצירת פרומפטים מחדש",
@@ -552,6 +639,7 @@ UNDERSTAND_SYS = (
     "status = progress, how long, is it done; produce_film = make the finished film; animatic = animatic from stills;\n"
     "auto_produce = create a whole clip from scratch, fully automatic, from an idea (idea, duration, aspect);\n"
     "talking_short = turn a talking-to-camera video into a short/reel (cut silences and retakes, optional captions);\n"
+    "lookbook = show/create pictures of the characters, locations, props or a frame per shot (visual pre-production);\n"
     "prompts = rewrite the generation prompts;\n"
     "ask = the request needs one missing detail: put ONE short Hebrew clarifying question in question;\n"
     "none = a question, opinion, idea discussion or small talk (no action).\n"
@@ -867,6 +955,8 @@ def handle_chat(pid: str, text: str, asset_ids: Optional[List[str]] = None) -> D
         elif intent == "talking_short":
             reply = _talking(pid, doc, text, focus_v, req.get("options") or planner.parse_request(
                 "שורט " + text).get("options") or {}, meta)
+        elif intent == "lookbook":
+            reply = _lookbook(pid, doc, bool(llm_ok), meta)
         elif intent == "animatic":
             jobs.enqueue(pid, "animatic", "אנימטיק מסטילס", {}, heavy=False)
             reply = "מרכיב אנימטיק מסטילס (מסומן ״אנימטיק״, לא וידאו של מודל)."
@@ -972,6 +1062,32 @@ def _auto_produce(pid: str, doc: Dict[str, Any], text: str, req: Dict[str, Any],
     meta["agents"] = ["screenwriter", "film_editor", "qc"]
     meta["actions"].append({"kind": "tab", "tab": "production", "label": "פתח טאב הפקה"})
     return "\n".join(lines)
+
+
+def _lookbook(pid: str, doc: Dict[str, Any], llm_ok: bool, meta: Dict[str, Any]) -> str:
+    meta["actions"].append({"kind": "tab", "tab": "look", "label": "פתח לוק ויזואלי"})
+    if not doc.get("shots"):
+        return ("עוד אין תוכנית לסרט, אז אין לי מה לצייר. כתוב לי למשל ״תכנן קליפ של 20 שניות ב־16:9 על…״, "
+                "ואז אכין תמונות לדמויות, ללוקיישן, לאביזרים ופריים לכל שוט.")
+    meta["agents"] = ["visual"]
+    r = refresh_look(pid, llm_ok)
+    sm = r["summary"]
+    eng = lookbook.pick_engine((config.load_settings().get("video_engine") or ""))
+    head = (f"הכנתי כרטיסים: {sm['character']['total']} דמויות, {sm['location']['total']} לוקיישנים, "
+            f"{sm['prop']['total']} אביזרים ו־{sm['frame']['total']} פריימים לשוטים"
+            + (" (הדמויות והאביזרים זוהו במודל המקומי)" if r["source"] == "llm" and r["ok"] else "") + ".")
+    if not r["ok"]:
+        head += "\n" + r["he"]
+    if not eng:
+        return (head + "\nאבל אין מנוע תמונות מחובר, אז אין עדיין תמונות אמיתיות. במסך ״חיבורים״ בחר פקודת MLX "
+                "(למשל mflux) או ייבא workflow של תמונה ל־ComfyUI. בטאב ״לוק ויזואלי״ אפשר בינתיים לראות את תרשימי "
+                "המצלמה ולערוך את התיאורים.")
+    ids = lookbook.enqueue_missing(pid, eng)
+    if not ids:
+        return head + "\nלכל הכרטיסים כבר יש תמונה. אפשר לבקש גרסה נוספת מכל כרטיס בטאב ״לוק ויזואלי״."
+    return (head + f"\nשלחתי {len(ids)} תמונות ל{eng['label']}: קודם דמויות, לוקיישן ואביזרים, ואחר כך פריים לכל "
+            "שוט. אפשר לאשר כל תמונה; פריים מאושר נהיה תמונת הפתיחה של השוט. "
+            "תמונות דמו מסומנות DEMO ואינן פלט של מודל.")
 
 
 def _talking(pid: str, doc: Dict[str, Any], text: str, focus_v, opts: Dict[str, Any], meta: Dict[str, Any]) -> str:

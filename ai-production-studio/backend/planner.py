@@ -98,6 +98,10 @@ def parse_request(text: str) -> Dict[str, Any]:
         if re.search(r"(?:תשאיר|השאר|בלי\s+להוריד)\s+(?:את\s+)?(?:ה)?טייקים", t):
             opts["remove_retakes"] = False
         res["options"] = opts
+    elif re.search(r"לוק\s*ויזואלי|לוקבוק|איך\s+(?:ה)?(?:דמויות|דמות|לוקיישן|סצנה|אביזרים)\s+(?:נראות|נראית|נראה|נראים|ייראו|ייראה|יראו)|"
+                   r"(?:תמונות?|תמונה)\s+(?:ל|של\s+)(?:ה)?(?:דמויות|דמות|לוקיישנים|לוקיישן|אביזרים|שוטים|סצנה)|"
+                   r"פריים(?:ים)?\s+לכל\s+(?:ה)?שוט|סטוריבורד\s+(?:מצויר|עם\s+תמונות)|קדם\s*הפקה\s+(?:חזותי|ויזואלי)", t):
+        res["intent"] = "lookbook"
     elif re.search(r"מאפס|עד\s+(?:ל)?(?:ה)?מוצר\s+(?:ה)?מוגמר|מההתחלה\s+(?:ו)?עד\s+הסוף|באוטומציה\s+מלאה|"
                    r"(?:תפיק|הפק|תייצר|צור|תיצור)\s+(?:לי\s+)?(?:קליפ|סרט|סרטון|פרסומת)\s+(?:על|של|עם|ש)", t) and not (
             re.search(r"\?\s*$", t) and not re.search(r"תפיק|הפק|תייצר|צור|תיצור", t)):
@@ -361,13 +365,16 @@ def build_prompt(doc: Dict[str, Any], shot: Dict[str, Any], profile_id: str = "g
     prev = shot.get("prompt") or {}
     locked_words = prev.get("locked_words") or []
     subj = "; ".join(f"{c['name_en'] if c.get('name_en') else 'the hero object'}"
-                     f" ({', '.join(c.get('constants_en') or ['same shape, color, material'])})" for c in chars) \
-        or "the subject"
+                     f" ({c.get('look_en') or ', '.join(c.get('constants_en') or ['same shape, color, material'])})"
+                     for c in chars) or "the subject"
     cont = [k["text"] for k in doc.get("continuity", []) if k.get("locked")]
     parts = {
         "subject": subj,
         "action": shot.get("action_en") or "",
-        "environment": shot.get("environment_en") or "dark interior space",
+        "environment": shot.get("environment_en") or next(
+            (sc.get("location_en") for sc in doc.get("scenes", []) if sc.get("location_en")
+             and (shot["id"] in (sc.get("shots") or []) or sc.get("id") == shot.get("scene_id"))), None)
+        or "dark interior space",
         "composition": f"{shot.get('frame_size', '')}, {shot.get('composition', '')}".strip(", "),
         "camera": f"{shot.get('angle', '')}".strip(),
         "motion": shot.get("camera_move", "") if prof["kind"] == "video" else "",

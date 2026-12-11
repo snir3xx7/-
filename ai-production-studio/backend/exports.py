@@ -52,9 +52,14 @@ def storyboard_html(pid: str, doc: Dict[str, Any]) -> str:
         t = next((t for t in doc["takes"] if t["id"] == s.get("selected_take")), None)
         if s.get("start_frame"):
             aid = s["start_frame"]
-        elif s.get("ref_ids"):
-            r = next((r for r in doc["references"] if r["id"] == s["ref_ids"][0]), None)
-            aid = r and r["asset_id"]
+        else:
+            lk = next((i for i in doc.get("lookbook") or [] if i["kind"] == "frame" and i.get("ref") == s["id"]
+                       and i.get("selected")), None)
+            if lk:
+                aid = lk["selected"]
+            elif s.get("ref_ids"):
+                r = next((r for r in doc["references"] if r["id"] == s["ref_ids"][0]), None)
+                aid = r and r["asset_id"]
         thumb = None
         if t:
             a = next((a for a in doc["assets"] if a["id"] == t["asset_id"]), None)
@@ -82,6 +87,20 @@ def storyboard_html(pid: str, doc: Dict[str, Any]) -> str:
 <p>{e(s.get('action', ''))}</p><p class="small">תאורה: {e(s.get('lighting', ''))} · אודיו: {e(s.get('audio', ''))}</p>
 <p class="prompt" dir="ltr">{e((s.get('prompt') or {}).get('main', ''))}</p></div>""")
     cont = "".join(f"<li>{'🔒 ' if k.get('locked') else ''}{e(k['text'])}</li>" for k in doc.get("continuity", []))
+
+    def look_img(it):
+        a = next((a for a in doc["assets"] if a["id"] == it.get("selected")), None)
+        if not a:
+            return ""
+        return img_for({"id": "", "start_frame": a["id"], "selected_take": None})
+    looks = []
+    for kind, title in (("character", "דמויות"), ("location", "לוקיישנים"), ("prop", "אביזרים")):
+        its = [i for i in doc.get("lookbook") or [] if i["kind"] == kind]
+        if its:
+            looks.append(f"<h2>{title}</h2><div class=\"grid\">" + "".join(
+                f'<div class="card"><div class="img">{look_img(i) or "<span>אין תמונה</span>"}</div>'
+                f'<h3>{e(i["name"])}{" ✓" if i.get("approved") else ""}</h3><p>{e(i.get("description") or "")}</p></div>'
+                for i in its) + "</div>")
     return f"""<!DOCTYPE html><html lang="he" dir="rtl"><head><meta charset="utf-8"><title>{e(doc['name'])} — לוח שוטים</title>
 <style>body{{font-family:-apple-system,Arial,sans-serif;margin:24px;color:#111}}h1{{margin:0}}
 .grid{{display:grid;grid-template-columns:repeat(3,1fr);gap:12px}}.card{{border:1px solid #ccc;border-radius:8px;padding:8px;break-inside:avoid}}
@@ -90,7 +109,7 @@ h3{{font-size:14px;margin:6px 0}}p{{margin:3px 0;font-size:12px}}.small{{color:#
 @media print{{button{{display:none}}}}</style></head><body>
 <button onclick="print()">הדפס / שמור כ־PDF</button><h1>{e(doc['name'])}</h1>
 <p>{e(b.get('concept', ''))}</p><p>{e(b.get('aspect', ''))} · {e(b.get('resolution', ''))} · {b.get('fps')}fps · {doc.get('planned_duration')} ש׳ · טון: {e(b.get('tone', ''))}</p>
-<h2>דגשי המשכיות</h2><ul>{cont}</ul><h2>שוטים</h2><div class="grid">{''.join(cards)}</div></body></html>"""
+<h2>דגשי המשכיות</h2><ul>{cont}</ul>{''.join(looks)}<h2>שוטים</h2><div class="grid">{''.join(cards)}</div></body></html>"""
 
 
 def timeline_json(doc: Dict[str, Any]) -> str:

@@ -10,6 +10,7 @@ import { RefsTab, MediaTab } from "../tabs/Media";
 import MusicTab from "../tabs/Music";
 import MomentsTab from "../tabs/Moments";
 import TalkingTab from "../tabs/Talking";
+import LookTab from "../tabs/Look";
 import EditTab from "../tabs/Edit";
 import { ProductionTab, QueueTab, ExportTab } from "../tabs/Production";
 
@@ -18,6 +19,7 @@ const TABS: [string, string][] = [
   ["script", "תסריט"],
   ["characters", "דמויות"],
   ["scenes", "סצנות"],
+  ["look", "לוק ויזואלי"],
   ["board", "לוח שוטים"],
   ["prompts", "פרומפטים"],
   ["refs", "רפרנסים"],
@@ -72,6 +74,7 @@ export default function ProjectPage({ pid: pidParam, tab }: { pid?: string; tab:
           {tab === "script" && <ScriptTab {...props} />}
           {tab === "characters" && <CharactersTab {...props} />}
           {tab === "scenes" && <ScenesTab {...props} />}
+          {tab === "look" && <LookTab {...props} />}
           {tab === "board" && <BoardTab {...props} />}
           {tab === "prompts" && <PromptsTab {...props} />}
           {tab === "refs" && <RefsTab {...props} />}

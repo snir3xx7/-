@@ -15,7 +15,8 @@ import traceback
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-from . import approvals, comfy, config, db, editor, jobs, media, mlx_adapter, planner, projects, security, tools
+from . import (approvals, comfy, config, db, editor, jobs, lookbook, media, mlx_adapter, planner, projects, security,
+               tools)
 
 ENGINES = {
     "demo": {"label": "נכסי דמו (וידאו סינתטי מסומן DEMO)", "kind": "video", "proves_he":
@@ -95,7 +96,11 @@ def h_render_take(job, ctx):
                                   "negative": (shot.get("prompt") or {}).get("negative")}
         if "frames" in mapping:
             values["frames"] = int(math.ceil(take_dur * spec["fps"]))
-        if "image" in mapping and shot.get("ref_ids"):
+        sf = next((a for a in doc["assets"] if a["id"] == shot.get("start_frame") and a["type"] == "image"), None)
+        if "image" in mapping and sf:
+            values["image"] = comfy.upload_image(projects.asset_path(pid, sf))
+            settings["start_frame_used"] = sf["id"]
+        elif "image" in mapping and shot.get("ref_ids"):
             ref = next((r for r in doc.get("references", []) if r["id"] == shot["ref_ids"][0]), None)
             asset = next((a for a in doc["assets"] if ref and a["id"] == ref["asset_id"]), None)
             if asset and asset["type"] == "image":
@@ -493,7 +498,8 @@ def h_sleep(job, ctx):
 
 # ---------------------------------------------------------------- production flow
 
-STEPS = [("plan", "תכנון יצירתי ולוח שוטים"), ("concept", "אישור קונספט"), ("test", "טייק מבחן"),
+STEPS = [("plan", "תכנון יצירתי ולוח שוטים"), ("look", "לוק ויזואלי: דמויות, לוקיישן, אביזרים ופריים לכל שוט"),
+         ("concept", "אישור קונספט"), ("test", "טייק מבחן"),
          ("budget", "אישור תקציב הרצה"), ("rendering", "הפקת חומרי גלם + בקרת איכות"),
          ("takes_review", "אישור טייקים"), ("edit", "עריכה גסה"), ("roughcut", "צפייה ואישור עריכה גסה"),
          ("final", "מיקס, רנדר ובדיקת קובץ"), ("delivered", "מסירה")]
@@ -563,6 +569,76 @@ def start(pid: str, engine: str, opts: Dict[str, Any]) -> Dict[str, Any]:
     security.audit("user", "production.start", pid, {"engine": engine})
     advance(pid)
     return projects.get(pid)["production"]
+
+
+ACTIVE = ("queued", "running", "held", "blocked")
+
+
+def _look_stage(pid, doc, prod, mode, engine, goto):
+    """Pictures before filming: characters/locations/props first, then one frame per shot (which may use
+    the approved character picture). Failures are noted; they never stop the production."""
+    au = config.load_settings().get("automation") or {}
+    want = engine != "footage" and (prod.get("options") or {}).get("lookbook", au.get("lookbook", True)) is not False
+    look = prod.get("look") or {}
+    if not want:
+        goto("concept", "לוק ויזואלי: דילוג (" + ("חומר מצולם" if engine == "footage" else "כבוי בהגדרות") + ")")
+        return _advance(pid)
+    if not look:
+        projects.mutate(pid, lambda d: lookbook.sync(d) and None, "לוק: סנכרון מהתוכנית", "agent:visual")
+        eng = lookbook.pick_engine(engine)
+        if not eng:
+            goto("concept", "אין מנוע תמונות מחובר (MLX או workflow תמונה ב־ComfyUI) — הלוק נשאר כתוב בלבד")
+            return _advance(pid)
+        look = {"engine": eng, "phase": 0, "jobs": []}
+    if look["phase"] in (1, 2):
+        js = [jobs.get(j) for j in look["jobs"]]
+        if any(j and j["status"] in ACTIVE for j in js):
+            return
+        look["failed"] = look.get("failed", 0) + sum(1 for j in js if j and j["status"] in ("failed", "cancelled"))
+    auto_ok = mode == "auto" and look["engine"]["id"] != "demo"
+    if look["phase"] == 1 and auto_ok:
+        def m_ap(d):
+            for it in d.get("lookbook", []):
+                if it["kind"] != "frame" and it.get("selected") and not it.get("approved"):
+                    lookbook.approve(d, it["id"], None, True, auto=True)
+        projects.mutate(pid, m_ap, "לוק: אישור אוטומטי לדמויות/לוקיישן/אביזרים", "producer")
+    if look["phase"] in (0, 1):
+        doc = projects.get(pid)
+        kinds = ("character", "location", "prop") if look["phase"] == 0 else ("frame",)
+        ids = lookbook.enqueue_missing(pid, look["engine"], item_ids=[i["id"] for i in doc.get("lookbook", [])
+                                                                     if i["kind"] in kinds])
+        look = {**look, "phase": look["phase"] + 1, "jobs": ids}
+
+        def m_l(d):
+            d["production"]["look"] = look
+        projects.mutate(pid, m_l, "לוק: עבודות תמונה", "producer")
+        _mark(pid, "look", "active", f"{look['engine']['label']}: " +
+              ("דמויות, לוקיישן ואביזרים" if look["phase"] == 1 else "פריים לכל שוט") + f" ({len(ids)} תמונות)")
+        if ids:
+            return
+        return _advance(pid)
+    # phase 2 done
+    note = ""
+    if auto_ok:
+        res = {"n": 0}
+
+        def m_fr(d):
+            for it in d.get("lookbook", []):
+                shot = next((s for s in d["shots"] if s["id"] == it.get("ref")), None)
+                # a shot tied to a real reference picture (a product, a person) keeps that reference
+                if it["kind"] == "frame" and it.get("selected") and not it.get("approved") and shot \
+                        and not shot.get("ref_ids"):
+                    lookbook.approve(d, it["id"], None, True, auto=True)
+                    res["n"] += 1
+            d["production"]["look"] = {**look, "phase": 3}
+        projects.mutate(pid, m_fr, "לוק: פריימים אושרו אוטומטית כתמונות פתיחה", "producer")
+        if res["n"]:
+            note = f"; {res['n']} פריימים אושרו אוטומטית כתמונת פתיחה לשוט"
+    sm = lookbook.summary(projects.get(pid))
+    pics = sum(v["with_image"] for v in sm.values())
+    goto("concept", f"לוק ויזואלי מוכן: {pics} תמונות ({look['engine']['label']})" + note +
+         (f"; {look['failed']} תמונות נכשלו (לא עוצר את ההפקה)" if look.get("failed") else ""))
+    return _advance(pid)
 
 
 def stop(pid: str) -> None:
@@ -641,8 +717,10 @@ def _advance(pid: str) -> None:
             music = (doc.get("music") or {}).get("analysis")
             orchestrator.plan(pid, {"intent": "plan", "raw": doc["brief"].get("concept") or "",
                                     "from_music": bool(music)}, actor="producer")
-        goto("concept", "תכנון הושלם")
+        goto("look", "תכנון הושלם")
         return _advance(pid)
+    if stage == "look":
+        return _look_stage(pid, doc, prod, mode, engine, goto)
     if stage == "concept":
         if _needs(mode, "concept"):
             st = approvals.status_of(pid, "concept")
@@ -650,9 +728,13 @@ def _advance(pid: str) -> None:
                 if st == "rejected":
                     return _halt(pid, "הקונספט נדחה — עדכן בריף/שוטים והפעל שוב")
                 n = len(doc["shots"])
+                sm = lookbook.summary(doc)
+                pics = sum(v["with_image"] for v in sm.values())
                 approvals.create(pid, "concept", "אישור קונספט ולוח שוטים",
                                  f"{n} שוטים, {doc.get('planned_duration')} ש׳, {doc['brief'].get('aspect')}. "
-                                 f"מנוע: {ENGINES[engine]['label']}.", {"shots": n})
+                                 f"מנוע: {ENGINES[engine]['label']}." +
+                                 (f" לוק ויזואלי: {pics} תמונות (דמויות, לוקיישן, אביזרים ופריימים) — אפשר לראות "
+                                  f"ולאשר בטאב ״לוק ויזואלי״ לפני האישור." if pics else ""), {"shots": n})
                 _mark(pid, "concept", "waiting", "ממתין לאישור שלך")
                 return
         goto("test", "קונספט אושר")

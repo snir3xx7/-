@@ -32,6 +32,14 @@ def answer(system: str, user: str) -> dict:
                 "constraints": ["MOCK"], "deliverables": ["MP4"],
                 # the shape a real local model (inkling-2-mini) returned on the user's Mac
                 "assumptions": [{"item": "MOCK משך", "value": "10 שניות"}]}
+    if "LookOut" in system:
+        return {"characters": [{"name": "MOCK דנה", "kind": "person", "look": "אישה בשנות ה־30, מעיל אדום",
+                                "look_en": "woman in her 30s, short black hair, red wool coat", "shots": [1, "S02"]}],
+                "locations": [{"name": "MOCK חוף", "description": "חוף ים בשקיעה",
+                               "description_en": "sandy beach at sunset, calm sea", "shots": "1"},
+                              {"name": "MOCK בית קפה", "description": "בית קפה קטן", "description_en": "small cafe"}],
+                "props": [{"name": "MOCK מטריה", "description": "מטריה צהובה", "description_en": "yellow umbrella",
+                           "shots": [3]}]}
     if "BoardOut" in system:
         m = re.search(r"exactly (\d+) shots", system)
         n = int(m.group(1)) if m else 5

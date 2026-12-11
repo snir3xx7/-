@@ -42,7 +42,7 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
     "approval_mode": "concept_test_roughcut",
     # standing approval for automatic runs (the user asked for full automation with no limits).
     # Installs, cloud, deleting files and system access are never covered by it and still ask.
-    "automation": {"enabled": True, "unlimited": True, "max_shots": 50, "max_minutes": 120, "max_gb": 20,
+    "automation": {"enabled": True, "unlimited": True, "lookbook": True, "max_shots": 50, "max_minutes": 120, "max_gb": 20,
                    "min_free_gb": 10},  # milestones | concept_test_roughcut | auto
     "uploads": {"max_mb": 4096},
     "allowed_folders": [],
