@@ -106,6 +106,17 @@ class MacReportFixes(unittest.TestCase):
             self.assertEqual(fps["status"], "info")
             self.assertEqual(r["status"], "pass" if expect == "info" else "warn", r["checks"])
 
+    def test_black_picture_is_a_failure(self):
+        import subprocess
+        import tempfile
+        d = Path(tempfile.mkdtemp())
+        for src, bad in (("color=c=black:s=64x64", True), ("color=c=0x808080:s=64x64", True),
+                         ("testsrc2=s=64x64", False)):
+            f = d / "x.png"
+            subprocess.run(["ffmpeg", "-y", "-v", "error", "-f", "lavfi", "-i", src, "-frames:v", "1", str(f)],
+                           check=True)
+            self.assertEqual(bool(media.image_blank(f)), bad, src)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

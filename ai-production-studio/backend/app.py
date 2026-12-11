@@ -1299,7 +1299,7 @@ def wf_builtin():
                 b["status"] = comfy.validate(builtin_wf.load_api(b["key"]))
             except comfy.ComfyError as e:
                 b["status"] = {"ok": False, "kind": e.kind, "error": str(e)[:200]}
-    return {"builtin": out}
+    return {"builtin": out, "warnings": comfy.launch_warnings()}
 
 
 @app.post("/api/workflows/builtin/{key}")

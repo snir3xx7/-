@@ -599,7 +599,7 @@ def _look_stage(pid, doc, prod, mode, engine, goto):
         if any(j and j["status"] in ACTIVE for j in js):
             return
         # identity retries are new jobs: wait for them too, so the closest version is the one approved
-        if any(j["type"] == "look_image" and j["status"] in ACTIVE for j in jobs.list_jobs(pid)):
+        if any(j["type"] in ("look_image", "look_identity") and j["status"] in ACTIVE for j in jobs.list_jobs(pid)):
             return
         look["failed"] = look.get("failed", 0) + sum(1 for j in js if j and j["status"] in ("failed", "cancelled"))
     auto_ok = mode == "auto" and look["engine"]["id"] != "demo"
@@ -725,8 +725,12 @@ def _advance(pid: str) -> None:
         if not doc["shots"]:
             from . import orchestrator
             music = (doc.get("music") or {}).get("analysis")
-            orchestrator.plan(pid, {"intent": "plan", "raw": doc["brief"].get("concept") or "",
-                                    "from_music": bool(music)}, actor="producer")
+            r = orchestrator.plan(pid, {"intent": "plan", "raw": doc["brief"].get("concept") or "",
+                                        "from_music": bool(music)}, actor="producer")
+            if not r["ok"]:
+                # a failed step (e.g. prompts that don't match their shots) stops here instead of rendering them
+                return _halt(pid, "התכנון לא הושלם — " + (r["summary"][-1] if r["summary"] else "שלב נכשל") +
+                             ". אפשר לתקן בטאב פרומפטים/לוח שוטים וללחוץ 'המשך'")
         goto("look", "תכנון הושלם")
         return _advance(pid)
     if stage == "look":

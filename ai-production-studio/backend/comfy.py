@@ -66,6 +66,33 @@ def test_connection() -> Dict[str, Any]:
         return {"ok": False, "kind": e.kind, "error": str(e)}
 
 
+# launch flags that break a model on Apple silicon (seen on the user's Mac: every Qwen image came out black)
+BAD_FLAGS = {"--force-fp16": "ComfyUI הופעל עם הדגל --force-fp16. עם מודל Qwen במק הוא גורם לתמונות שחורות. "
+                             "הפעל את ComfyUI בלי הדגל הזה (מחק אותו מהפקודה או מסקריפט ההפעלה)."}
+
+
+def launch_warnings() -> List[str]:
+    """Flags the running ComfyUI was started with that are known to spoil images (from /system_stats argv)."""
+    try:
+        argv = (_req("/system_stats", timeout=3).get("system") or {}).get("argv") or []
+    except ComfyError:
+        return []
+    return [msg for flag, msg in BAD_FLAGS.items() if flag in argv]
+
+
+def free_memory(log=None) -> bool:
+    """Ask ComfyUI to unload its models (POST /free), so a vision model can load without swapping.
+    ComfyUI loads them again on the next render."""
+    try:
+        _req("/free", data=json.dumps({"unload_models": True, "free_memory": True}).encode(),
+             headers={"Content-Type": "application/json"}, timeout=30)
+        if log:
+            log("ComfyUI פרק את המודלים מהזיכרון (ייטענו שוב ברינדור הבא)")
+        return True
+    except ComfyError:
+        return False
+
+
 def detect_format(wf: Any) -> str:
     if isinstance(wf, dict) and "nodes" in wf and "links" in wf:
         return "editor"

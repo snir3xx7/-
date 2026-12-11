@@ -1018,7 +1018,16 @@ class StudioTests(unittest.TestCase):
             pid = c.post("/api/projects", {"name": "לוק"})["id"]
             r = c.post(f"/api/projects/{pid}/chat", {"text": "תכנן קליפ של 12 שניות ב־16:9, 3 שוטים"})
             self.assertIn("לוק ויזואלי", r["text"])
+            # the model paraphrases the shot size and move away: the spec is added back and QC passes
+            Client(LLM_PORT, "").post("/mock/config", {"prompt_plain": True})
+            p2 = c.post("/api/projects", {"name": "פרומפטים"})["id"]
+            c.post(f"/api/projects/{p2}/chat", {"text": "תכנן קליפ של 12 שניות ב־16:9, 3 שוטים"})
+            d2 = c.get(f"/api/projects/{p2}")
+            self.assertEqual(d2["prompt_qc"]["passed"], 3, d2["prompt_qc"])
+            for s_ in d2["shots"]:
+                self.assertIn(s_["frame_size"], s_["prompt"]["main"])
         finally:
+            Client(LLM_PORT, "").post("/mock/config", {"prompt_plain": False})
             c.patch("/api/settings", {"llm": {"enabled": False}})
         doc = c.get(f"/api/projects/{pid}")
         lb = doc["lookbook"]
@@ -1144,8 +1153,12 @@ class StudioTests(unittest.TestCase):
                                                               "item_ids": [f2["id"]]})
             c.wait_jobs(pid, timeout=180)
             self.assertEqual(lm.get("/mock/state")["identity_calls"], 2)
-            # memory: the chat model was unloaded from (mock) Ollama before each local render
+            # memory: the chat model was unloaded from (mock) Ollama before each local render, and ComfyUI unloaded
+            # its model before the identity check (which runs once, after the frames, as its own job)
             self.assertIn("mock-model", lm.get("/mock/state")["unloaded"])
+            self.assertGreaterEqual(mock.get("/mock/state")["frees"], 2)
+            ids = [j for j in c.get(f"/api/jobs?project_id={pid}")["jobs"] if j["type"] == "look_identity"]
+            self.assertTrue(ids and all(j["status"] == "succeeded" for j in ids), ids)
             f2 = next(i for i in c.get(f"/api/projects/{pid}")["lookbook"] if i["id"] == f2["id"])
             self.assertEqual(len(f2["images"]), 2, f2)
             self.assertEqual([im["identity"]["min"] for im in f2["images"]], [4, 8])
@@ -1190,7 +1203,21 @@ class StudioTests(unittest.TestCase):
             f1 = next(i for i in c.get(f"/api/projects/{pid}")["lookbook"] if i["id"] == f1["id"])
             self.assertFalse(f1["images"][-1]["identity"]["checked"])
             self.assertIn("לא מקבל תמונות", f1["images"][-1]["identity"]["why"])
+            # a black picture is a failed render, never a result; ComfyUI's --force-fp16 is named as the cause
+            mock.post("/mock/config", {"black": True, "argv": ["main.py", "--force-fp16"]})
+            self.assertTrue(any("--force-fp16" in w for w in c.get("/api/workflows/builtin")["warnings"]))
+            n_before = len(next(i for i in c.get(f"/api/projects/{pid}")["lookbook"] if i["id"] == dana["id"])["images"])
+            jb = c.post(f"/api/projects/{pid}/lookbook/generate", {"engine": "comfyui", "workflow_id": wid,
+                                                                   "item_ids": [dana["id"]], "again": True})["job_ids"][0]
+            c.wait_jobs(pid, timeout=120)
+            j = next(x for x in c.get(f"/api/jobs?project_id={pid}")["jobs"] if x["id"] == jb)
+            self.assertEqual(j["status"], "failed", j)
+            self.assertIn("שחורה", j["error"])
+            self.assertIn("--force-fp16", j["error"])
+            self.assertEqual(len(next(i for i in c.get(f"/api/projects/{pid}")["lookbook"]
+                                      if i["id"] == dana["id"])["images"]), n_before)
         finally:
+            mock.post("/mock/config", {"black": False, "argv": ["main.py"]})
             c.patch("/api/settings", {"llm": {"enabled": False, "vision": False}})
             lm.post("/mock/config", {"identity_scores": []})
         note("identical characters: ready-made reference workflows (license + size shown, added on request), the "

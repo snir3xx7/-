@@ -64,7 +64,9 @@ def answer(system: str, user: str) -> dict:
                 "narration": "", "dialogue": ""}
     if "PromptsOut" in system:
         shots = json.loads(user).get("shots", [])
-        return {"prompts": [{"shot_id": s["id"], "main": f"MOCK {s.get('frame_size')} {s.get('camera_move')} prompt",
+        plain = STATE.get("prompt_plain")  # like the real model on the Mac: paraphrases the shot size away
+        return {"prompts": [{"shot_id": s["id"], "main": "MOCK a nice cinematic prompt" if plain else
+                             f"MOCK {s.get('frame_size')} {s.get('camera_move')} prompt",
                              "conservative": "MOCK c", "cinematic": "MOCK k", "explanation_he": "MOCK הסבר"}
                             for s in shots]}
     if "ShotPatchOut" in system:

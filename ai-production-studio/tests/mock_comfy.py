@@ -17,7 +17,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
-STATE = {"prompts": {}, "submitted": 0, "fail_next": 0, "delay": 1.5, "scale": 1.0, "last": None, "uploads": 0}
+STATE = {"prompts": {}, "submitted": 0, "fail_next": 0, "delay": 1.5, "scale": 1.0, "last": None, "uploads": 0, "black": False,
+         "argv": ["main.py"], "frees": 0}
 OUT = Path(sys.argv[2] if len(sys.argv) > 2 else "/tmp/mock_comfy_out")
 OUT.mkdir(parents=True, exist_ok=True)
 
@@ -73,8 +74,10 @@ def render(pid, wf):
             frames = ins.get("length", frames)
     if any(n.get("class_type") == "SaveImage" for n in wf.values()):
         name = f"mock_{pid[:8]}.png"
-        subprocess.run(["ffmpeg", "-y", "-v", "error", "-f", "lavfi", "-i", f"testsrc2=s={int(w or 512)}x{int(h or 512)}",
-                        "-frames:v", "1", str(OUT / name)], check=True)
+        src = f"color=c=black:s={int(w or 512)}x{int(h or 512)}" if STATE["black"] else \
+            f"testsrc2=s={int(w or 512)}x{int(h or 512)}"
+        subprocess.run(["ffmpeg", "-y", "-v", "error", "-f", "lavfi", "-i", src, "-frames:v", "1", str(OUT / name)],
+                       check=True)
         STATE["prompts"][pid]["outputs"] = {"16": {"images": [{"filename": name, "subfolder": "", "type": "output"}]}}
         STATE["prompts"][pid]["status"] = {"status_str": "success", "completed": True, "messages": []}
         return
@@ -102,7 +105,7 @@ class H(BaseHTTPRequestHandler):
     def do_GET(self):
         u = urlparse(self.path)
         if u.path == "/system_stats":
-            return self._json({"system": {"comfyui_version": "MOCK-0.0", "python_version": "mock"},
+            return self._json({"system": {"comfyui_version": "MOCK-0.0", "python_version": "mock", "argv": STATE["argv"]},
                                "devices": [{"name": "mock-mps"}]})
         if u.path == "/object_info":
             return self._json(OBJECT_INFO)
@@ -127,7 +130,7 @@ class H(BaseHTTPRequestHandler):
             return
         if u.path == "/mock/state":
             return self._json({"submitted": STATE["submitted"], "prompts": list(STATE["prompts"].keys()),
-                               "last": STATE["last"], "uploads": STATE["uploads"]})
+                               "last": STATE["last"], "uploads": STATE["uploads"], "frees": STATE["frees"]})
         self._json({"error": "not found"}, 404)
 
     def do_POST(self):
@@ -151,6 +154,9 @@ class H(BaseHTTPRequestHandler):
         if u.path == "/upload/image":
             STATE["uploads"] += 1
             return self._json({"name": f"ref_{STATE['uploads']}.png", "subfolder": "", "type": "input"})
+        if u.path == "/free":
+            STATE["frees"] += 1
+            return self._json({})
         if u.path in ("/interrupt", "/queue"):
             return self._json({})
         if u.path == "/mock/config":

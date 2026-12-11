@@ -135,8 +135,10 @@ export function IdentityBadge({ idn, min = 7 }: { idn: any; min?: number }) {
 
 function CharacterEngines({ onAdded }: { onAdded: () => void }) {
   const [list, setList] = useState<any[] | null>(null);
+  const [warn, setWarn] = useState<string[]>([]);
   const [open, setOpen] = useState(false);
-  const load = () => api.get("/api/workflows/builtin").then((r) => setList(r.builtin)).catch(() => setList([]));
+  const load = () => api.get("/api/workflows/builtin").then((r) => { setList(r.builtin); setWarn(r.warnings || []); }).catch(() => setList([]));
+  useEffect(() => { api.get("/api/workflows/builtin").then((r) => setWarn(r.warnings || [])).catch(() => {}); }, []);
   useEffect(() => { if (open && !list) load(); }, [open]);
   return (
     <div className="panel" data-builtin>
@@ -144,6 +146,7 @@ function CharacterEngines({ onAdded }: { onAdded: () => void }) {
         <b className="grow">מנוע ״דמויות זהות״ — אותו פרצוף, שיער ובגדים בכל שוט</b>
         <button className="small" onClick={() => setOpen(!open)}>{open ? "סגור" : "פרטים והוספה"}</button>
       </div>
+      {warn.map((w) => <div key={w} className="note" data-comfy-warning style={{ color: "#ffb3b3" }}>⚠ {w}</div>)}
       {open && (
         <div className="col" style={{ marginTop: 6 }}>
           <p className="muted" style={{ margin: 0 }}>

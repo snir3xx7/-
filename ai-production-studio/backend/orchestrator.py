@@ -542,11 +542,39 @@ def _run_step(pid: str, aid: str, agent: Dict[str, Any], mode: str, req: Dict[st
         return {"he": "פרומפט ראשי + 2 גרסאות לכל שוט"}
     if aid == "qc":
         res = prompt_qc(projects.get(pid))
+        fixed: List[str] = []
+        if res["issues"]:
+            # a prompt that does not match its shot is not passed on: it is rebuilt from the shot spec
+            bad = {i["shot"] for i in res["issues"]}
+
+            def mut_fix(d):
+                for s in d["shots"]:
+                    if s["id"] in bad and not s.get("locked"):
+                        old_p = s.get("prompt") or {}
+                        p = planner.build_prompt(d, s, s.get("model_target") or "generic-video")
+                        p.update({"source": "template", "locked_words": old_p.get("locked_words") or [],
+                                  "history": ((old_p.get("history") or []) +
+                                              [{k: v for k, v in old_p.items() if k != "history"}])[-30:]})
+                        p["version"] = len(p["history"]) + 1
+                        p["explanation_he"] += " (נבנה מחדש מהמפרט: פרומפט המודל לא תאם לשוט)"
+                        s["prompt"] = p
+                        fixed.append(s["id"])
+            projects.mutate(pid, mut_fix, "בקרת פרומפטים: תיקון מהמפרט", "agent:qc")
+            res2 = prompt_qc(projects.get(pid))
+            res2["fixed_from_spec"] = fixed
+            res2["before"] = {"passed": res["passed"], "issues": res["issues"]}
+            res = res2
 
         def mut(d):
             d["prompt_qc"] = res
         projects.mutate(pid, mut, "בקרת פרומפטים", "agent:qc")
-        return {"he": f"{res['passed']}/{res['total']} פרומפטים תואמים למפרט", "issues": res["issues"][:10]}
+        note = f"{res['passed']}/{res['total']} פרומפטים תואמים למפרט"
+        if fixed:
+            note += f" (אחרי תיקון: {len(fixed)} נבנו מחדש מהמפרט — " + ", ".join(fixed) + ")"
+        if res["issues"]:
+            raise ValueError(note + ". נשארו פרומפטים שלא תואמים: " +
+                             "; ".join(f"{i['shot']}: {', '.join(i['problems'])}" for i in res["issues"][:5]))
+        return {"he": note, "issues": res["issues"][:10]}
     return {"he": "—"}
 
 
@@ -582,6 +610,11 @@ def regenerate_prompts(pid: str, mode: str = "template", agent=None, tid=None, o
                 words = [w for w in re.findall(r"[a-zA-Z]{4,}", theme.lower())]
                 if words and sum(w in main.lower() for w in words) * 2 < len(words):
                     main = theme + ". " + main  # the model left out the clip's subject: put it back
+                # the shot size and camera move are the spec: if the model paraphrased them away, state them
+                spec = [v for v in (s.get("frame_size"), s.get("camera_move")) if v and v.lower() not in main.lower()
+                        and not (v == s.get("camera_move") and prof.startswith("mflux"))]
+                if spec:
+                    main = main.rstrip(". ") + ". " + ". ".join(spec) + "."
                 p.update({"main": main, "explanation_he": lp.explanation_he, "source": "agent:prompt_engineer"})
                 p["variants"] = [{"name": "שמרנית", "text": lp.conservative, "why_he": "גרסת המודל"},
                                  {"name": "קולנועית", "text": lp.cinematic, "why_he": "גרסת המודל"}]

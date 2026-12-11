@@ -105,6 +105,21 @@ def scene_cuts(src: Path, threshold: float = 0.3, log: Log = None, cancel=None) 
     return sorted(set(round(c, 3) for c in cuts))
 
 
+def image_blank(src: Path) -> Optional[str]:
+    """A picture that is all black (or one flat colour) is a failed render, not a result. Returns why, or None."""
+    rc, _, err = tools.run([tools.ffmpeg(), "-hide_banner", "-i", str(src), "-vf", "signalstats,metadata=print",
+                            "-frames:v", "1", "-f", "null", "-"], timeout=60)
+    g = lambda k: [float(m.group(1)) for m in re.finditer(rf"lavfi\.signalstats\.{k}=([0-9.]+)", err)]  # noqa: E731
+    lo, hi, avg = g("YMIN"), g("YMAX"), g("YAVG")
+    if not hi:
+        return None
+    if hi[0] <= 20:
+        return f"התמונה שחורה לגמרי (בהירות מקסימלית {hi[0]:.0f}/255)"
+    if hi[0] - lo[0] <= 3:
+        return f"התמונה בצבע אחיד בלי שום פרט (בהירות {avg[0]:.0f}/255)"
+    return None
+
+
 def luma_stats(src: Path, start: float, dur: float) -> Dict[str, float]:
     rc, _, err = tools.run([tools.ffmpeg(), "-hide_banner", "-ss", f"{start:.3f}", "-t", f"{max(dur, 0.1):.3f}",
                             "-i", str(src), "-an", "-vf", "fps=4,signalstats,metadata=print", "-f", "null", "-"],

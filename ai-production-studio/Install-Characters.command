@@ -32,20 +32,57 @@ gb() { awk -v b="$1" 'BEGIN{printf "%.2f", b/1000000000}'; }
 fsize() { stat -f%z "$1" 2>/dev/null || stat -c%s "$1" 2>/dev/null || echo 0; }
 
 # ---------------------------------------------------------------- where is ComfyUI
-COMFY=""
-for c in "${COMFYUI_DIR:-}" "$HOME/ComfyUI" "$HOME/Documents/ComfyUI" "$HOME/comfy/ComfyUI" "$HOME/AI/ComfyUI" "$HOME/Desktop/ComfyUI"; do
-  if [ -n "$c" ] && [ -d "$c/models" ]; then COMFY="$c"; break; fi
+# the ComfyUI that is running now (its folder and its Python) comes first; then the usual places
+RUN_DIR=""; RUN_PY=""; RUN_CMD=""
+RUN_PID=$(ps -axo pid=,command= 2>/dev/null | grep -E "[m]ain\.py" | grep -iv grep | head -1 | awk '{print $1}')
+if [ -n "$RUN_PID" ]; then
+  RUN_CMD=$(ps -o command= -p "$RUN_PID" 2>/dev/null)
+  RUN_DIR=$(lsof -a -p "$RUN_PID" -d cwd -Fn 2>/dev/null | sed -n 's/^n//p' | head -1)
+  RUN_PY=$(printf '%s' "$RUN_CMD" | awk '{print $1}')
+  case "$RUN_PY" in /*) ;; *) RUN_PY=$(command -v "$RUN_PY" 2>/dev/null) ;; esac
+  [ -d "$RUN_DIR/models" ] || RUN_DIR=""
+fi
+FOUND=()
+for c in "$RUN_DIR" "${COMFYUI_DIR:-}" "$HOME/ai-video-agent/ComfyUI" "$HOME/ComfyUI" "$HOME/Documents/ComfyUI" \
+         "$HOME/comfy/ComfyUI" "$HOME/AI/ComfyUI" "$HOME/Desktop/ComfyUI"; do
+  [ -n "$c" ] && [ -d "$c/models" ] || continue
+  dup=0; for f in "${FOUND[@]}"; do [ "$f" = "$c" ] && dup=1; done
+  [ "$dup" = 0 ] && FOUND+=("$c")
 done
-if [ -n "$COMFY" ]; then
-  say "נמצאה תיקיית ComfyUI: $COMFY"
-  read -r -p "להשתמש בה? (y = כן / n = להקליד נתיב אחר) " a
-  if [ "$a" != "y" ] && [ "$a" != "Y" ]; then COMFY=""; fi
+COMFY=""
+if [ "${#FOUND[@]}" -gt 0 ]; then
+  say "נמצאו תיקיות ComfyUI:"
+  i=0
+  for f in "${FOUND[@]}"; do
+    i=$((i+1)); tag=""; [ "$f" = "$RUN_DIR" ] && tag="  ← רץ עכשיו"
+    say "  $i) $f$tag"
+  done
+  say "  0) להקליד נתיב אחר"
+  read -r -p "לאיזו תיקייה להתקין? (מספר, ברירת מחדל 1): " k
+  k="${k:-1}"
+  if [ "$k" != "0" ] && [ "$k" -ge 1 ] 2>/dev/null && [ "$k" -le "${#FOUND[@]}" ]; then COMFY="${FOUND[$((k-1))]}"; fi
 fi
 if [ -z "$COMFY" ]; then
   read -r -p "הדבק את הנתיב לתיקיית ComfyUI (התיקייה שיש בה models): " COMFY
   COMFY="${COMFY%/}"
 fi
 if [ ! -d "$COMFY/models" ]; then say "לא נמצאה תיקיית models בתוך: $COMFY"; pause; exit 1; fi
+if [ -n "$RUN_DIR" ] && [ "$COMFY" != "$RUN_DIR" ]; then
+  say "שים לב: ה־ComfyUI שרץ עכשיו הוא $RUN_DIR — הקבצים ייכנסו ל־$COMFY, ויעבדו רק כשתפעיל את ה־ComfyUI שבתיקייה הזו."
+fi
+case " $RUN_CMD " in *" --force-fp16 "*)
+  say ""
+  say "⚠ ה־ComfyUI שרץ עכשיו הופעל עם הדגל --force-fp16. עם המודל הזה במק הוא גורם לתמונות שחורות."
+  say "  הסקריפט לא משנה את פקודת ההפעלה שלך — הסר את הדגל בעצמך (מהפקודה או מסקריפט ההפעלה) והפעל מחדש." ;;
+esac
+# ComfyUI's own Python: the running one if it is this folder, else a venv inside it
+CPY=""
+if [ -n "$RUN_PY" ] && [ "$COMFY" = "$RUN_DIR" ] && [ -x "$RUN_PY" ]; then CPY="$RUN_PY"; fi
+if [ -z "$CPY" ]; then
+  for c in "$COMFY/.venv/bin/python" "$COMFY/venv/bin/python" "$COMFY/../.venv/bin/python" "$COMFY/../venv/bin/python"; do
+    if [ -x "$c" ]; then CPY="$c"; break; fi
+  done
+fi
 
 # ---------------------------------------------------------------- which option
 say ""
@@ -113,34 +150,41 @@ if [ "${#TODO[@]}" -gt 0 ]; then
 fi
 
 # ---------------------------------------------------------------- the GGUF loader (option 1 only)
+pip_gguf() {
+  if [ -z "$CPY" ]; then
+    say "לא נמצא הפייתון של ComfyUI. בסביבה שממנה ComfyUI רץ צריך להריץ: pip install $GGUF_PIP"; return
+  fi
+  if "$CPY" -c "import gguf" 2>/dev/null; then say "חבילת gguf כבר מותקנת ב־$CPY"; return; fi
+  say ""
+  say "חסרה חבילת Python בשם gguf בסביבה של ComfyUI (בלעדיה התוסף לא נטען):"
+  say "  מקור:  pypi.org — $GGUF_PIP (כ־1MB)"
+  say "  יעד:   $CPY"
+  read -r -p "להתקין אותה? (y/n) " g2
+  if [ "$g2" = "y" ] || [ "$g2" = "Y" ]; then
+    "$CPY" -m pip install --disable-pip-version-check "$GGUF_PIP" && say "✓ gguf הותקנה" || \
+      say "ההתקנה נכשלה — הרץ ידנית: \"$CPY\" -m pip install $GGUF_PIP"
+  else
+    say "לא הותקנה. בלעדיה ComfyUI יראה שגיאה בטעינת ComfyUI-GGUF."
+  fi
+}
 if [ "$NEED_GGUF" = 1 ]; then
   NODE="$COMFY/custom_nodes/ComfyUI-GGUF"
   if [ -d "$NODE" ]; then
     say ""; say "תוסף ComfyUI-GGUF כבר מותקן ב־$NODE — לא נוגעים בו."
+    pip_gguf
   else
-    CPY=""
-    for c in "$COMFY/.venv/bin/python" "$COMFY/venv/bin/python" "$COMFY/../.venv/bin/python"; do
-      if [ -x "$c" ]; then CPY="$c"; break; fi
-    done
     say ""
     say "אפשרות 1 צריכה את התוסף ComfyUI-GGUF (טוען את המודל בגרסה דחוסה; במק אין תמיכה בגרסת fp8):"
     say "  מקור:  $GGUF_REPO"
     say "  גרסה:  commit $GGUF_COMMIT (נעולה)"
     say "  יעד:   $NODE"
-    if [ -n "$CPY" ]; then
-      say "  + חבילת Python: $GGUF_PIP (מ־pypi.org, כ־1MB) לתוך הפייתון של ComfyUI: $CPY"
-    else
-      say "  לא נמצא הפייתון של ComfyUI. אחרי ההתקנה צריך להריץ בסביבה של ComfyUI: pip install $GGUF_PIP"
-    fi
     say "  זה משנה את התקנת ComfyUI (מוסיף תוסף). אפשר להתקין אותו גם בעצמך דרך ComfyUI Manager."
     read -r -p "להתקין את התוסף? (y/n) " g
     if [ "$g" = "y" ] || [ "$g" = "Y" ]; then
       git clone --quiet "$GGUF_REPO" "$NODE" && git -C "$NODE" -c advice.detachedHead=false checkout --quiet "$GGUF_COMMIT" || {
         rm -rf "$NODE"; say "התקנת התוסף נכשלה. לא נשאר דבר."; pause; exit 1; }
-      if [ -n "$CPY" ]; then
-        "$CPY" -m pip install --disable-pip-version-check "$GGUF_PIP" || say "התקנת $GGUF_PIP נכשלה — הרץ אותה ידנית בסביבה של ComfyUI."
-      fi
       say "✓ ComfyUI-GGUF הותקן."
+      pip_gguf
     else
       say "התוסף לא הותקן. בלעדיו ComfyUI לא יוכל לטעון את המודל (האולפן יראה ״חסר צומת UnetLoaderGGUF״)."
     fi
@@ -149,7 +193,7 @@ fi
 
 say ""
 say "סיום. עכשיו:"
-say "  1) הפעל מחדש את ComfyUI (כדי שיראה את הקבצים החדשים)."
+say "  1) הפעל מחדש את ComfyUI מהתיקייה $COMFY (בלי --force-fp16), כדי שיראה את הקבצים החדשים."
 say "  2) באולפן: פרויקט ← ״לוק ויזואלי״ ← ״מנוע דמויות זהות״ ← ״הוסף לאולפן״ ליד האפשרות שבחרת."
 say "  3) צור תמונה לכל דמות, אשר את המראה, ואז צור את הפריימים."
 pause

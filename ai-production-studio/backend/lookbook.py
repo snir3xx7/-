@@ -507,6 +507,13 @@ def h_look_image(job, ctx):
             settings["refs"] = ((db.jload(r0, {}) if isinstance(r0, str) else r0) or {}).get("refs") or []
     else:
         raise tools.ToolError("מנוע תמונה לא מוכר", "not_configured")
+    if origin != "demo":
+        blank = media.image_blank(main)
+        if blank:
+            hint = comfy.launch_warnings() if engine == "comfyui" else []
+            ctx.log("התמונה נפסלה: " + blank)
+            raise tools.ToolError(blank + " — זה כשל ברינדור, לא תוצאה. " +
+                                  (hint[0] if hint else "בדוק את הגדרות המודל ב־ComfyUI/MLX ונסה שוב."), "bad_output")
     meta = media.probe(main)
     rel = str(main.relative_to(projects.project_dir(pid)))
     thumb_rel = None
@@ -516,11 +523,12 @@ def h_look_image(job, ctx):
         thumb_rel = str(th.relative_to(projects.project_dir(pid)))
     except Exception:  # noqa: BLE001
         pass
-    identity = {"checked": False, "why": "אין דמות עם תמונה בשוט"}
-    if it["kind"] == "frame" and origin != "demo":
-        used = [dict(r, asset=next((a for a in doc["assets"] if a["id"] == r["asset_id"]), None))
-                for r in settings.get("refs") or [] if r["role"] == "character"]
-        identity = identity_check(pid, main, [u for u in used if u["asset"]], ctx.log)
+    identity: Dict[str, Any] = {"checked": False, "why": "אין דמות עם תמונה בשוט"}
+    if it["kind"] == "frame" and origin != "demo" and any(r["role"] == "character" for r in settings.get("refs") or []):
+        ok, why = vision_ready()
+        # checked later, all frames together: loading the vision model next to the image model fills the memory
+        identity = {"checked": False, "pending": True, "why": "בדיקת הזהות תרוץ אחרי כל הפריימים"} if ok else \
+            {"checked": False, "why": why}
     res: Dict[str, Any] = {}
 
     def mut(d):
@@ -547,17 +555,81 @@ def h_look_image(job, ctx):
     projects.mutate(pid, mut, f"לוק: {it['name']} ({origin})", "agent:visual")
     out = {"asset_id": res.get("asset_id"), "origin": origin, "refs": settings.get("refs") or [],
            "identity": identity}
-    lk = config.load_settings().get("look") or {}
-    att = int(p.get("attempt") or 1)
-    if identity.get("checked") and identity["min"] < int(lk.get("min_identity", 7)) \
-            and att < int(lk.get("max_attempts", 3)) and not p.get("no_retry"):
-        weak = ", ".join(f"{x['name']} {x['score']}/10" for x in identity["per"] if x["score"] < lk.get("min_identity", 7))
-        nxt = jobs.enqueue(pid, "look_image", f"לוק: {it['name']} — ניסיון {att + 1} (זהות)"[:120],
-                           {**p, "seed": comfy.random_seed(), "attempt": att + 1}, heavy=True, priority=4)
-        ctx.log(f"הדמות לא זהה מספיק ({weak}) — מייצר שוב (ניסיון {att + 1}), והגרסה הכי דומה תיבחר")
-        security.audit("agent:qc", "look.identity_retry", it["id"], {"min": identity["min"], "attempt": att + 1})
-        out["retry_job"] = nxt
+    if identity.get("pending"):
+        out["identity_job"] = _identity_job(pid)
     return out
+
+
+def _identity_job(pid: str) -> str:
+    """One identity-check job per batch: it waits behind the queued frames (lower priority, also heavy)."""
+    for j in jobs.list_jobs(pid):
+        if j["type"] == "look_identity" and j["status"] == "queued":
+            return j["id"]
+    return jobs.enqueue(pid, "look_identity", "בדיקת זהות לפריימים (אחרי שכולם נוצרו)", {}, heavy=True, priority=6)
+
+
+@jobs.handler("look_identity")
+def h_look_identity(job, ctx):
+    pid = job["project_id"]
+    if any(j["type"] == "look_image" and j["status"] in ("queued", "running", "held") for j in jobs.list_jobs(pid)):
+        nxt = jobs.enqueue(pid, "look_identity", "בדיקת זהות לפריימים (אחרי שכולם נוצרו)", {}, heavy=True, priority=6)
+        ctx.log("עוד יש פריימים בתור — הבדיקה תרוץ אחריהם")
+        return {"deferred_to": nxt}
+    doc = projects.get(pid)
+    todo = [(it, im) for it in doc.get("lookbook", []) if it["kind"] == "frame"
+            for im in it.get("images") or [] if (im.get("identity") or {}).get("pending")]
+    if not todo:
+        return {"checked": 0}
+    ok, why = vision_ready()
+    if ok:
+        comfy.free_memory(ctx.log)  # the image model out of memory before the vision model comes in
+    lk = config.load_settings().get("look") or {}
+    bar, max_att = int(lk.get("min_identity", 7)), int(lk.get("max_attempts", 3))
+    results: Dict[str, Dict[str, Any]] = {}
+    for it, im in todo:
+        a = next((x for x in doc["assets"] if x["id"] == im["asset_id"]), None)
+        refs = [dict(r, asset=next((x for x in doc["assets"] if x["id"] == r["asset_id"]), None))
+                for r in (im.get("settings") or {}).get("refs") or [] if r["role"] == "character"]
+        if not a:
+            continue
+        ctx.log(f"פריים «{it['name']}»:")
+        results[im["asset_id"]] = identity_check(pid, projects.asset_path(pid, a), [r for r in refs if r["asset"]],
+                                                 ctx.log) if ok else {"checked": False, "why": why}
+    retries: List[str] = []
+
+    def mut(d):
+        for li in d.get("lookbook", []):
+            if li["kind"] != "frame":
+                continue
+            hit = False
+            for im in li.get("images") or []:
+                if im["asset_id"] in results:
+                    im["identity"] = results[im["asset_id"]]
+                    hit = True
+            if hit and not li.get("approved"):
+                best = max(li["images"], key=lambda x: (_score(x), x["created"]))
+                li["selected"] = best["asset_id"]
+    projects.mutate(pid, mut, "לוק: בדיקת זהות", "agent:qc")
+    doc = projects.get(pid)
+    for it, im in todo:
+        idn = results.get(im["asset_id"]) or {}
+        cur = next((x for x in doc["lookbook"] if x["id"] == it["id"]), None)
+        if not idn.get("checked") or not cur or cur.get("approved"):
+            continue
+        tries = max(int(x.get("attempt") or 1) for x in cur.get("images") or [im])
+        best = max(_score(x) for x in cur.get("images") or [im])
+        if best >= bar or tries >= max_att:
+            continue
+        src = next((j for j in jobs.list_jobs(pid) if j["id"] == im.get("job_id")), None)
+        params = dict((src or {}).get("params") or {"item_id": it["id"], "engine": im.get("engine")})
+        weak = ", ".join(f"{x['name']} {x['score']}/10" for x in idn["per"] if x["score"] < bar)
+        retries.append(jobs.enqueue(pid, "look_image", f"לוק: {it['name']} — ניסיון {tries + 1} (זהות)"[:120],
+                                    {**params, "seed": comfy.random_seed(), "attempt": tries + 1}, heavy=True,
+                                    priority=4))
+        ctx.log(f"«{it['name']}»: הדמות לא זהה מספיק ({weak}) — מייצר שוב (ניסיון {tries + 1}), "
+                "והגרסה הכי דומה תיבחר")
+        security.audit("agent:qc", "look.identity_retry", it["id"], {"min": idn["min"], "attempt": tries + 1})
+    return {"checked": sum(1 for v in results.values() if v.get("checked")), "retries": retries}
 
 
 def enqueue_missing(pid: str, engine: Dict[str, Any], *, item_ids: Optional[List[str]] = None,
