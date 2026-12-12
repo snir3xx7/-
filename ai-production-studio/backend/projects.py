@@ -89,7 +89,41 @@ def save(pid: str, doc: Dict[str, Any], label: str, author: str = "user",
              (db.jdump(doc), v, t, doc.get("name") or doc["brief"].get("title") or "ללא שם", pid))
         db.x("INSERT INTO versions(project_id,version,label,author,created,doc) VALUES(?,?,?,?,?,?)",
              (pid, v, label, author, t, db.jdump(doc)))
+        if v % PRUNE_EVERY == 0:
+            prune_versions(pid)
     return get(pid)
+
+
+# Every save stores a full copy of the project; a long song production makes thousands. Keep the recent ones,
+# and from older ones only those worth going back to.
+KEEP_RECENT = 50
+PRUNE_EVERY = 20
+KEEP_EVERY_NTH = 25
+MILESTONE_WORDS = ("יצירת פרויקט", "מסירה", "נמסר", "רנדר סופי", "תוכנית", "תכנית", "תסריט", "בריף", "שחזור",
+                   "מפת בימוי", "שדרוג שוטים")
+
+
+def keep_version(row: Dict[str, Any], newest: int) -> bool:
+    v = int(row["version"])
+    if v > newest - KEEP_RECENT or v == 1 or v % KEEP_EVERY_NTH == 0:
+        return True
+    if (row.get("author") or "") == "user":
+        return True
+    label = row.get("label") or ""
+    return any(w in label for w in MILESTONE_WORDS)
+
+
+def prune_versions(pid: str) -> int:
+    """Drop old automatic snapshots. Returns how many were removed."""
+    rows = db.q("SELECT version,label,author FROM versions WHERE project_id=?", (pid,))
+    if not rows:
+        return 0
+    newest = max(int(r["version"]) for r in rows)
+    drop = [int(r["version"]) for r in rows if not keep_version(r, newest)]
+    for i in range(0, len(drop), 500):
+        part = drop[i:i + 500]
+        db.x(f"DELETE FROM versions WHERE project_id=? AND version IN ({','.join('?' * len(part))})", (pid, *part))
+    return len(drop)
 
 
 def versions(pid: str) -> List[Dict[str, Any]]:

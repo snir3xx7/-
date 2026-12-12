@@ -26,6 +26,19 @@ FFMPEG8 = """Filters:
 
 
 class Units(unittest.TestCase):
+    def test_old_automatic_versions_are_pruned_but_milestones_stay(self):
+        from backend import projects
+        rows = [{"version": v, "label": "לוק: סנכרון", "author": "producer"} for v in range(1, 301)]
+        rows[9]["author"] = "user"                       # v10: a manual edit
+        rows[39]["label"] = "רנדר סופי ומסירה"            # v40: delivery
+        kept = [r["version"] for r in rows if projects.keep_version(r, 300)]
+        self.assertTrue(set(range(251, 301)) <= set(kept))  # the 50 newest
+        for v in (1, 10, 25, 40, 50, 75):
+            self.assertIn(v, kept)
+        for v in (2, 11, 41, 249):
+            self.assertNotIn(v, kept)
+        self.assertLess(len(kept), 70)
+
     def test_song_words_become_lines_and_reach_the_right_shot(self):
         ws = [{"w": w, "s": s, "e": s + 0.4, "p": p} for w, s, p in (
             ("הלכתי", 1.0, .9), ("לבד", 1.5, .9), ("בגשם", 2.0, .9), ("אממ", 2.6, .1),
