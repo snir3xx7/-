@@ -7,6 +7,8 @@
 #      לא נוגע ב: studio-data (הפרויקטים), .venv, .venv-speech, frontend/node_modules.
 #   4. אם רשימת החבילות השתנתה — שואל לפני התקנה. בלי sudo ובלי שינוי הגדרות מערכת.
 # חזרה לגרסה הקודמת:  bash Update-Studio.command rollback
+# the whole script is one block: bash reads all of it before running, so replacing this file mid-run is safe
+{
 cd "$(dirname "$0")" || exit 1
 APP_DIR="$(pwd)"
 REPO="snir3xx7/-"
@@ -51,9 +53,11 @@ for root, dirs, files in os.walk(src):          # 2. copy the new version (links
         if kept(rel) or os.path.islink(s):
             continue
         t = os.path.join(dst, rel)
-        if os.path.islink(t):
-            os.unlink(t)
-        shutil.copy2(s, t)
+        # write a new file and swap it in: a script that is running right now (this one, Start-Studio)
+        # keeps reading its old copy instead of new bytes at an old position
+        tmp = t + ".studio-new"
+        shutil.copy2(s, tmp)
+        os.replace(tmp, t)
 PYEOF
 }
 [ -n "$STUDIO_GUI" ] && NO_PAUSE=1
@@ -215,3 +219,5 @@ fi
 [ -n "$QUIET" ] && exit 10   # Start-Studio restarts itself with the new files
 if ask "להפעיל את האולפן עכשיו?" "להפעיל את האולפן עכשיו?"; then exec bash "$APP_DIR/Start-Studio.command"; fi
 pause
+exit
+}

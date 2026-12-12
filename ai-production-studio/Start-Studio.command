@@ -6,6 +6,8 @@
 # לא נוגע בהגדרות מערכת ולא ב־sudo. לכיבוי: הכפתור "כבה שרת" בממשק (או Stop-Studio.command).
 #   --app         הופעל מהאפליקציה: בלי Terminal, שאלות בחלונית של macOS
 #   --foreground  להריץ את השרת בחלון הזה (לאבחון תקלות)
+# the whole script is one block: bash reads all of it before running, so replacing this file mid-run is safe
+{
 cd "$(dirname "$0")" || exit 1
 APP_DIR="$(pwd)"
 PORT="${STUDIO_PORT:-8765}"
@@ -164,3 +166,5 @@ for _ in $(seq 1 60); do
   sleep 0.5
 done
 fail "השרת לא עלה תוך 30 שניות. פרטים בקובץ: $DATA/logs/server.log"
+exit
+}

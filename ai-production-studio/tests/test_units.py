@@ -190,6 +190,18 @@ class SelfUpdate(unittest.TestCase):
         self.assertEqual((app / "backend" / "app.py").read_text(), "old")
         self.assertTrue((app / "backend" / "obsolete.py").exists())
         self.assertEqual((app / "studio-data" / "p.json").read_text(), "mine")
+        # the update replaces the very script that is running (seen on the Mac: "syntax error" half way through)
+        shifted = "#\n" * 40 + (root / "Update-Studio.command").read_text()
+        with zipfile.ZipFile(srv / "z.zip", "a") as z:
+            z.writestr("ai-production-studio/Update-Studio.command", shifted)
+        (app / ".update-state").unlink(missing_ok=True)
+        shutil.copy(root / "Update-Studio.command", app)
+        r = run([], "y\nn\nn\n")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertNotIn("syntax error", r.stderr)
+        self.assertNotIn("command not found", r.stderr)
+        self.assertEqual((app / "Update-Studio.command").read_text(), shifted)
+        self.assertFalse(list(app.rglob("*.studio-new")))
         shutil.rmtree(t)
 
     def test_start_checks_only_when_chosen(self):
