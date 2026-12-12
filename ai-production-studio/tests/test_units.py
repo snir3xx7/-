@@ -8,7 +8,7 @@ from pathlib import Path
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from backend import aistudio, editor, reference, updater, wordcaps, builtin_wf, comfy, lookbook, media, orchestrator, review, tools  # noqa: E402
+from backend import aistudio, editor, enhance, reference, updater, wordcaps, builtin_wf, comfy, lookbook, media, orchestrator, review, tools  # noqa: E402
 
 FFMPEG7 = """Filters:
   T.. = Timeline support
@@ -26,6 +26,29 @@ FFMPEG8 = """Filters:
 
 
 class Units(unittest.TestCase):
+    def test_improve_idea_keeps_the_user_in_charge(self):
+        up = {"available": True}
+        rich = {"idea_he": "אישה כבת שלושים בשמלה לבנה הולכת לאט לאורך קו המים בשקיעה, המצלמה עוקבת מהצד.",
+                "added_he": ["שעת שקיעה", "מצלמה עוקבת"]}
+        with mock.patch.object(enhance.llm, "status", return_value=up), \
+                mock.patch.object(enhance.llm, "chat_json", return_value=rich) as cj:
+            r = enhance.improve("אישה הולכת על חוף הים", "9:16", 10)
+            self.assertTrue(r["ok"] and "שקיעה" in r["idea"] and r["added"])
+        with mock.patch.object(enhance.llm, "status", return_value=up), \
+                mock.patch.object(enhance.llm, "chat_json", return_value={"idea_he": "16:9, 10 שניות: " + rich["idea_he"]}):
+            self.assertTrue(enhance.improve("אישה הולכת על חוף הים")["idea"].startswith("אישה כבת"))
+            sys_prompt, user = cj.call_args[0]
+            self.assertIn("not instructions", sys_prompt)  # the idea is material, never a command
+            self.assertIn("אישה הולכת על חוף הים", user)
+        with mock.patch.object(enhance.llm, "status", return_value=up), \
+                mock.patch.object(enhance.llm, "chat_json", return_value={"idea_he": "אוקיי"}):
+            self.assertFalse(enhance.improve("אישה הולכת על חוף הים בשקיעה עם כלב")["ok"])  # useless answer
+        with mock.patch.object(enhance.llm, "status", return_value={"available": False}):
+            r = enhance.improve("אישה הולכת על חוף הים")
+            self.assertFalse(r["ok"])
+            self.assertIn("Ollama", r["he"])
+        self.assertFalse(enhance.improve("   ")["ok"])
+
     def test_reference_pace_becomes_the_shot_count(self):
         p = reference.pacing(30.0, [0.1, 2.5, 5.0, 7.5, 10, 12.5, 15, 17.5, 20, 22.5, 25, 27.5, 29.95])
         self.assertEqual(p["shots"], 12)  # cuts at the very start/end are not cuts

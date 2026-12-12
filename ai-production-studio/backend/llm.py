@@ -80,7 +80,8 @@ def _check_url(url: str) -> None:
 
 
 def chat(messages: List[Dict[str, Any]], *, json_mode: bool = False, images: Optional[List[Path]] = None,
-         actor: str = "producer", model: Optional[str] = None, timeout: Optional[float] = None) -> str:
+         actor: str = "producer", model: Optional[str] = None, timeout: Optional[float] = None,
+         effort: Optional[str] = None) -> str:
     s = config.load_settings()["llm"]
     if not s.get("enabled") or not s.get("model"):
         raise LLMUnavailable("אין מודל שיחה מוגדר")
@@ -97,6 +98,8 @@ def chat(messages: List[Dict[str, Any]], *, json_mode: bool = False, images: Opt
     body: Dict[str, Any] = {"model": model, "messages": msgs, "temperature": 0.4}
     if json_mode:
         body["response_format"] = {"type": "json_object"}
+    if effort:  # thinking models: a short answer does not need minutes of reasoning
+        body["reasoning_effort"] = effort
     req = urllib.request.Request(s["base_url"].rstrip("/") + "/chat/completions",
                                  data=json.dumps(body).encode(), headers={"Content-Type": "application/json"})
     try:
@@ -105,9 +108,10 @@ def chat(messages: List[Dict[str, Any]], *, json_mode: bool = False, images: Opt
                 data = json.loads(r.read().decode())
         except urllib.error.HTTPError as e:
             # some local servers (e.g. LM Studio) reject response_format=json_object: ask again without it
-            if e.code != 400 or "response_format" not in body:
+            if e.code != 400 or not ({"response_format", "reasoning_effort"} & set(body)):
                 raise
-            body.pop("response_format")
+            body.pop("response_format", None)
+            body.pop("reasoning_effort", None)
             req = urllib.request.Request(s["base_url"].rstrip("/") + "/chat/completions",
                                          data=json.dumps(body).encode(), headers={"Content-Type": "application/json"})
             with urllib.request.urlopen(req, timeout=float(timeout or s.get("timeout_s") or 120)) as r:

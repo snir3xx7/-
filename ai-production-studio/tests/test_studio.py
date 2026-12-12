@@ -1051,6 +1051,8 @@ class StudioTests(unittest.TestCase):
             self.assertIn("היום אני אראה", srt)  # the .srt has whole lines, not one per word
             card = next(x for x in c.get("/api/productions") if x["id"] == pid)
             self.assertTrue(card["reference"]["keep"])
+            self.assertEqual(len(card["understood"]["shots"]), len(doc["shots"]))  # "how I understood the request"
+            self.assertTrue(all(s["action"] for s in card["understood"]["shots"]))
         finally:
             c.patch("/api/settings", {"video_engine": "auto"})
         note("'like this video': pace measured from the reference (shots, cut length) and used for the plan, the "

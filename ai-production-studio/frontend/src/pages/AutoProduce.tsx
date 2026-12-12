@@ -40,6 +40,24 @@ export default function AutoProduce({ projects, onChanged }: { projects: any[]; 
   const [target, setTarget] = useState("new");
   const [atts, setAtts] = useState<Att[]>([]);
   const [caps, setCaps] = useState(false);
+  const [mine, setMine] = useState("");      // the user's own wording, before "improve"
+  const [added, setAdded] = useState<string[]>([]);
+  const [improving, setImproving] = useState(false);
+  const improve = async () => {
+    if (!idea.trim()) return;
+    setImproving(true);
+    try {
+      const r: any = await api.post("/api/improve-idea", { text: idea, aspect, duration: hasSong ? null : dur });
+      if (!r.ok) return toast(r.he, "err");
+      setMine(idea);
+      setIdea(r.idea);
+      setAdded(r.added || []);
+    } catch (e: any) {
+      toast(e?.message || String(e), "err");
+    } finally {
+      setImproving(false);
+    }
+  };
   const [busy, setBusy] = useState("");
   const [over, setOver] = useState(false);
   const [listKey, setListKey] = useState(0);
@@ -99,6 +117,8 @@ export default function AutoProduce({ projects, onChanged }: { projects: any[]; 
         .finally(() => setListKey((k) => k + 1));
       toast("ההפקה התחילה — אפשר לעקוב כאן למטה, או לסגור את הדפדפן: היא ממשיכה לבד");
       setIdea("");
+      setMine("");
+      setAdded([]);
       setAtts([]);
       onChanged();
       setTimeout(() => setListKey((k) => k + 1), 1500);
@@ -133,8 +153,20 @@ export default function AutoProduce({ projects, onChanged }: { projects: any[]; 
           placeholder="למשל: ספל קפה חם על שולחן עץ ליד חלון, אור בוקר, אדים עולים לאט, מצלמה מתקרבת לאט, ריאליסטי"
           value={idea}
           onChange={(e) => setIdea(e.target.value)}
-          disabled={!!busy}
+          disabled={!!busy || improving}
         />
+        <div className="row improve-row">
+          <button className="small" onClick={improve} disabled={!idea.trim() || improving || !!busy}
+            title="הופך משפט קצר לתיאור מפורט: מי, איפה, אור, מצלמה ואווירה. אפשר לערוך לפני שמפיקים.">
+            {improving ? <><span className="spinner" /> משפר… (עד דקה)</> : "✨ שפר לי את הרעיון"}
+          </button>
+          {mine && !improving && (
+            <button className="small ghost" onClick={() => { setIdea(mine); setMine(""); setAdded([]); }}>
+              ↩ חזרה לניסוח שלי
+            </button>
+          )}
+          {added.length > 0 && !improving && <span className="hint">הוספתי: {added.join(" · ")}</span>}
+        </div>
         <label className="step-lb">2. לצרף משהו? (לא חובה)</label>
         <div className="attach" onClick={() => fileIn.current?.click()} role="button" tabIndex={0}>
           📎 גרור לכאן או לחץ כדי לצרף <b>תמונה</b> (דמות, מוצר, מקום, סגנון), <b>שיר או מוזיקה</b>, <b>סרטון שאתה אוהב</b> (נעשה משהו כמוהו), או <b>סרטונים שלך</b>

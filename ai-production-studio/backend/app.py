@@ -16,7 +16,7 @@ from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTextResponse, RedirectResponse, Response
 from pydantic import BaseModel
 
-from . import (aistudio, approvals, bridge, builtin_wf, comfy, comfylaunch, config, db, editor, exports, jobs, llm, lookbook, ltx_adapter, media, mlx_adapter, moments, reference, updater,
+from . import (aistudio, approvals, bridge, builtin_wf, comfy, comfylaunch, config, db, editor, exports, jobs, llm, lookbook, ltx_adapter, media, mlx_adapter, moments, reference, updater, enhance,
                orchestrator, pipeline, planner, projects, security, skills, speech, syscheck, tools, turbomlx)
 
 app = FastAPI(title="אולפן הפקה AI", docs_url=None, redoc_url=None, openapi_url=None)
@@ -1332,6 +1332,17 @@ def aistudio_start():
     return aistudio.start(config.LOGS_DIR)
 
 
+class ImproveBody(BaseModel):
+    text: str
+    aspect: str = ""
+    duration: Optional[float] = None
+
+
+@app.post("/api/improve-idea")
+def improve_idea(body: ImproveBody):
+    return enhance.improve(body.text, body.aspect[:10], body.duration)
+
+
 @app.post("/api/aistudio/stop")
 def aistudio_stop():
     return aistudio.stop()
@@ -1386,6 +1397,15 @@ def productions():
                               "review": review.text_he(film["review"]) if film.get("review") else None},
             "notes": (prod.get("notes") or [])[-6:],
             "reference": ((doc.get("reference_video") or {}).get("analysis") or {}).get("keep_change"),
+            # the template brief's logline/tone are placeholders, not what was understood: shown only from the agent
+            "understood": shots and {"logline": (doc.get("brief") or {}).get("logline") or ""
+                                     if (doc.get("brief") or {}).get("source") != "template" else "",
+                                     "tone": (doc.get("brief") or {}).get("tone") or ""
+                                     if (doc.get("brief") or {}).get("source") != "template" else "",
+                                     "shots": [{"n": i + 1, "action": s.get("action") or s.get("title") or "",
+                                                "dur": s.get("duration"), "frame": s.get("frame_size") or "",
+                                                "move": s.get("camera_move") or ""}
+                                               for i, s in enumerate(shots[:30])]},
             "captions": (doc.get("brief") or {}).get("word_captions"),
         })
     out.sort(key=lambda x: (not x["active"], -(x["updated"] or 0)))

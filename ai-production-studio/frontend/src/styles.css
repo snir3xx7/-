@@ -266,3 +266,4 @@ option { background: #0e1322; color: var(--text); }
 .update-notes { margin: 6px 0 10px; padding-inline-start: 18px; line-height: 1.7; }
 .small-text { font-size: 12px; }
 .caps-opt { margin-top: 10px; gap: 8px; align-items: center; }
+.improve-row { margin-top: 6px; gap: 8px; flex-wrap: wrap; align-items: center; }
