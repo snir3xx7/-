@@ -120,7 +120,7 @@ for row in "${LIST[@]}"; do
     TODO+=("$row"); TOTAL=$((TOTAL+size))
   fi
 done
-FREE_GB=$(df -g "$COMFY/models" | awk 'NR==2{print $4}')
+FREE_GB=$(df -k "$COMFY/models" | awk 'NR==2{print int($4/1048576)}')
 say ""
 say "  להורדה עכשיו: ${#TODO[@]} קבצים, $(gb "$TOTAL")GB. פנוי בדיסק: ${FREE_GB}GB"
 if [ "$NEED_GGUF" = 1 ]; then

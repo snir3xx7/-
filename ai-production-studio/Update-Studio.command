@@ -64,6 +64,7 @@ PYEOF
 pause() { [ -n "$NO_PAUSE" ] || read -r -p "Enter לסגירה" _; }
 # yes/no: in Terminal a y/n line, from the app a macOS dialog
 ask() {
+  if [ -n "$AUTO_YES" ]; then say "$2 y  [--yes]"; return 0; fi
   if [ -n "$STUDIO_GUI" ]; then
     osascript - "$1" >/dev/null 2>&1 <<'AS'
 on run argv
@@ -74,7 +75,9 @@ AS
   fi
   local a; read -r -p "$2 (y/n) " a; [ "$a" = "y" ] || [ "$a" = "Y" ]
 }
-QUIET=""; [ "$1" = "--check" ] && { QUIET=1; NO_PAUSE=1; }   # called from Start-Studio: short, no extra pauses
+QUIET=""; [ "$1" = "--check" ] && { QUIET=1; NO_PAUSE=1; }
+# --yes: for an agent that runs it for you — update and install changed packages without questions, start nothing
+AUTO_YES=""; [ "$1" = "--yes" ] && { AUTO_YES=1; NO_PAUSE=1; }   # called from Start-Studio: short, no extra pauses
 
 if [ ! -f "$APP_DIR/backend/app.py" ]; then say "הקובץ הזה צריך להיות בתיקיית האולפן."; pause; exit 1; fi
 PY=""
@@ -210,13 +213,14 @@ if [ "$OLD_REQ" != "$(cat "$APP_DIR/requirements.txt" 2>/dev/null)" ] && [ -x "$
 fi
 
 # ---------------------------------------------------------------- next time
-if [ ! -f "$APP_DIR/.auto-update-check" ] && [ -z "$QUIET" ]; then
+if [ ! -f "$APP_DIR/.auto-update-check" ] && [ -z "$QUIET" ] && [ -z "$AUTO_YES" ]; then
   say ""
   say "לבדוק עדכונים בכל הפעלה של האולפן? (בקשה אחת ל־api.github.com, רק שואלת אם יש גרסה חדשה;"
   say " שום מידע מהפרויקטים לא נשלח. העדכון עצמו תמיד מחכה לאישורך.)"
   if ask "לבדוק עדכונים בכל הפעלה של האולפן?" ""; then echo on > "$APP_DIR/.auto-update-check"; else echo off > "$APP_DIR/.auto-update-check"; fi
 fi
 [ -n "$QUIET" ] && exit 10   # Start-Studio restarts itself with the new files
+[ -n "$AUTO_YES" ] && exit 0
 if ask "להפעיל את האולפן עכשיו?" "להפעיל את האולפן עכשיו?"; then exec bash "$APP_DIR/Start-Studio.command"; fi
 pause
 exit

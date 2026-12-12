@@ -201,6 +201,12 @@ class SelfUpdate(unittest.TestCase):
         self.assertNotIn("command not found", r.stderr)
         self.assertEqual((app / "Update-Studio.command").read_text(), shifted)
         self.assertFalse(list(app.rglob("*.studio-new")))
+        # --yes (an agent runs it): no questions, nothing started
+        (app / ".update-state").unlink()
+        r = run(["--yes"], "")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual((app / ".update-state").read_text().strip(), "c2")
+        self.assertNotIn("להפעיל את האולפן", r.stdout)
         shutil.rmtree(t)
 
     def test_start_checks_only_when_chosen(self):
@@ -212,6 +218,34 @@ class SelfUpdate(unittest.TestCase):
         self.assertIn('לעדכן עכשיו?', up)
         self.assertIn("אולפן הפקה AI.app", up)  # the app made next to the scripts survives updates
         self.assertIn("nohup", sh)
+
+
+class VideoInstallerTests(unittest.TestCase):
+    def test_runs_without_questions_for_an_agent(self):
+        import shutil, subprocess, tempfile
+        root = Path(__file__).resolve().parent.parent
+        t = Path(tempfile.mkdtemp())
+        c = t / "C"
+        for d in ("models", "comfy_extras", "custom_nodes/ComfyUI-GGUF", "venv/bin"):
+            (c / d).mkdir(parents=True)
+        (c / "comfy_extras" / "n.py").write_text("class WanImageToVideo(x):\nclass CreateVideo(x):\nclass SaveVideo(x):\n")
+        (c / "nodes.py").write_text("class KSamplerAdvanced:\n")
+        for m in builtin_wf.BUILTIN["wan22_i2v_a14b"]["models"]:  # already there: nothing to download
+            (c / "models" / m["folder"]).mkdir(exist_ok=True)
+            with open(c / "models" / m["folder"] / m["file"], "wb") as f:
+                f.truncate(m["size"])
+        (c / "venv" / "bin" / "python").write_text("#!/bin/bash\nexit 0\n")
+        (c / "venv" / "bin" / "python").chmod(0o755)
+        r = subprocess.run(["bash", str(root / "Install-Video.command"), "--comfy", str(c), "--yes"],
+                           stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("כבר קיים בגודל הנכון", r.stdout)
+        self.assertIn("סיום", r.stdout)
+        (c / "comfy_extras" / "n.py").write_text("")  # an old ComfyUI: stops, downloads nothing
+        r = subprocess.run(["bash", str(root / "Install-Video.command"), "--comfy", str(c), "--yes"],
+                           stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60)
+        self.assertEqual(r.returncode, 3, r.stdout + r.stderr)
+        shutil.rmtree(t)
 
 
 class ComfyWaitTests(unittest.TestCase):

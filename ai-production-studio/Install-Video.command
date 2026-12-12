@@ -8,7 +8,16 @@
 # הסרה: למחוק את הקבצים שברשימה.
 cd "$(dirname "$0")" || exit 1
 say() { printf '%s\n' "$*"; }
-pause() { read -r -p "Enter לסגירה" _; }
+# for an agent that runs it for you (no typing): --comfy <ComfyUI folder> --yes
+#   --yes means: download the files listed below, and add ComfyUI-GGUF + gguf if missing. Nothing else.
+COMFY_ARG=""; AUTO_YES=""
+while [ $# -gt 0 ]; do
+  case "$1" in --comfy) COMFY_ARG="${2%/}"; shift ;; --yes) AUTO_YES=1 ;; esac; shift
+done
+pause() { [ -n "$AUTO_YES" ] || read -r -p "Enter לסגירה" _; }
+# yes/no: y from the keyboard, or yes already given with --yes
+agree() { if [ -n "$AUTO_YES" ]; then say "$1 (y/n) y  [--yes]"; return 0; fi
+          local a; read -r -p "$1 (y/n) " a; [ "$a" = "y" ] || [ "$a" = "Y" ]; }
 HF="https://huggingface.co"
 
 # ---------------------------------------------------------------- the files (same list as backend/builtin_wf.py)
@@ -48,8 +57,9 @@ for c in "$RUN_DIR" "${COMFYUI_DIR:-}" "$HOME/ai-video-agent/ComfyUI" "$HOME/Com
   dup=0; for f in "${FOUND[@]}"; do [ "$f" = "$c" ] && dup=1; done
   [ "$dup" = 0 ] && FOUND+=("$c")
 done
-COMFY=""
-if [ "${#FOUND[@]}" -gt 0 ]; then
+COMFY="$COMFY_ARG"
+if [ -z "$COMFY" ] && [ -n "$AUTO_YES" ]; then say "עם --yes צריך גם --comfy <תיקיית ComfyUI>."; exit 2; fi
+if [ -z "$COMFY" ] && [ "${#FOUND[@]}" -gt 0 ]; then
   say "נמצאו תיקיות ComfyUI:"
   i=0
   for f in "${FOUND[@]}"; do
@@ -89,8 +99,8 @@ for node in WanImageToVideo CreateVideo SaveVideo KSamplerAdvanced; do
     say ""
     say "⚠ ה־ComfyUI בתיקייה $COMFY ישן מדי: חסר בו הצומת $node."
     say "  צריך לעדכן אותו (למשל: cd \"$COMFY\" && git pull, או דרך ComfyUI Manager). הסקריפט לא מעדכן אותו בשבילך."
-    read -r -p "להמשיך בכל זאת בהורדת הקבצים? (y/n) " c0
-    [ "$c0" = "y" ] || [ "$c0" = "Y" ] || { say "בוטל. דבר לא הורד."; pause; exit 1; }
+    [ -n "$AUTO_YES" ] && { say "בוטל: קודם לעדכן את ComfyUI. דבר לא הורד."; exit 3; }
+    agree "להמשיך בכל זאת בהורדת הקבצים?" || { say "בוטל. דבר לא הורד."; pause; exit 1; }
     break
   fi
 done
@@ -118,7 +128,7 @@ for row in "${LIST[@]}"; do
     TODO+=("$row"); TOTAL=$((TOTAL+size))
   fi
 done
-FREE_GB=$(df -g "$COMFY/models" | awk 'NR==2{print $4}')
+FREE_GB=$(df -k "$COMFY/models" | awk 'NR==2{print int($4/1048576)}')
 say ""
 say "  להורדה עכשיו: ${#TODO[@]} קבצים, $(gb "$TOTAL")GB. פנוי בדיסק: ${FREE_GB}GB"
 if [ "$NEED_GGUF" = 1 ]; then
@@ -128,8 +138,7 @@ NEED_GB=$(( TOTAL / 1000000000 + 2 ))
 if [ "${FREE_GB:-0}" -lt "$NEED_GB" ]; then say "אין מספיק מקום פנוי (צריך כ־${NEED_GB}GB)."; pause; exit 1; fi
 
 if [ "${#TODO[@]}" -gt 0 ]; then
-  read -r -p "להוריד את הקבצים האלה? (y/n) " ans
-  if [ "$ans" != "y" ] && [ "$ans" != "Y" ]; then say "בוטל. דבר לא הורד."; pause; exit 1; fi
+  if ! agree "להוריד את הקבצים האלה?"; then say "בוטל. דבר לא הורד."; pause; exit 1; fi
   for row in "${TODO[@]}"; do
     IFS='|' read -r folder file size url <<<"$row"
     dir="$COMFY/models/$folder"; dst="$dir/$file"; part="$dst.part"
@@ -157,8 +166,7 @@ pip_gguf() {
   say "חסרה חבילת Python בשם gguf בסביבה של ComfyUI (בלעדיה התוסף לא נטען):"
   say "  מקור:  pypi.org — $GGUF_PIP (כ־1MB)"
   say "  יעד:   $CPY"
-  read -r -p "להתקין אותה? (y/n) " g2
-  if [ "$g2" = "y" ] || [ "$g2" = "Y" ]; then
+  if agree "להתקין אותה?"; then
     "$CPY" -m pip install --disable-pip-version-check "$GGUF_PIP" && say "✓ gguf הותקנה" || \
       say "ההתקנה נכשלה — הרץ ידנית: \"$CPY\" -m pip install $GGUF_PIP"
   else
@@ -177,8 +185,7 @@ if [ "$NEED_GGUF" = 1 ]; then
     say "  גרסה:  commit $GGUF_COMMIT (נעולה)"
     say "  יעד:   $NODE"
     say "  זה משנה את התקנת ComfyUI (מוסיף תוסף). אפשר להתקין אותו גם בעצמך דרך ComfyUI Manager."
-    read -r -p "להתקין את התוסף? (y/n) " g
-    if [ "$g" = "y" ] || [ "$g" = "Y" ]; then
+    if agree "להתקין את התוסף?"; then
       git clone --quiet "$GGUF_REPO" "$NODE" && git -C "$NODE" -c advice.detachedHead=false checkout --quiet "$GGUF_COMMIT" || {
         rm -rf "$NODE"; say "התקנת התוסף נכשלה. לא נשאר דבר."; pause; exit 1; }
       say "✓ ComfyUI-GGUF הותקן."
