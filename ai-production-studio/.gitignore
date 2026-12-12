@@ -6,3 +6,6 @@ __pycache__/
 *.pyc
 test-output/
 .venv-speech/
+.backups/
+.update-state
+.auto-update-check

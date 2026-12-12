@@ -18,6 +18,12 @@ if [ "$code" = "401" ] || [ "$code" = "200" ]; then
   exit 0
 fi
 
+# בדיקת עדכונים — רק אם בחרת בזה (הקובץ .auto-update-check מכיל on). העדכון עצמו תמיד שואל קודם.
+if [ -z "$STUDIO_SKIP_UPDATE" ] && [ -f "$APP_DIR/Update-Studio.command" ] && [ "$(cat "$APP_DIR/.auto-update-check" 2>/dev/null)" = "on" ]; then
+  bash "$APP_DIR/Update-Studio.command" --check
+  if [ $? -eq 10 ]; then STUDIO_SKIP_UPDATE=1 exec bash "$APP_DIR/Start-Studio.command"; fi
+fi
+
 # מציאת python3 (3.9 ומעלה) בלי להפעיל התקנה. /usr/bin/python3 נחשב רק אם כלי הפיתוח של Apple מותקנים.
 PY=""
 for c in /opt/homebrew/bin/python3 /usr/local/bin/python3 /opt/homebrew/bin/python3.13 /opt/homebrew/bin/python3.12 /opt/homebrew/bin/python3.11; do

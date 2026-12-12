@@ -132,5 +132,74 @@ class MacReportFixes(unittest.TestCase):
         self.assertEqual(a("הערה: y")["text"], "הערה: y")
 
 
+class SelfUpdate(unittest.TestCase):
+    """Update-Studio.command against a fake GitHub (a curl stand-in): code replaced, projects and venv kept."""
+
+    def test_update_keeps_projects_and_can_roll_back(self):
+        import json, os, shutil, subprocess, tempfile, zipfile
+        root = Path(__file__).resolve().parent.parent
+        if not shutil.which("unzip"):
+            self.skipTest("unzip missing")
+        t = Path(tempfile.mkdtemp())
+        srv, bin_, app = t / "srv", t / "bin", t / "app"
+        for d in (srv, bin_, app / "backend", app / "studio-data", app / ".venv" / "bin",
+                  app / "frontend" / "node_modules"):
+            d.mkdir(parents=True)
+        with zipfile.ZipFile(srv / "z.zip", "w") as z:
+            for name, body in {"backend/app.py": "new", "frontend/dist/index.html": "<html>",
+                               "requirements.txt": "a==1", "Start-Studio.command": "echo hi"}.items():
+                z.writestr("ai-production-studio/" + name, body)
+        c = lambda sha, day, msg: {"sha": sha, "commit": {"message": msg, "author": {"date": day},
+                                                          "committer": {"date": day}}}
+        (srv / "commits.json").write_text(json.dumps([c("c2", "2026-12-12T10", "x\n\nHE: חדש")]))
+        (srv / "zip.json").write_text(json.dumps([c("z9", "2026-12-12T11", "zip")]))
+        (bin_ / "curl").write_text(
+            '#!/bin/bash\nout=""; url=""\n'
+            'while [ $# -gt 0 ]; do case "$1" in -o) out="$2"; shift;; -H|--max-time|--retry) shift;; '
+            'http*) url="$1";; esac; shift; done\n'
+            'case "$url" in *path=ai-production-studio.zip*) f=zip.json;; *path=ai-production-studio*) f=commits.json;; '
+            '*githubusercontent.com/snir3xx7/-/z9/ai-production-studio.zip) f=z.zip;; *) exit 22;; esac\n'
+            'cp "$SRV/$f" "$out"\n')
+        (bin_ / "curl").chmod(0o755)
+        (app / "backend" / "app.py").write_text("old")
+        (app / "backend" / "obsolete.py").write_text("x")
+        (app / "requirements.txt").write_text("a==1")
+        (app / "studio-data" / "p.json").write_text("mine")
+        (app / "frontend" / "node_modules" / "m.js").write_text("nm")
+        os.symlink(sys.executable, app / ".venv" / "bin" / "python")
+        shutil.copy(root / "Update-Studio.command", app)
+        env = dict(os.environ, PATH=f"{bin_}:{os.environ['PATH']}", SRV=str(srv), NO_PAUSE="1")
+        run = lambda args, inp: subprocess.run(["bash", str(app / "Update-Studio.command"), *args], input=inp,
+                                               env=env, capture_output=True, text=True, timeout=60)
+        r = run([], "y\nn\nn\n")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("חדש", r.stdout)
+        self.assertEqual((app / "backend" / "app.py").read_text(), "new")
+        self.assertFalse((app / "backend" / "obsolete.py").exists())
+        self.assertFalse((app / "Update-Studio.command").exists())   # the new version did not ship it
+        self.assertEqual((app / "studio-data" / "p.json").read_text(), "mine")
+        self.assertEqual((app / "frontend" / "node_modules" / "m.js").read_text(), "nm")
+        self.assertTrue((app / ".venv" / "bin" / "python").is_symlink())
+        self.assertEqual((app / ".update-state").read_text().strip(), "c2")
+        self.assertNotIn("requirements", r.stdout)                  # unchanged list: no install question
+        shutil.copy(root / "Update-Studio.command", app)
+        self.assertIn("כבר את הגרסה האחרונה", run([], "").stdout)
+        self.assertEqual(run(["--check"], "").returncode, 0)       # quiet when nothing is new
+        r = run(["rollback"], "y\n")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual((app / "backend" / "app.py").read_text(), "old")
+        self.assertTrue((app / "backend" / "obsolete.py").exists())
+        self.assertEqual((app / "studio-data" / "p.json").read_text(), "mine")
+        shutil.rmtree(t)
+
+    def test_start_checks_only_when_chosen(self):
+        sh = (Path(__file__).resolve().parent.parent / "Start-Studio.command").read_text()
+        self.assertIn('"$(cat "$APP_DIR/.auto-update-check" 2>/dev/null)" = "on"', sh)
+        up = (Path(__file__).resolve().parent.parent / "Update-Studio.command").read_text()
+        code = "\n".join(l for l in up.splitlines() if not l.lstrip().startswith("#"))
+        self.assertNotIn("sudo", code)
+        self.assertIn('read -r -p "לעדכן עכשיו? (y/n) "', up)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
