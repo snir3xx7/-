@@ -11,7 +11,7 @@ import re
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
-from . import comfy, config, db, jobs, llm, media, mlx_adapter, planner, projects, security, tools
+from . import comfy, comfylaunch, config, db, jobs, llm, media, mlx_adapter, planner, projects, security, tools
 
 KINDS = ("character", "location", "prop", "frame")
 KIND_HE = {"character": "דמות", "location": "לוקיישן", "prop": "אביזר", "frame": "פריים לשוט"}
@@ -505,6 +505,7 @@ def h_look_image(job, ctx):
                         " — הדמות תצויר לפי תיאור בלבד ועלולה להיראות אחרת בשוטים שונים")
                 settings["refs_missing"] = missing
         settings["refs"] = []
+        comfylaunch.ensure(ctx.log, ctx.cancelled)
         if not job.get("external_id"):
             for k, r in zip(comfy.IMAGE_KEYS, refs):
                 values[k] = comfy.upload_image(projects.asset_path(pid, r["asset"]))

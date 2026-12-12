@@ -198,7 +198,62 @@ class SelfUpdate(unittest.TestCase):
         up = (Path(__file__).resolve().parent.parent / "Update-Studio.command").read_text()
         code = "\n".join(l for l in up.splitlines() if not l.lstrip().startswith("#"))
         self.assertNotIn("sudo", code)
-        self.assertIn('read -r -p "לעדכן עכשיו? (y/n) "', up)
+        self.assertIn('לעדכן עכשיו?', up)
+        self.assertIn("אולפן הפקה AI.app", up)  # the app made next to the scripts survives updates
+        self.assertIn("nohup", sh)
+
+
+class ComfyInBackground(unittest.TestCase):
+    """The studio starts the user's own ComfyUI with no Terminal window, and stops only the one it started."""
+
+    def test_start_and_stop(self):
+        import os, subprocess, tempfile, textwrap
+        from backend import comfylaunch, config
+        t = Path(tempfile.mkdtemp())
+        home, d = t / "home", t / "home" / "ComfyUI"
+        (d / "comfy").mkdir(parents=True)
+        (d / "venv" / "bin").mkdir(parents=True)
+        (t / "pk").mkdir()
+        for m in ("torch", "aiohttp", "yaml", "safetensors"):
+            (t / "pk" / f"{m}.py").write_text("")
+        mock = Path(__file__).resolve().parent / "mock_comfy.py"
+        (d / "main.py").write_text(textwrap.dedent(f"""
+            import sys, runpy
+            port = sys.argv[sys.argv.index("--port") + 1]
+            assert sys.argv[1:4] == ["--listen", "127.0.0.1", "--port"], sys.argv
+            sys.argv = ["mock", port, {str(t / "out")!r}]
+            runpy.run_path({str(mock)!r}, run_name="__main__")"""))
+        py = d / "venv" / "bin" / "python"
+        py.write_text(f"#!/bin/bash\nexport PYTHONPATH={t / 'pk'}\nexec {sys.executable} \"$@\"\n")
+        py.chmod(0o755)
+        old = (os.environ.get("HOME"), config.DATA_DIR, config.SETTINGS_PATH, config.LOGS_DIR)
+        os.environ["HOME"] = str(home)
+        config.DATA_DIR, config.SETTINGS_PATH, config.LOGS_DIR = t / "data", t / "data" / "c.json", t / "data" / "logs"
+        config.DATA_DIR.mkdir()
+        try:
+            config.save_settings({"comfyui": {"url": "http://127.0.0.1:18297", "extra_args": ["--lowvram", "--port", "1"]}})
+            self.assertTrue(comfylaunch.can_launch())
+            self.assertEqual(comfylaunch._args(18297), ["main.py", "--listen", "127.0.0.1", "--port", "18297", "--lowvram"])
+            lines = []
+            comfylaunch.ensure(lines.append, wait_s=60)
+            self.assertTrue(comfylaunch.status()["started_by_studio"])
+            self.assertEqual(config.load_settings()["comfyui"]["python"], str(py))   # remembered for next time
+            self.assertTrue(any("ברקע" in l for l in lines))
+            self.assertTrue(comfylaunch.stop_ours())
+            config.save_settings({"comfyui": {"autostart": False}})
+            from backend import comfy
+            import time
+            for _ in range(20):
+                if not comfy.test_connection()["ok"]:
+                    break
+                time.sleep(0.25)
+            with self.assertRaises(comfy.ComfyError):
+                comfylaunch.ensure(wait_s=1)
+        finally:
+            comfylaunch.stop_ours()
+            if old[0] is not None:
+                os.environ["HOME"] = old[0]
+            config.DATA_DIR, config.SETTINGS_PATH, config.LOGS_DIR = old[1], old[2], old[3]
 
 
 if __name__ == "__main__":

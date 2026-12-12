@@ -16,13 +16,13 @@ DATA="${STUDIO_DATA:-$APP_DIR/studio-data}"
 STATE="$APP_DIR/.update-state"
 BK="$APP_DIR/.backups"
 # what an update never touches (names inside the studio folder)
-KEEP="studio-data .venv .venv39 .venv-speech frontend/node_modules .backups .update-state .auto-update-check"
+KEEP="studio-data|.venv|.venv39|.venv-speech|frontend/node_modules|.backups|.update-state|.auto-update-check|אולפן הפקה AI.app"
 say() { printf '%s\n' "$*"; }
 # sync SRC DST: make DST's code exactly SRC's, leaving the KEEP folders alone (no rsync: macOS versions differ)
 sync() {
   "$PY" -I - "$1" "$2" "$KEEP" <<'PYEOF'
 import os, shutil, sys
-src, dst, keep = os.path.realpath(sys.argv[1]), os.path.realpath(sys.argv[2]), set(sys.argv[3].split())
+src, dst, keep = os.path.realpath(sys.argv[1]), os.path.realpath(sys.argv[2]), set(sys.argv[3].split("|"))
 def kept(rel):
     return any(rel == k or rel.startswith(k + "/") for k in keep) or os.path.basename(rel) == ".DS_Store"
 def rel_of(root, base):
@@ -56,7 +56,20 @@ for root, dirs, files in os.walk(src):          # 2. copy the new version (links
         shutil.copy2(s, t)
 PYEOF
 }
+[ -n "$STUDIO_GUI" ] && NO_PAUSE=1
 pause() { [ -n "$NO_PAUSE" ] || read -r -p "Enter לסגירה" _; }
+# yes/no: in Terminal a y/n line, from the app a macOS dialog
+ask() {
+  if [ -n "$STUDIO_GUI" ]; then
+    osascript - "$1" >/dev/null 2>&1 <<'AS'
+on run argv
+  display dialog (item 1 of argv) buttons {"לא", "כן"} default button "כן" cancel button "לא" with title "אולפן הפקה AI"
+end run
+AS
+    return $?
+  fi
+  local a; read -r -p "$2 (y/n) " a; [ "$a" = "y" ] || [ "$a" = "Y" ]
+}
 QUIET=""; [ "$1" = "--check" ] && { QUIET=1; NO_PAUSE=1; }   # called from Start-Studio: short, no extra pauses
 
 if [ ! -f "$APP_DIR/backend/app.py" ]; then say "הקובץ הזה צריך להיות בתיקיית האולפן."; pause; exit 1; fi
@@ -83,7 +96,7 @@ if [ "$1" = "rollback" ]; then
   last=$(ls -1d "$BK"/*/ 2>/dev/null | sort | tail -1)
   if [ -z "$last" ]; then say "אין גיבוי לחזור אליו."; pause; exit 1; fi
   say "חזרה לגרסה מהגיבוי: $last"
-  read -r -p "להחזיר? (y/n) " a; [ "$a" = "y" ] || [ "$a" = "Y" ] || { say "בוטל."; pause; exit 1; }
+  ask "לחזור לגרסה מהגיבוי $(basename "$last")?" "להחזיר?" || { say "בוטל."; pause; exit 1; }
   stop_server
   sync "$last" "$APP_DIR" || { say "השחזור נכשל."; pause; exit 1; }
   [ -f "$last/.update-state" ] && cp "$last/.update-state" "$STATE" || rm -f "$STATE"
@@ -136,20 +149,21 @@ if [ -z "$ZSHA" ]; then
   [ -n "$QUIET" ] && exit 0; pause; exit 0
 fi
 URL="https://raw.githubusercontent.com/$REPO/$ZSHA/$SUB.zip"
+SUMMARY="יש עדכון לאולפן.
+$([ -z "$CUR" ] && echo "(עדכון ראשון דרך הסקריפט — מוצגים השינויים האחרונים)")
+מה חדש:
+$(printf '%s\n' "$INFO" | sed -n '4,$p')$([ "$NNEW" -gt 15 ] 2>/dev/null && printf '\n  … ועוד %s' "$((NNEW-15))")
+
+  מקור:   github.com/$REPO (ענף $BRANCH, גרסה ${LATEST:0:7})
+  גודל:   פחות מ־2MB
+  יעד:    $APP_DIR (מחליף רק קבצי קוד)
+  נשמר:   studio-data (הפרויקטים), .venv, .venv-speech, frontend/node_modules
+  גיבוי:  $BK (אפשר לחזור: bash Update-Studio.command rollback)"
 say ""
-say "יש עדכון לאולפן."
-[ -z "$CUR" ] && say "(עדכון ראשון דרך הסקריפט — מוצגים השינויים האחרונים)"
-say "מה חדש:"
-printf '%s\n' "$INFO" | sed -n '4,$p'
-[ "$NNEW" -gt 15 ] 2>/dev/null && say "  … ועוד $((NNEW-15))"
-say ""
-say "  מקור:   github.com/$REPO (ענף $BRANCH, גרסה ${LATEST:0:7})"
-say "  גודל:   פחות מ־2MB"
-say "  יעד:    $APP_DIR (מחליף רק קבצי קוד)"
-say "  נשמר:   studio-data (הפרויקטים), .venv, .venv-speech, frontend/node_modules"
-say "  גיבוי:  $BK (אפשר לחזור: bash Update-Studio.command rollback)"
-read -r -p "לעדכן עכשיו? (y/n) " ans
-if [ "$ans" != "y" ] && [ "$ans" != "Y" ]; then say "לא עודכן."; [ -n "$QUIET" ] && exit 0; pause; exit 1; fi
+say "$SUMMARY"
+if ! ask "$SUMMARY
+
+לעדכן עכשיו?" "לעדכן עכשיו?"; then say "לא עודכן."; [ -n "$QUIET" ] && exit 0; pause; exit 1; fi
 
 # ---------------------------------------------------------------- download and check
 say "מוריד…"
@@ -185,8 +199,7 @@ if [ "$OLD_REQ" != "$(cat "$APP_DIR/requirements.txt" 2>/dev/null)" ] && [ -x "$
   say "רשימת החבילות של השרת השתנתה (requirements.txt):"
   diff <(printf '%s\n' "$OLD_REQ") "$APP_DIR/requirements.txt" | sed -n -e 's/^< /  - /p' -e 's/^> /  + /p'
   say "  מקור: pypi.org (חבילות מוכנות בלבד) · יעד: $APP_DIR/.venv"
-  read -r -p "להתקין? (y/n) " a2
-  if [ "$a2" = "y" ] || [ "$a2" = "Y" ]; then
+  if ask "רשימת החבילות של השרת השתנתה. להתקין את החבילות החדשות מ־pypi.org לתוך $APP_DIR/.venv?" "להתקין?"; then
     "$APP_DIR/.venv/bin/python" -m pip install --disable-pip-version-check --only-binary=:all: -r "$APP_DIR/requirements.txt" \
       || say "ההתקנה נכשלה. Start-Studio.command יציע להתקין שוב."
   fi
@@ -197,10 +210,8 @@ if [ ! -f "$APP_DIR/.auto-update-check" ] && [ -z "$QUIET" ]; then
   say ""
   say "לבדוק עדכונים בכל הפעלה של האולפן? (בקשה אחת ל־api.github.com, רק שואלת אם יש גרסה חדשה;"
   say " שום מידע מהפרויקטים לא נשלח. העדכון עצמו תמיד מחכה לאישורך.)"
-  read -r -p "(y/n) " a3
-  if [ "$a3" = "y" ] || [ "$a3" = "Y" ]; then echo on > "$APP_DIR/.auto-update-check"; else echo off > "$APP_DIR/.auto-update-check"; fi
+  if ask "לבדוק עדכונים בכל הפעלה של האולפן?" ""; then echo on > "$APP_DIR/.auto-update-check"; else echo off > "$APP_DIR/.auto-update-check"; fi
 fi
 [ -n "$QUIET" ] && exit 10   # Start-Studio restarts itself with the new files
-read -r -p "להפעיל את האולפן עכשיו? (y/n) " a4
-if [ "$a4" = "y" ] || [ "$a4" = "Y" ]; then exec bash "$APP_DIR/Start-Studio.command"; fi
+if ask "להפעיל את האולפן עכשיו?" "להפעיל את האולפן עכשיו?"; then exec bash "$APP_DIR/Start-Studio.command"; fi
 pause

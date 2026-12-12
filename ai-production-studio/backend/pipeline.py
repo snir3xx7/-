@@ -15,7 +15,7 @@ import traceback
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-from . import (approvals, comfy, config, db, editor, jobs, lookbook, ltx_adapter, media, mlx_adapter, planner, projects,
+from . import (approvals, comfy, comfylaunch, config, db, editor, jobs, lookbook, ltx_adapter, media, mlx_adapter, planner, projects,
                security, tools)
 
 ENGINES = {
@@ -99,6 +99,7 @@ def h_render_take(job, ctx):
         if "frames" in mapping:
             values["frames"] = int(math.ceil(take_dur * spec["fps"]))
         sf = next((a for a in doc["assets"] if a["id"] == shot.get("start_frame") and a["type"] == "image"), None)
+        comfylaunch.ensure(ctx.log, ctx.cancelled)
         if "image" in mapping and sf:
             values["image"] = comfy.upload_image(projects.asset_path(pid, sf))
             settings["start_frame_used"] = sf["id"]
@@ -577,7 +578,7 @@ def start(pid: str, engine: str, opts: Dict[str, Any]) -> Dict[str, Any]:
         if not wid or not db.q1("SELECT id FROM workflows WHERE id=?", (wid,)):
             raise ValueError("לא נבחר workflow של ComfyUI. ייבא workflow בפורמט API ומפה שדות במסך ״חיבורים״.")
         t = comfy.test_connection()
-        if not t["ok"]:
+        if not t["ok"] and not comfylaunch.can_launch():
             raise ValueError("ComfyUI לא זמין: " + t.get("error", ""))
     if engine == "mlx" and not mlx_adapter.test_connection()["ok"]:
         raise ValueError("מנוע MLX לא מחובר")

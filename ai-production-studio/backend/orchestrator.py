@@ -1071,7 +1071,8 @@ def _pick_engine(doc: Dict[str, Any]) -> Tuple[str, str]:
         (vids[0]["id"] if vids else None)
     reasons = []
     if wid:
-        if comfy.test_connection().get("ok"):
+        from . import comfylaunch
+        if comfy.test_connection().get("ok") or comfylaunch.can_launch():
             if doc.get("workflow_id") != wid:
                 projects.mutate(doc["id"], lambda d: d.__setitem__("workflow_id", wid), "בחירת workflow", "producer")
             return "comfyui", ""

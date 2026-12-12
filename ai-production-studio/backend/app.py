@@ -1,10 +1,12 @@
 """HTTP API + static UI for the local studio. Run with:  python -m backend.app"""
+import atexit
 import json
 import re
 import os
 import secrets
 import shutil
 import signal
+import sys
 import threading
 import time
 from pathlib import Path
@@ -14,7 +16,7 @@ from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTextResponse, RedirectResponse, Response
 from pydantic import BaseModel
 
-from . import (approvals, bridge, builtin_wf, comfy, config, db, editor, exports, jobs, llm, lookbook, ltx_adapter, media, mlx_adapter, moments,
+from . import (approvals, bridge, builtin_wf, comfy, comfylaunch, config, db, editor, exports, jobs, llm, lookbook, ltx_adapter, media, mlx_adapter, moments,
                orchestrator, pipeline, planner, projects, security, skills, speech, syscheck, tools, turbomlx)
 
 app = FastAPI(title="אולפן הפקה AI", docs_url=None, redoc_url=None, openapi_url=None)
@@ -108,6 +110,35 @@ def shutdown():
     return {"ok": True, "he": "השרת נכבה. אפשר לסגור את הלשונית."}
 
 
+@app.get("/api/comfyui/launcher")
+def comfy_launcher():
+    return comfylaunch.status()
+
+
+@app.post("/api/comfyui/start")
+def comfy_start():
+    security.audit("user", "comfyui.start.request", "")
+    threading.Thread(target=lambda: _quiet(comfylaunch.ensure), daemon=True).start()
+    return {"ok": True, "he": "מפעיל את ComfyUI ברקע…"}
+
+
+@app.post("/api/comfyui/stop")
+def comfy_stop():
+    security.audit("user", "comfyui.stop.request", "")
+    return {"ok": comfylaunch.stop_ours()}
+
+
+def _quiet(fn) -> None:
+    try:
+        fn()
+    except Exception as e:  # shown through /api/comfyui/launcher and the log file
+        security.audit("system", "comfyui.start", "", {"error": str(e)[:300]}, ok=False)
+
+
+# when the studio stops, the ComfyUI it started stops too (frees its memory)
+atexit.register(comfylaunch.stop_ours)
+
+
 @app.get("/api/system/check")
 def system_check():
     return syscheck.full_check()
@@ -151,6 +182,20 @@ def patch_settings(body: Dict[str, Any]):
         from urllib.parse import urlparse
         if urlparse(body["comfyui"]["url"]).hostname not in ("127.0.0.1", "localhost"):
             err(400, "כתובת ComfyUI חייבת להיות מקומית (127.0.0.1)")
+    if "comfyui" in body:
+        cu = body["comfyui"]
+        if cu.get("dir") and not (os.path.isabs(cu["dir"]) and comfylaunch._is_comfy_dir(Path(cu["dir"]))):
+            err(400, "התיקייה שנבחרה היא לא תיקיית ComfyUI (חסר main.py)")
+        if cu.get("python") and not (os.path.isabs(cu["python"]) and os.path.isfile(cu["python"])
+                                     and os.access(cu["python"], os.X_OK)
+                                     and os.path.basename(cu["python"]).startswith("python")):
+            err(400, "קובץ python לא תקין")
+        if "extra_args" in cu and (not isinstance(cu["extra_args"], list) or any(
+                str(a) not in comfylaunch.SAFE_FLAGS and str(a) not in comfylaunch.VALUE_FLAGS
+                and not re.fullmatch(r"[\w.]{1,20}", str(a)) for a in cu["extra_args"])):
+            err(400, "דגלי הפעלה לא מוכרים")
+        if "autostart" in cu and not isinstance(cu["autostart"], bool):
+            err(400, "ערך לא חוקי")
     if "llm" in body and not re.fullmatch(r"[\w.:/@+-]{0,120}", str(body["llm"].get("qc_vision_model") or "")):
         err(400, "שם מודל לא חוקי")
     if "llm" in body and body["llm"].get("base_url"):
@@ -227,7 +272,10 @@ def llm_probe(body: ProbeIn):
 @app.post("/api/connections/test/{name}")
 def test_connection(name: str):
     if name == "comfyui":
-        return comfy.test_connection()
+        t = comfy.test_connection()
+        if t.get("ok"):
+            threading.Thread(target=comfylaunch.remember_running, daemon=True).start()
+        return t
     if name == "mlx":
         return mlx_adapter.test_connection()
     if name == "ltx":
@@ -774,7 +822,7 @@ def shot_action(pid: str, sid: str, body: ShotAction):
             eng = orchestrator._pick_engine(doc)[0]
         if eng not in pipeline.ENGINES:
             err(400, "בחר מנוע: demo / footage / comfyui / ltx / mlx")
-        if eng == "comfyui" and not comfy.test_connection()["ok"]:
+        if eng == "comfyui" and not (comfy.test_connection()["ok"] or comfylaunch.can_launch()):
             err(503, "ComfyUI לא זמין")
         if eng == "ltx" and not ltx_adapter.test_connection()["ok"]:
             err(503, "LTX לא מחובר")
@@ -1598,7 +1646,10 @@ def main() -> None:
     (config.DATA_DIR / ".launch-url").write_text(url)
     os.chmod(config.DATA_DIR / ".launch-url", 0o600)
     (config.DATA_DIR / ".server.pid").write_text(str(os.getpid()))
-    print(f"\n  אולפן הפקה AI פועל:  http://127.0.0.1:{config.PORT}\n  קישור פתיחה (סשן מקומי): {url}\n", flush=True)
+    if sys.stdout.isatty():  # in the background the opening link (it holds the session key) stays out of the log
+        print(f"\n  אולפן הפקה AI פועל:  http://127.0.0.1:{config.PORT}\n  קישור פתיחה (סשן מקומי): {url}\n", flush=True)
+    else:
+        print(f"[{time.strftime('%Y-%m-%d %H:%M:%S')}] אולפן הפקה AI פועל: http://127.0.0.1:{config.PORT}", flush=True)
     uvicorn.run(app, host=config.HOST, port=config.PORT, log_level="warning", access_log=False)
 
 

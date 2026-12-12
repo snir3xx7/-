@@ -24,7 +24,9 @@ HOST = "127.0.0.1"
 PORT = int(os.environ.get("STUDIO_PORT", "8765"))
 
 DEFAULT_SETTINGS: Dict[str, Any] = {
-    "comfyui": {"url": "http://127.0.0.1:8188", "enabled": True, "timeout_s": 900},
+    "comfyui": {"url": "http://127.0.0.1:8188", "enabled": True, "timeout_s": 900,
+                # start the user's own ComfyUI in the background when needed (no Terminal window); stop it with the studio
+                "autostart": True, "dir": "", "python": "", "extra_args": []},
     "llm": {
         "enabled": False,
         "base_url": "http://127.0.0.1:11434/v1",

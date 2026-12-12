@@ -6,9 +6,12 @@ export default function Settings() {
   const [s, setS] = useState<any>(null);
   const [sess, setSess] = useState<any>(null);
   const [folder, setFolder] = useState("");
+  const [cl, setCl] = useState<any>(null);
+  const loadCl = () => api.get("/api/comfyui/launcher").then(setCl).catch(() => {});
   useEffect(() => {
     api.get("/api/settings").then(setS);
     api.get("/api/session").then(setSess);
+    loadCl();
   }, []);
   const save = async (patch: any) => {
     const r = await run(api.patch("/api/settings", patch), "נשמר");
@@ -84,6 +87,26 @@ export default function Settings() {
             <option value="demo">דמו (בדיקת המערכת בלבד, מסומן DEMO)</option>
           </select>
         </div>
+      </div>
+      <div className="panel">
+        <h3>ComfyUI ברקע — בלי חלון Terminal</h3>
+        <label className="row">
+          <input type="checkbox" checked={s.comfyui?.autostart !== false}
+            onChange={(e) => save({ comfyui: { autostart: e.target.checked } })} />
+          להפעיל את ComfyUI אוטומטית ברקע כשהאולפן צריך אותו, ולכבות אותו יחד עם האולפן
+        </label>
+        <div className="row" style={{ flexWrap: "wrap" }}>
+          <span>מצב: {cl ? (cl.running ? "פועל" + (cl.started_by_studio ? " (הופעל על ידי האולפן)" : "") : "כבוי") : "…"}</span>
+          {cl && !cl.running && <button className="small" onClick={() => run(api.post("/api/comfyui/start", {}), "מפעיל ברקע…").then(() => setTimeout(loadCl, 4000))}>הפעל עכשיו</button>}
+          {cl?.started_by_studio && <button className="small" onClick={() => run(api.post("/api/comfyui/stop", {}), "נכבה").then(() => setTimeout(loadCl, 2000))}>כבה (לפנות זיכרון)</button>}
+        </div>
+        <label className="row" style={{ flexWrap: "wrap" }}>
+          תיקיית ComfyUI:
+          <input dir="ltr" style={{ width: 320 }} defaultValue={s.comfyui?.dir || ""} placeholder={cl?.candidates?.[0] || "/Users/…/ComfyUI"}
+            onBlur={(e) => e.target.value.trim() !== (s.comfyui?.dir || "") && save({ comfyui: { dir: e.target.value.trim(), python: "" } })} />
+          <span className="muted" style={{ fontSize: 12 }}>ריק = נמצא לבד ({cl?.candidates?.join(", ") || "לא נמצא"}){s.comfyui?.python ? " · python: " + s.comfyui.python : ""}</span>
+        </label>
+        <p className="muted">ההודעות של ComfyUI נשמרות ב־studio-data/logs/comfyui.log. האולפן לא מתקין ולא משנה דבר בתיקיית ComfyUI.</p>
       </div>
       <div className="panel">
         <h3>תור עבודה</h3>
