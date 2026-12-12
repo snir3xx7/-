@@ -13,6 +13,12 @@ export const dur = (s: number) => {
 };
 const clock = (ts: number) => new Date(ts * 1000).toLocaleTimeString("he-IL", { hour: "2-digit", minute: "2-digit" });
 
+// "no chat/vision model connected" is said once above the list, not inside every card
+const realReview = (t?: string | null) => !!t && !/^אין מודל/.test(t);
+const noModel = (p: any) => (!!p.plan_review && !realReview(p.plan_review)) || (!!p.film?.review && !realReview(p.film.review));
+const day = (ts?: number) => ts ? new Date(ts * 1000).toLocaleDateString("he-IL", { day: "numeric", month: "short" }) : "";
+const len = (s?: number) => s ? (s >= 60 ? `${Math.floor(s / 60)}:${String(Math.round(s % 60)).padStart(2, "0")}` : `${Math.round(s)} ש׳`) : "";
+
 function state(p: any): [string, string] {
   if (p.delivered) return ["מוכן", "ok"];
   if (p.cancelled) return ["בוטל", "off"];
@@ -67,7 +73,7 @@ function DraftPicker({ p, onChange }: { p: any; onChange: () => void }) {
   );
 }
 
-export function ProductionCard({ p, onChange }: { p: any; onChange: () => void }) {
+export function ProductionCard({ p, onChange, onClose }: { p: any; onChange: () => void; onClose?: () => void }) {
   const [label, kind] = state(p);
   // the brief keeps the whole command ("קליפ של 10 שניות ב־16:9 על …"); the card shows just the idea
   const idea = String(p.idea || "").replace(/^קליפ (של [\d.]+ שניות|באורך השיר) ב־\S+( על )?/, "").replace(/ מהחומר שהעליתי$/, "");
@@ -80,14 +86,21 @@ export function ProductionCard({ p, onChange }: { p: any; onChange: () => void }
     await run(api.post(`/api/projects/${p.id}/produce/resume`), "ממשיך מהשלב האחרון");
     onChange();
   };
+  const hide = async (archived: boolean) => {
+    const r = await run(api.post(`/api/projects/${p.id}/archive`, { archived }),
+      archived ? "הוסתר מהרשימה (שום דבר לא נמחק)" : "חזר לרשימה");
+    if (r) { onClose?.(); onChange(); }
+  };
   return (
     <div className={`prod-card k-${kind}`}>
       <div className="row">
         <b className="grow">{p.name}</b>
+        <span className="muted small-t">{day(p.updated)}</span>
         <span className={`pill k-${kind}`}>{label}</span>
+        {onClose && <button className="small ghost" onClick={onClose} title="סגור">✕</button>}
       </div>
       {idea && idea !== p.name && <div className="muted idea">{idea}</div>}
-      {!p.delivered && (
+      {!p.delivered && !p.cancelled && (
         <>
           <div className="bar" title={`${p.percent}%`}>
             <i style={{ width: `${Math.max(3, p.percent)}%` }} />
@@ -148,12 +161,12 @@ export function ProductionCard({ p, onChange }: { p: any; onChange: () => void }
           </ul>
         </details>
       )}
-      {p.plan_review && <div className="review">🧐 בקרת תוכנית מול הבקשה: {p.plan_review}</div>}
+      {realReview(p.plan_review) && <div className="review">🧐 בקרת תוכנית מול הבקשה: {p.plan_review}</div>}
       {p.draft && p.delivered && <DraftPicker p={p} onChange={onChange} />}
       {p.film && p.delivered && (
         <div className="film">
           <video src={dataUrl(p.film.path)} poster={dataUrl(p.film.poster)} controls />
-          {p.film.review && <div className="review">🧐 בקרת הסרט המוגמר: {p.film.review}</div>}
+          {realReview(p.film.review) && <div className="review">🧐 בקרת הסרט המוגמר: {p.film.review}</div>}
         </div>
       )}
       <div className="row acts">
@@ -174,6 +187,9 @@ export function ProductionCard({ p, onChange }: { p: any; onChange: () => void }
           </a>
         )}
         <span className="spacer" />
+        {!p.active && (p.archived
+          ? <button className="small ghost" onClick={() => hide(false)}>↩ החזר לרשימה</button>
+          : <button className="small ghost" onClick={() => hide(true)} title="מסתיר מהרשימה. הקבצים נשארים">🗂 הסתר</button>)}
         <a href={`#/p/${p.id}/production`} onClick={() => setCurrentPid(p.id)}>
           פרטים מלאים
         </a>
@@ -182,29 +198,86 @@ export function ProductionCard({ p, onChange }: { p: any; onChange: () => void }
   );
 }
 
-export function ProductionsList({ limit, compact }: { limit?: number; compact?: boolean }) {
-  const [list, reload] = usePoll<any[]>(() => api.get("/api/productions"), 5000);
+function Tile({ p, onOpen }: { p: any; onOpen: () => void }) {
+  const [label, kind] = state(p);
+  return (
+    <button className={`prod-tile k-${kind}`} onClick={onOpen} title={p.idea || p.name}>
+      <span className="pic">
+        {p.film?.poster ? <img src={dataUrl(p.film.poster)} alt="" loading="lazy" /> : <span className="ph">🎬</span>}
+        <span className={`pill k-${kind}`}>{label}</span>
+        {p.film?.duration ? <span className="len">{len(p.film.duration)}</span> : null}
+      </span>
+      <b>{p.name}</b>
+      <span className="muted small-t">{day(p.updated)}{p.draft ? " · ⚡ טיוטה" : ""}{p.shots ? ` · ${p.shots} שוטים` : ""}</span>
+    </button>
+  );
+}
+
+const FRESH = 3600; // the newest production stays open on the home screen for an hour
+
+export function ProductionsList({ limit, compact, query = "", sort = "new", archived = false }:
+  { limit?: number; compact?: boolean; query?: string; sort?: string; archived?: boolean }) {
+  const [list, reload] = usePoll<any[]>(() => api.get(`/api/productions${archived ? "?archived=1" : ""}`), 5000);
+  const [open, setOpen] = useState<string | null>(null);
   if (!list) return <div className="muted">טוען…</div>;
-  const shown = limit ? list.filter((p, i) => p.active || i < limit) : list;
-  if (!shown.length)
-    return compact ? null : <div className="empty">עוד אין הפקות. כתוב רעיון במסך ״יצירה״ ולחץ ״תפיק״.</div>;
+  const q = query.trim();
+  const found = q ? list.filter((p) => `${p.name} ${p.idea}`.includes(q)) : list;
+  const live = archived ? [] : found.filter((p) => p.active || (p.halted && !p.cancelled));
+  let rest = found.filter((p) => !live.includes(p));
+  rest = [...rest].sort((a, b) => sort === "old" ? (a.updated || 0) - (b.updated || 0)
+    : sort === "name" ? String(a.name).localeCompare(String(b.name), "he") : (b.updated || 0) - (a.updated || 0));
+  const newest = rest[0];
+  const fresh = compact && !q && newest && Date.now() / 1000 - (newest.updated || 0) < FRESH ? newest : null;
+  let tiles = rest.filter((p) => p !== fresh);
+  if (limit) tiles = tiles.slice(0, limit);
+  const opened = rest.find((p) => p.id === open && p !== fresh);
+  if (!live.length && !rest.length)
+    return compact ? null : (
+      <div className="empty">
+        {q ? "לא נמצאו הפקות שמתאימות לחיפוש." : archived ? "אין הפקות מוסתרות." :
+          "עוד אין הפקות. כתוב רעיון במסך ״יצירה״ ולחץ ״תפיק״."}
+      </div>
+    );
   return (
     <div className="prod-list">
-      {shown.map((p) => (
-        <ProductionCard key={p.id} p={p} onChange={reload} />
-      ))}
+      {found.some(noModel) && (
+        <div className="muted small-t notice">💡 חלק מהבדיקות האוטומטיות לא בוצעו כי לא היה מחובר מודל שיחה או ראייה. אפשר לחבר במסך ״הגדרות״.</div>
+      )}
+      {live.map((p) => <ProductionCard key={p.id} p={p} onChange={reload} />)}
+      {fresh && <ProductionCard key={fresh.id} p={fresh} onChange={reload} />}
+      {opened && <ProductionCard key={"o" + opened.id} p={opened} onChange={reload} onClose={() => setOpen(null)} />}
+      {tiles.length > 0 && (
+        <div className="prod-grid">
+          {tiles.map((p) => <Tile key={p.id} p={p} onOpen={() => { setOpen(open === p.id ? null : p.id); window.scrollTo({ top: 0, behavior: "smooth" }); }} />)}
+        </div>
+      )}
+      {compact && limit && rest.length - (fresh ? 1 : 0) > limit && (
+        <a className="more" href="#/my">כל ההפקות ({rest.length}) ←</a>
+      )}
     </div>
   );
 }
 
 export default function ProductionsPage() {
+  const [query, setQuery] = useState("");
+  const [sort, setSort] = useState("new");
+  const [archived, setArchived] = useState(false);
   return (
     <div className="hero">
       <div className="hero-title">
         <h1>📂 ההפקות שלי</h1>
-        <p>כל ההפקות: מה רץ עכשיו, כמה זמן נשאר, ומה מוכן לצפייה.</p>
+        <p>מה רץ עכשיו, כמה זמן נשאר, ומה מוכן לצפייה. לוחצים על הפקה כדי לפתוח אותה.</p>
       </div>
-      <ProductionsList />
+      <div className="row prod-tools">
+        <input className="grow" placeholder="🔍 חיפוש לפי שם או רעיון" value={query} onChange={(e) => setQuery(e.target.value)} />
+        <select aria-label="מיון" value={sort} onChange={(e) => setSort(e.target.value)}>
+          <option value="new">החדשות קודם</option>
+          <option value="old">הישנות קודם</option>
+          <option value="name">לפי שם</option>
+        </select>
+        <label><input type="checkbox" checked={archived} onChange={(e) => setArchived(e.target.checked)} /> מוסתרות</label>
+      </div>
+      <ProductionsList key={archived ? "a" : "l"} query={query} sort={sort} archived={archived} />
     </div>
   );
 }

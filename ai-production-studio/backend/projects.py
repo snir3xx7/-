@@ -58,9 +58,18 @@ def create(name: str) -> Dict[str, Any]:
     return get(pid)
 
 
-def list_all() -> List[Dict[str, Any]]:
-    rows = db.q("SELECT id,name,created,updated,version FROM projects WHERE archived=0 ORDER BY updated DESC")
+def list_all(archived: bool = False) -> List[Dict[str, Any]]:
+    rows = db.q("SELECT id,name,created,updated,version,archived FROM projects WHERE archived=? ORDER BY updated DESC",
+                (1 if archived else 0,))
     return rows
+
+
+def set_archived(pid: str, archived: bool) -> None:
+    """Hide a project from the lists (or bring it back). Nothing is deleted: the files and versions stay."""
+    if not db.q1("SELECT id FROM projects WHERE id=?", (pid,)):
+        raise NotFound(pid)
+    db.x("UPDATE projects SET archived=? WHERE id=?", (1 if archived else 0, pid))
+    security.audit("user", "project.archive" if archived else "project.unarchive", pid)
 
 
 def get(pid: str) -> Dict[str, Any]:

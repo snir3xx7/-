@@ -274,3 +274,21 @@ option { background: #0e1322; color: var(--text); }
 .draft-shot img, .draft-shot video, .draft-shot .ph { width: 100%; aspect-ratio: 16/9; object-fit: cover; border-radius: 6px; background: #111; }
 .draft-shot .cap { font-size: 12px; }
 .draft-shot .lyr { font-size: 11px; opacity: .8; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* my productions: live/newest as cards, the rest as a grid of thumbnails */
+.prod-tools { gap: 10px; margin-bottom: 12px; }
+.prod-tools input.grow { flex: 1; min-width: 180px; }
+.prod-list .notice { text-align: center; }
+.prod-list .more { align-self: center; }
+.prod-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 12px; }
+.prod-tile { display: flex; flex-direction: column; gap: 4px; align-items: stretch; text-align: right; padding: 8px; border-radius: 14px;
+  background: var(--panel); border: 1px solid var(--line); cursor: pointer; color: inherit; font: inherit; }
+.prod-tile:hover { border-color: rgba(122, 162, 255, 0.6); transform: translateY(-1px); }
+.prod-tile .pic { position: relative; aspect-ratio: 16 / 9; border-radius: 10px; overflow: hidden; background: rgba(255, 255, 255, 0.04);
+  display: flex; align-items: center; justify-content: center; }
+.prod-tile .pic img { width: 100%; height: 100%; object-fit: cover; }
+.prod-tile .pic .ph { font-size: 28px; opacity: 0.5; }
+.prod-tile .pic .pill { position: absolute; top: 6px; right: 6px; backdrop-filter: blur(6px); }
+.prod-tile .pic .len { position: absolute; bottom: 6px; left: 6px; font-size: 11px; padding: 1px 6px; border-radius: 6px; background: rgba(0, 0, 0, 0.6); }
+.prod-tile b { font-size: 14px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.prod-tile.k-off { opacity: 0.75; }

@@ -3,6 +3,53 @@ import { api } from "../api";
 import { run } from "../ui";
 import UpdatePanel from "./UpdatePanel";
 
+// The chat model in plain sight (it used to be only under "advanced → connections"): one click tests it and uses it.
+function ModelPicker({ s, onSaved }: { s: any; onSaved: () => void }) {
+  const [servers, setServers] = useState<any[] | null>(null);
+  const [busy, setBusy] = useState("");
+  const [msg, setMsg] = useState("");
+  useEffect(() => {
+    api.get("/api/system/check").then((c: any) => setServers(c.llm || [])).catch(() => setServers([]));
+  }, []);
+  const pick = async (base_url: string, model: string) => {
+    setBusy(model);
+    setMsg("");
+    const r: any = await run(api.post("/api/llm/probe", { base_url, model, use_for: "main" }));
+    setBusy("");
+    if (r) {
+      setMsg(r.applied_he || "");
+      onSaved();
+    }
+  };
+  return (
+    <div className="panel">
+      <h3>🧠 מודל השפה (מתכנן, במאי ובודק)</h3>
+      {!servers && <p className="muted">מחפש מודלים במחשב…</p>}
+      {servers && servers.length === 0 && (
+        <p className="muted">לא נמצא Ollama או LM Studio פועל. בלי מודל האולפן עובד עם תבניות, והבדיקות החכמות לא מתבצעות.</p>
+      )}
+      {servers?.map((l: any) => (
+        <div key={l.name} className="row" style={{ flexWrap: "wrap", gap: 6 }}>
+          <span className="muted">{l.name}:</span>
+          {l.models.map((m: string) => {
+            const cur = s.llm?.model === m && s.llm?.enabled;
+            const pr = s.llm?.probes?.[m]?.ok;
+            return (
+              <button key={m} dir="ltr" className={cur ? "primary" : ""} disabled={!!busy} onClick={() => pick(l.base_url, m)}
+                title="בודק את המודל (שיחה בעברית, תכנון שוטים, תמונה) ומשתמש בו רק אם עבר">
+                {busy === m ? "בודק… (עד 2 דקות)" : m}{cur ? " ✓" : ""}
+                {pr ? ` ${pr.chat ? "💬" : ""}${pr.json ? "🎬" : ""}${pr.vision ? "👁" : ""}` : ""}
+              </button>
+            );
+          })}
+        </div>
+      ))}
+      {msg && <p>{msg}</p>}
+      <p className="muted" style={{ fontSize: 12 }}>💬 שיחה בעברית · 🎬 תכנון שוטים · 👁 מבין תמונות. מודל עם ״32k״ בשם תופס פחות זיכרון.</p>
+    </div>
+  );
+}
+
 export default function Settings() {
   const [s, setS] = useState<any>(null);
   const [sess, setSess] = useState<any>(null);
@@ -26,6 +73,7 @@ export default function Settings() {
     <div className="col" style={{ maxWidth: 900 }}>
       <h2>הגדרות</h2>
       <UpdatePanel />
+      <ModelPicker s={s} onSaved={() => api.get("/api/settings").then(setS)} />
       <div className="panel">
         <h3>מצב אישורים ברירת מחדל</h3>
         {[

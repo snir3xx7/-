@@ -1412,12 +1412,26 @@ def _draft_card(doc: Dict[str, Any], prod: Dict[str, Any]) -> Optional[Dict[str,
             "upgraded": bool(prod.get("upgrade"))}
 
 
+class ArchiveBody(BaseModel):
+    archived: bool = True
+
+
+@app.post("/api/projects/{pid}/archive")
+def archive_project(pid: str, body: ArchiveBody):
+    """Hide from the lists, or bring back. Nothing is deleted."""
+    doc = projects.get(pid)
+    if body.archived and (doc.get("production") or {}).get("active"):
+        raise HTTPException(400, "ההפקה עוד רצה — אפשר להסתיר אותה אחרי שתסתיים או תבוטל")
+    projects.set_archived(pid, body.archived)
+    return {"ok": True}
+
+
 @app.get("/api/productions")
-def productions():
+def productions(archived: int = 0):
     """The simple screen's list: every automatic or full production, newest first, with progress and an estimate."""
     from . import review
     out = []
-    for p in projects.list_all():
+    for p in projects.list_all(archived=bool(archived)):
         doc = projects.get(p["id"])
         prod = doc.get("production") or {}
         if not prod.get("steps"):
@@ -1438,6 +1452,7 @@ def productions():
             "running": [{"id": j["id"], "title": j["title"], "started": j["started"]} for j in js if j["status"] == "running"],
             "queued": len([j for j in js if j["status"] == "queued"]),
             "eta": pipeline.eta(p["id"], doc), "started": prod.get("started"), "updated": p.get("updated"),
+            "created": p.get("created"), "archived": bool(p.get("archived")),
             "plan_review": review.text_he(prod["plan_review"]) if prod.get("plan_review") else None,
             "film": film and {"path": film["path"], "poster": film.get("poster"), "duration": film.get("duration"),
                               "ok": (film.get("verification") or {}).get("status") == "pass",

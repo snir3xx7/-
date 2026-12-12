@@ -101,6 +101,30 @@ async function chat(page, text, expect) {
     await cancelBtn.click();
     await page.locator(".prod-card .pill.k-off", { hasText: "בוטל" }).first().waitFor({ timeout: 60000 });
     ok("cancel stops a running production", true);
+    // --- my productions: a grid of thumbnails, search, open on click, hide and bring back (nothing deleted)
+    await page.goto(launch.replace(/launch.*/, "#/my"));
+    await page.locator(".prod-tile").first().waitFor({ timeout: 30000 });
+    const tiles0 = await page.locator(".prod-tile").count();
+    await page.fill(".prod-tools input", "ספל קפה");
+    await page.waitForTimeout(300);
+    const found = await page.locator(".prod-tile").count();
+    await page.locator(".prod-tile").first().click();
+    await page.locator(".prod-card video").first().waitFor({ timeout: 10000 });
+    await shot("00c-my-grid");
+    await page.getByRole("button", { name: "🗂 הסתר" }).first().click();
+    await page.waitForTimeout(1500);
+    const afterHide = await page.locator(".prod-tile").count();
+    await page.locator(".prod-tools input[type=checkbox]").check();
+    await page.locator(".prod-tile").first().click();
+    await page.getByRole("button", { name: "↩ החזר לרשימה" }).first().click();
+    await page.waitForTimeout(1500);
+    await page.locator(".prod-tools input[type=checkbox]").uncheck();
+    await page.fill(".prod-tools input", "");
+    await page.waitForTimeout(1500);
+    ok("my productions: grid, search, open, hide and bring back",
+      tiles0 >= 2 && found === 1 && afterHide === 0 && (await page.locator(".prod-tile").count()) === tiles0,
+      `tiles ${tiles0}, found ${found}, after hide ${afterHide}`);
+    await page.goto(launch.replace(/launch.*/, "#/home"));
     await setEngine("auto");
     await page.evaluate(() => localStorage.setItem("advanced", "1"));
     await page.reload();
