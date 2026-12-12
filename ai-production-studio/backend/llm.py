@@ -80,7 +80,7 @@ def _check_url(url: str) -> None:
 
 
 def chat(messages: List[Dict[str, Any]], *, json_mode: bool = False, images: Optional[List[Path]] = None,
-         actor: str = "producer", model: Optional[str] = None) -> str:
+         actor: str = "producer", model: Optional[str] = None, timeout: Optional[float] = None) -> str:
     s = config.load_settings()["llm"]
     if not s.get("enabled") or not s.get("model"):
         raise LLMUnavailable("אין מודל שיחה מוגדר")
@@ -101,7 +101,7 @@ def chat(messages: List[Dict[str, Any]], *, json_mode: bool = False, images: Opt
                                  data=json.dumps(body).encode(), headers={"Content-Type": "application/json"})
     try:
         try:
-            with urllib.request.urlopen(req, timeout=float(s.get("timeout_s") or 120)) as r:
+            with urllib.request.urlopen(req, timeout=float(timeout or s.get("timeout_s") or 120)) as r:
                 data = json.loads(r.read().decode())
         except urllib.error.HTTPError as e:
             # some local servers (e.g. LM Studio) reject response_format=json_object: ask again without it
@@ -110,7 +110,7 @@ def chat(messages: List[Dict[str, Any]], *, json_mode: bool = False, images: Opt
             body.pop("response_format")
             req = urllib.request.Request(s["base_url"].rstrip("/") + "/chat/completions",
                                          data=json.dumps(body).encode(), headers={"Content-Type": "application/json"})
-            with urllib.request.urlopen(req, timeout=float(s.get("timeout_s") or 120)) as r:
+            with urllib.request.urlopen(req, timeout=float(timeout or s.get("timeout_s") or 120)) as r:
                 data = json.loads(r.read().decode())
     except urllib.error.URLError as e:
         security.audit(actor, "llm.chat", s["model"], {"error": str(e)}, ok=False)

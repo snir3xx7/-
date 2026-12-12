@@ -26,6 +26,25 @@ FFMPEG8 = """Filters:
 
 
 class Units(unittest.TestCase):
+    def test_agent_that_ran_out_of_time_gets_a_longer_second_try(self):
+        from pydantic import BaseModel
+
+        class Out(BaseModel):
+            x: int
+        seen = []
+
+        def fake(*a, timeout=None, **k):
+            seen.append(timeout)
+            if len(seen) == 1:
+                raise TimeoutError("timed out")
+            return {"x": 1}
+        with mock.patch.object(orchestrator.llm, "chat_json", side_effect=fake), \
+                mock.patch.object(orchestrator, "_task_update"):
+            r = orchestrator._call_agent({"id": "prompt_engineer", "name": "p", "mission": "m"}, Out, "do", {}, "t")
+        self.assertEqual(r.x, 1)
+        self.assertIsNone(seen[0])
+        self.assertGreater(seen[1], 120)
+
     def test_reviewer_never_passes_what_it_did_not_like(self):
         self.assertFalse(review._clean({"ok": True, "score": 4})["ok"])  # a low score is not a pass
         self.assertFalse(review._clean({"problems": ["אישה שלא ביקשו"]})["ok"])
