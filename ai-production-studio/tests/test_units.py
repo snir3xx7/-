@@ -8,7 +8,7 @@ from pathlib import Path
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from backend import aistudio, updater, builtin_wf, comfy, lookbook, media, orchestrator, review, tools  # noqa: E402
+from backend import aistudio, editor, reference, updater, wordcaps, builtin_wf, comfy, lookbook, media, orchestrator, review, tools  # noqa: E402
 
 FFMPEG7 = """Filters:
   T.. = Timeline support
@@ -26,6 +26,40 @@ FFMPEG8 = """Filters:
 
 
 class Units(unittest.TestCase):
+    def test_reference_pace_becomes_the_shot_count(self):
+        p = reference.pacing(30.0, [0.1, 2.5, 5.0, 7.5, 10, 12.5, 15, 17.5, 20, 22.5, 25, 27.5, 29.95])
+        self.assertEqual(p["shots"], 12)  # cuts at the very start/end are not cuts
+        self.assertAlmostEqual(p["avg_shot"], 2.5)
+        self.assertEqual(reference.shots_for(10, 2.5), 4)
+        self.assertEqual(reference.shots_for(20, 12.0), 4)   # slow reference, but no shot longer than 5 s
+        self.assertEqual(reference.shots_for(10, 0.3), 6)    # very fast reference: not shorter than 1.5 s
+        kc = reference.keep_change({"pacing": p, "bpm": 120, "style": {"style_he": "אור חם", "mood_he": "רגוע"}}, "קפה")
+        self.assertTrue(kc["keep"][0].startswith("קצב") and any("120" in k for k in kc["keep"]))
+        self.assertTrue(any("קפה" in k for k in kc["change"]))
+        self.assertFalse(any("פתיחה" in k for k in kc["keep"]))  # nothing claimed that was not measured
+
+    def test_word_captions_follow_the_film_time(self):
+        words = [{"w": "שלום", "s": 1.0, "e": 1.4, "p": 0.9}, {"w": "לכולם", "s": 1.5, "e": 2.0, "p": 0.9},
+                 {"w": "???", "s": 2.1, "e": 2.2, "p": 0.1}, {"w": "היום", "s": 2.3, "e": 2.6, "p": 0.9},
+                 {"w": "נדבר", "s": 2.7, "e": 3.0, "p": 0.9}, {"w": "בחוץ", "s": 9.0, "e": 9.5, "p": 0.9}]
+        placed = wordcaps.place(words, start=4.0, inp=1.0, dur=3.0, total=20)
+        self.assertEqual([w["w"] for w in placed], ["שלום", "לכולם", "היום", "נדבר"])  # unsure + outside dropped
+        self.assertEqual(placed[0]["s"], 4.0)
+        its = wordcaps.items(placed)
+        lines = [i for i in its if not i.get("rich")]
+        self.assertEqual([l["text"] for l in lines], ["שלום לכולם היום", "נדבר"])
+        burn = [i for i in its if i.get("rich")]
+        self.assertEqual(len(burn), 4)
+        self.assertIn("{\\c" + wordcaps.HILITE + "}לכולם", burn[1]["rich"])
+        self.assertTrue(all(b["end"] <= l2["start"] + 1e-6 for b, l2 in zip(burn, burn[1:])))
+        import tempfile
+        with tempfile.TemporaryDirectory() as t:
+            ass, srt = Path(t) / "a.ass", Path(t) / "a.srt"
+            editor.write_ass([{**b} for b in burn], ass, 1280, 720)
+            editor.write_srt(its, srt)
+            self.assertIn(wordcaps.HILITE, ass.read_text("utf-8"))
+            self.assertEqual(srt.read_text("utf-8").count("-->"), 2)
+
     def test_ai_studio_stop_touches_only_that_script(self):
         ok = aistudio.is_studio_command
         self.assertTrue(ok("python3 scripts/studio_web.py"))

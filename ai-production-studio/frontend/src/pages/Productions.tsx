@@ -70,6 +70,23 @@ export function ProductionCard({ p, onChange }: { p: any; onChange: () => void }
           {p.halted && <div className="blocker">⚠️ {p.halted}</div>}
         </>
       )}
+      {p.reference && (
+        <details className="review">
+          <summary>🎞️ מה לקחתי מסרטון ההשראה ({p.reference.keep.length})</summary>
+          <ul>
+            {p.reference.keep.map((k: string, i: number) => <li key={i}>✓ {k}</li>)}
+            {p.reference.change.map((k: string, i: number) => <li key={"c" + i}>↻ {k}</li>)}
+          </ul>
+        </details>
+      )}
+      {p.delivered && p.notes?.length > 0 && (
+        <details className="review">
+          <summary>📝 מה עשיתי בדרך ({p.notes.length})</summary>
+          <ul>
+            {p.notes.map((n: string, i: number) => <li key={i}>{n}</li>)}
+          </ul>
+        </details>
+      )}
       {p.plan_review && <div className="review">🧐 בקרת תוכנית מול הבקשה: {p.plan_review}</div>}
       {p.film && p.delivered && (
         <div className="film">

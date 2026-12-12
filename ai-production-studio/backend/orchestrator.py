@@ -1132,6 +1132,7 @@ def _auto_produce(pid: str, doc: Dict[str, Any], text: str, req: Dict[str, Any],
         return ((why_not + "\n\n" if why_not else "") +
                 "כדי להפיק מאפס צריך מנוע שיוצר את התמונה. בחר אחד כאן, או הגדר אותו פעם אחת בהגדרות ← ״אוטומציה מלאה״.")
     idea = re.sub(r"^(?:תפיק|הפק|תייצר|צור|תיצור)\s+(?:לי\s+)?(?:מאפס\s+)?", "", text).strip()
+    idea = re.sub(r"\s*(?:עם כתוביות מילה־מילה|בסגנון של סרטון ההשראה)", "", idea).strip()
 
     def mut(d):
         if req.get("duration"):
@@ -1148,6 +1149,8 @@ def _auto_produce(pid: str, doc: Dict[str, Any], text: str, req: Dict[str, Any],
         d["brief"]["concept"] = new_concept
         if auto.get("enabled"):
             d["approval_mode"] = "auto"
+        if re.search(r"כתוביות", text):
+            d["brief"]["word_captions"] = True
     projects.mutate(pid, mut, "בריף מהפקודה להפקה אוטומטית", "producer")
     has_music = bool((doc.get("music") or {}).get("asset_id"))
     if doc["shots"] and not has_music:

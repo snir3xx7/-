@@ -531,6 +531,18 @@ def h_render_film(job, ctx):
     out = projects.assets_dir(pid, "exports") / f"film-v{doc['_version']}{suffix}-{n}.mp4"
     origins = tl.get("origin_summary") or {}
     label = "DEMO FOOTAGE" if origins.get("demo") else ""
+    caps = None
+    if (doc.get("brief") or {}).get("word_captions"):
+        from . import wordcaps
+        try:
+            caps = wordcaps.build(pid, doc, tl, log=ctx.log, cancel=ctx.cancelled)
+        except Exception as e:  # noqa: BLE001
+            caps = {"ok": False, "why": f"לא נוצרו כתוביות: התמלול נכשל ({str(e)[:160]})"}
+        if caps["ok"]:
+            tl = wordcaps.apply(tl, caps["items"])
+            ctx.log(f"כתוביות מילה־מילה: {caps['lines']} שורות, {caps['words']} מילים")
+        else:
+            ctx.log(caps["why"])
     r = editor.render(pid, doc, tl, out, aspect=aspect, preview=False, label=label, log=ctx.log,
                       cancel=ctx.cancelled, job_id=job["id"])
     ctx.log("בדיקת הקובץ המוגמר: פתיחה, פענוח מלא, משך, אודיו, סנכרון, קיום כל הקטעים")
@@ -548,7 +560,8 @@ def h_render_film(job, ctx):
         rv = review.film(pid, doc, out, log=ctx.log)
         ctx.log("בדיקה מול הבקשה: " + review.text_he(rv))
     exp = {"id": db.new_id("e_"), "kind": "film", "path": tools.rel(out), "duration": measured, "poster": tools.rel(post),
-           "review": rv,
+           "review": rv, "captions": caps and ({"ok": True, "lines": caps["lines"], "words": caps["words"]}
+                                                  if caps["ok"] else {"ok": False, "why": caps["why"]}),
            "aspect": aspect, "verification": ver, "origins": origins, "created": db.now(),
            "doc_version": doc["_version"], "srt": tools.rel(Path(r["srt"])) if r.get("srt") else None,
            "label_he": "סרט מוגמר" + (" — מבוסס נכסי דמו (לא וידאו של מודל)" if origins.get("demo") else "")}
@@ -556,6 +569,9 @@ def h_render_film(job, ctx):
     def mut(d):
         d.setdefault("exports", []).append(exp)
         d.setdefault("production", {})["delivery"] = exp
+        if caps and d.get("production"):
+            d["production"].setdefault("notes", []).append(
+                f"כתוביות מילה־מילה נצרבו: {caps['lines']} שורות" if caps["ok"] else caps["why"])
     projects.mutate(pid, mut, "רנדר סופי ומסירה", "agent:delivery")
     if ver["status"] != "pass":
         raise tools.ToolError("בדיקת הקובץ המוגמר נכשלה: " + "; ".join(
@@ -664,7 +680,8 @@ def _review_plan(pid: str, doc: Dict[str, Any]) -> None:
     if rv.get("performed") and not rv["ok"]:
         _mark(pid, "plan", "active", "סוכן הבקרה מצא בעיות — מתכנן מחדש לפי ההערות")
         fix = "; ".join(rv["problems"]) + (". " + rv["fix"] if rv.get("fix") else "")
-        orchestrator.plan(pid, {"intent": "plan", "raw": (doc["brief"].get("concept") or "") +
+        orchestrator.plan(pid, {"intent": "plan", "shots": len(projects.get(pid)["shots"]) or None,
+                                "raw": (doc["brief"].get("concept") or "") +
                                 "\nהערות מבקר הדרישות שחובה לתקן: " + fix,
                                 "from_music": bool((doc.get("music") or {}).get("analysis"))}, actor="producer")
         first = rv
@@ -903,10 +920,34 @@ def _advance(pid: str) -> None:
                 jobs.enqueue(pid, "analyze_audio", "ניתוח השיר", {"asset_id": music["asset_id"]})
             _mark(pid, "plan", "active", "מנתח את השיר לפני התכנון")
             return
+        rv = doc.get("reference_video") or {}
+        if rv.get("asset_id") and not rv.get("analysis") and not rv.get("failed"):
+            ref_jobs = [j for j in jobs.list_jobs(pid) if j["type"] == "analyze_reference"]
+            if any(j["status"] in ("queued", "running") for j in ref_jobs):
+                return _mark(pid, "plan", "active", "מנתח את סרטון ההשראה: קצב, מוזיקה ומראה")
+            if any(j["status"] in ("failed", "cancelled") for j in ref_jobs):
+                def mfail(d):
+                    d["reference_video"]["failed"] = True
+                    d["production"].setdefault("notes", []).append(
+                        "ניתוח סרטון ההשראה נכשל — ממשיך לפי הרעיון בלבד")
+                projects.mutate(pid, mfail, "ניתוח סרטון ההשראה נכשל", "producer")
+                return _advance(pid)
+            jobs.enqueue(pid, "analyze_reference", "ניתוח סרטון ההשראה", {"asset_id": rv["asset_id"]})
+            return _mark(pid, "plan", "active", "מנתח את סרטון ההשראה: קצב, מוזיקה ומראה")
         if not doc["shots"]:
-            from . import orchestrator
+            from . import orchestrator, reference
             music = (doc.get("music") or {}).get("analysis")
-            r = orchestrator.plan(pid, {"intent": "plan", "raw": doc["brief"].get("concept") or "",
+            raw = doc["brief"].get("concept") or ""
+            preq: Dict[str, Any] = {}
+            ran = (doc.get("reference_video") or {}).get("analysis")
+            if ran:
+                # keep the reference's pace: as many shots as it would cut in this length
+                preq["shots"] = reference.shots_for(doc["brief"].get("duration") or 10, ran["pacing"]["avg_shot"])
+                st = ran.get("style") or {}
+                raw += ("\nבסגנון של סרטון ההשראה (לא להעתיק את התוכן שלו): " +
+                        "; ".join(x for x in (st.get("style_he"), st.get("camera_he"), st.get("mood_he")) if x) +
+                        f". קצב: שוט בערך כל {ran['pacing']['avg_shot']:g} שניות.")
+            r = orchestrator.plan(pid, {"intent": "plan", "raw": raw, **preq,
                                         "from_music": bool(music)}, actor="producer")
             if not r["ok"]:
                 # a failed step (e.g. prompts that don't match their shots) stops here instead of rendering them

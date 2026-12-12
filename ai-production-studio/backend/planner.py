@@ -382,12 +382,13 @@ def build_prompt(doc: Dict[str, Any], shot: Dict[str, Any], profile_id: str = "g
         "motion": shot.get("camera_move", "") if prof["kind"] == "video" else "",
         "lighting": shot.get("lighting", ""),
         "color": shot.get("color_en") or "muted palette with warm highlights",
+        "style": (brief.get("style_ref_en") or "").strip().rstrip("."),
         "continuity": "consistent with previous shots" + ("; " + "; ".join(locked_words) if locked_words else ""),
     }
     if shot.get("lighting") == "Match lighting reference":
         parts["lighting"] = "lighting matching the reference image (direction, softness, color temperature)"
     order = ["theme", "subject", "action", "environment", "composition", "camera", "motion", "lighting", "color",
-             "continuity"]
+             "style", "continuity"]
     main = ". ".join(p for p in (parts[k] for k in order) if p) + "."
     conservative = f"{parts['composition']} of {parts['subject']}. {parts['action']}. {parts['lighting']}."
     cinematic = main + " Cinematic, 35mm lens, shallow depth of field, subtle film grain, natural motion blur."

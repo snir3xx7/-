@@ -16,7 +16,7 @@ from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTextResponse, RedirectResponse, Response
 from pydantic import BaseModel
 
-from . import (aistudio, approvals, bridge, builtin_wf, comfy, comfylaunch, config, db, editor, exports, jobs, llm, lookbook, ltx_adapter, media, mlx_adapter, moments, updater,
+from . import (aistudio, approvals, bridge, builtin_wf, comfy, comfylaunch, config, db, editor, exports, jobs, llm, lookbook, ltx_adapter, media, mlx_adapter, moments, reference, updater,
                orchestrator, pipeline, planner, projects, security, skills, speech, syscheck, tools, turbomlx)
 
 app = FastAPI(title="אולפן הפקה AI", docs_url=None, redoc_url=None, openapi_url=None)
@@ -589,6 +589,10 @@ async def upload(pid: str, file: UploadFile = File(...), role: str = Form("auto"
             doc["references"].append({"id": db.new_id("r_"), "asset_id": a["id"], "role": r_role if r_role in REF_ROLES
                                       else "style", "match": {}, "avoid": "", "notes": "", "shot_ids": [],
                                       "used_visually": False, "created": db.now()})
+        if kind == "video" and r_role == "reference":
+            # inspiration only: measured for pace and look, never cut into the film
+            a["origin"] = "reference"
+            doc["reference_video"] = {"asset_id": a["id"], "analysis": None}
         if kind == "audio" and r_role in ("song", "soundtrack"):
             doc["music"] = {**(doc.get("music") or {}), "asset_id": a["id"], "analysis": None,
                             "map": [], "kind": "song"}
@@ -1381,6 +1385,8 @@ def productions():
                               "ok": (film.get("verification") or {}).get("status") == "pass",
                               "review": review.text_he(film["review"]) if film.get("review") else None},
             "notes": (prod.get("notes") or [])[-6:],
+            "reference": ((doc.get("reference_video") or {}).get("analysis") or {}).get("keep_change"),
+            "captions": (doc.get("brief") or {}).get("word_captions"),
         })
     out.sort(key=lambda x: (not x["active"], -(x["updated"] or 0)))
     return out

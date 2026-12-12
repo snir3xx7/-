@@ -22,7 +22,10 @@ const ROLES: Record<string, [string, string][]> = {
     ["style", "סגנון ואווירה — צבעים ותאורה"],
   ],
   audio: [["song", "שיר / מוזיקה — הקליפ ייבנה לפי האורך והקצב"]],
-  video: [["footage", "חומר גלם — הסרט ייערך מהסרטונים שלך"]],
+  video: [
+    ["reference", "סרטון השראה — תעשה משהו כמוהו (אותו קצב ומראה, תוכן חדש)"],
+    ["footage", "חומר גלם — הסרט ייערך מהסרטונים שלך"],
+  ],
 };
 const KIND_ICON: Record<string, string> = { image: "🖼️", audio: "🎵", video: "🎥" };
 const kindOf = (f: File) =>
@@ -36,6 +39,7 @@ export default function AutoProduce({ projects, onChanged }: { projects: any[]; 
   const [aspect, setAspect] = useState("16:9");
   const [target, setTarget] = useState("new");
   const [atts, setAtts] = useState<Att[]>([]);
+  const [caps, setCaps] = useState(false);
   const [busy, setBusy] = useState("");
   const [over, setOver] = useState(false);
   const [listKey, setListKey] = useState(0);
@@ -54,7 +58,8 @@ export default function AutoProduce({ projects, onChanged }: { projects: any[]; 
     setAtts(next);
   };
   const hasSong = atts.some((a) => a.kind === "audio");
-  const hasFootage = atts.some((a) => a.kind === "video");
+  const hasFootage = atts.some((a) => a.kind === "video" && a.role === "footage");
+  const hasRef = atts.some((a) => a.kind === "video" && a.role === "reference");
 
   const start = async () => {
     const text = idea.trim();
@@ -83,7 +88,7 @@ export default function AutoProduce({ projects, onChanged }: { projects: any[]; 
       }
       setBusy("שולח למפיק…");
       const len = hasSong ? "קליפ באורך השיר" : `קליפ של ${dur} שניות`;
-      const cmd = `תפיק לי מאפס ${len} ב־${aspect}${text ? ` על ${text}` : ""}${hasFootage ? " מהחומר שהעליתי" : ""}`;
+      const cmd = `תפיק לי מאפס ${len} ב־${aspect}${text ? ` על ${text}` : ""}${hasFootage ? " מהחומר שהעליתי" : ""}${hasRef ? " בסגנון של סרטון ההשראה" : ""}${caps ? " עם כתוביות מילה־מילה" : ""}`;
       // planning runs inside this request and can take minutes; progress shows in the list below by itself
       api
         .post(`/api/projects/${p}/chat`, { text: cmd, asset_ids: ids })
@@ -132,7 +137,7 @@ export default function AutoProduce({ projects, onChanged }: { projects: any[]; 
         />
         <label className="step-lb">2. לצרף משהו? (לא חובה)</label>
         <div className="attach" onClick={() => fileIn.current?.click()} role="button" tabIndex={0}>
-          📎 גרור לכאן או לחץ כדי לצרף <b>תמונה</b> (דמות, מוצר, מקום, סגנון), <b>שיר או מוזיקה</b>, או <b>סרטונים שלך</b>
+          📎 גרור לכאן או לחץ כדי לצרף <b>תמונה</b> (דמות, מוצר, מקום, סגנון), <b>שיר או מוזיקה</b>, <b>סרטון שאתה אוהב</b> (נעשה משהו כמוהו), או <b>סרטונים שלך</b>
           <input
             ref={fileIn}
             type="file"
@@ -196,6 +201,13 @@ export default function AutoProduce({ projects, onChanged }: { projects: any[]; 
             </select>
           </label>
         </div>
+        <label className="row caps-opt">
+          <input type="checkbox" checked={caps} onChange={(e) => setCaps(e.target.checked)} disabled={!!busy} />
+          <span>
+            💬 כתוביות מילה־מילה (כמו בטיקטוק) — מהשיר או מהדיבור בסרט
+            <span className="hint"> · המילה שנשמעת עכשיו מודגשת בצהוב</span>
+          </span>
+        </label>
         <button className="go" onClick={start} disabled={!!busy || (!idea.trim() && !atts.length)}>
           {busy || "🎬 תפיק — מההתחלה ועד קובץ מוגמר"}
         </button>

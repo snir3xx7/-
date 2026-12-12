@@ -32,6 +32,10 @@ DEFAULTS = {"transcribe": True, "captions": True, "remove_silence": True, "remov
 def _candidates() -> List[Tuple[str, str]]:
     c = [(str(ROOT / ".venv-speech" / "bin" / "python"), "מנוע התמלול של האולפן"),
          (os.path.expanduser("~/Library/Application Support/Ono/v2/venv/bin/python"), "מנוע התמלול של Uno")]
+    for base in ("~/miniconda3", "~/miniforge3", "~/anaconda3"):  # a conda base that already has whisper
+        b = os.path.expanduser(base + "/bin/python3")
+        if os.path.exists(b):
+            c.append((b, "Python של conda (קיים)"))
     for pat in ("~/.local/pipx/venvs/*/bin/python", "~/miniforge3/envs/*/bin/python", "~/miniconda3/envs/*/bin/python",
                 "~/anaconda3/envs/*/bin/python", "~/.venv/bin/python", "~/mlx/.venv/bin/python"):
         for p in glob.glob(os.path.expanduser(pat)):
@@ -84,10 +88,32 @@ def engines() -> List[Dict[str, Any]]:
     return res
 
 
+def auto_pick() -> Optional[Dict[str, Any]]:
+    """Nothing chosen yet: use a transcription engine that is already installed together with a model already
+    on disk (MLX first on a Mac). Nothing is installed or downloaded; the choice is saved and logged."""
+    best = None
+    for e in engines():
+        if e["models"] and (best is None or (e["engine"] == "mlx" and best["engine"] != "mlx")):
+            best = e
+    if not best:
+        return None
+    m = best["models"][0]
+    s = {"python": best["python"], "engine": best["engine"], "model": m["path"], "label": best["label"],
+         "model_label": m["label"], "language": "he", "auto": True}
+    config.save_settings({"speech": s})
+    security.audit("producer", "speech.autoselect", best["python"], {"engine": best["engine"], "model": m["path"]})
+    return s
+
+
 def selected() -> Optional[Dict[str, Any]]:
     s = config.load_settings().get("speech") or {}
     if not s.get("python") or not s.get("model"):
-        return None
+        if s.get("disabled"):
+            return None
+        try:
+            return auto_pick()
+        except Exception:  # noqa: BLE001
+            return None
     if not os.path.exists(s["python"]):
         return None
     return s
@@ -110,7 +136,9 @@ def is_runner_call(args: List[str]) -> bool:
 
 # ---------------------------------------------------------------- transcription
 
-def transcribe(pid: str, asset: Dict[str, Any], log=None, cancel=None, job_id=None) -> Dict[str, Any]:
+def transcribe(pid: str, asset: Dict[str, Any], log=None, cancel=None, job_id=None,
+               lang: Optional[str] = None) -> Dict[str, Any]:
+    """lang None: the language chosen in settings (Hebrew by default); "auto": the engine detects it (songs)."""
     s = selected()
     if not s:
         raise tools.ToolError("אין מנוע תמלול מוגדר (מסך חיבורים ← תמלול דיבור)", "not_configured")
@@ -118,7 +146,7 @@ def transcribe(pid: str, asset: Dict[str, Any], log=None, cancel=None, job_id=No
     d = projects.assets_dir(pid, "analysis") / "speech"
     d.mkdir(parents=True, exist_ok=True)
     wav = d / f"{asset['id']}-16k.wav"
-    out = d / f"{asset['id']}-words.json"
+    out = d / (f"{asset['id']}-words.json" if lang is None else f"{asset['id']}-words-{lang}.json")
     if out.exists():
         return json.loads(out.read_text("utf-8"))
     rc, _, err = tools.run([tools.ffmpeg(), "-y", "-v", "error", "-i", str(src), "-vn", "-ac", "1", "-ar", "16000",
@@ -127,7 +155,7 @@ def transcribe(pid: str, asset: Dict[str, Any], log=None, cancel=None, job_id=No
         raise tools.ToolError("חילוץ הקול נכשל: " + err[-300:], "decode_error")
     dur = float((asset.get("meta") or {}).get("duration") or 60)
     t0 = time.time()
-    rc, so, se = tools.run([s["python"], str(RUNNER), str(wav), str(out), s["model"], s.get("language") or "he",
+    rc, so, se = tools.run([s["python"], str(RUNNER), str(wav), str(out), s["model"], ("" if lang == "auto" else lang) if lang is not None else (s.get("language") or "he"),
                             s.get("engine") or "faster"], timeout=max(300, dur * 4 + 120), log=log,
                            cancel_check=cancel, actor="agent:transcriber", job_id=job_id)
     if rc != 0 or not out.exists():

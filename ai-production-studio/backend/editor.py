@@ -237,7 +237,8 @@ def write_ass(items: List[Dict[str, Any]], path: Path, W: int, H: int) -> None:
     for it in sorted(items, key=lambda x: x["start"]):
         st = "Title" if it.get("kind") == "title" else ("Short" if it.get("style") == "short" else "Caption")
         fade = {"Title": "{\\fad(500,500)}", "Short": "", "Caption": "{\\fad(150,150)}"}[st]
-        ev.append(f"Dialogue: 0,{ts(it['start'])},{ts(it['end'])},{st},,0,0,0,,{fade}{clean(it['text'])}")
+        body = it["rich"] if it.get("rich") else clean(it["text"])  # rich: word captions, already escaped
+        ev.append(f"Dialogue: 0,{ts(it['start'])},{ts(it['end'])},{st},,0,0,0,,{fade}{body}")
     path.write_text("\n".join(head + ev) + "\n", "utf-8")
 
 
@@ -529,7 +530,7 @@ def write_srt(items: List[Dict[str, Any]], path: Path) -> None:
         ms = int(round(t * 1000))
         return f"{ms // 3600000:02d}:{ms // 60000 % 60:02d}:{ms // 1000 % 60:02d},{ms % 1000:03d}"
     lines = []
-    for i, it in enumerate(sorted(items, key=lambda x: x["start"]), 1):
+    for i, it in enumerate(sorted((x for x in items if x.get("srt") is not False), key=lambda x: x["start"]), 1):
         lines += [str(i), f"{ts(it['start'])} --> {ts(it['end'])}", it["text"], ""]
     path.write_text("\n".join(lines), "utf-8")
 

@@ -812,7 +812,8 @@ class StudioTests(unittest.TestCase):
     def test_12_talking_short(self):
         c = self.c
         info = c.get("/api/speech")
-        self.assertFalse(info["status"]["ready"])
+        # nothing was chosen: the engine already installed (with a model on disk) is picked by itself
+        self.assertTrue(info["status"]["ready"] and info["status"].get("auto"), info["status"])
         eng = next(e for e in info["engines"] if e["python"] == os.environ["STUDIO_SPEECH_PYTHON"])
         self.assertEqual(eng["engine"], "faster")
         self.assertEqual(eng["version"], "1.1.1")
@@ -1008,6 +1009,53 @@ class StudioTests(unittest.TestCase):
                 "enabled": True, "unlimited": True, "max_shots": 50, "max_minutes": 120, "max_gb": 20}})
         note("one Hebrew command → plan → takes + QC → edit → mix → verified film with no clicks, inside the user's "
              "standing limits; over the limit it stops and asks", True, "DEMO engine (labelled), not a real video model")
+
+    def test_18_like_this_video_with_word_captions(self):
+        c = self.c
+        c.patch("/api/settings", {"video_engine": "demo", "automation": {"enabled": True, "unlimited": True}})
+        pid = c.post("/api/projects", {"name": "כמו הסרטון"})["id"]
+        c.patch(f"/api/projects/{pid}", {"section": "brief", "value": {"resolution": "320x180"}})
+        ref = c.upload(pid, str(self.inputs / "footage.mp4"), "reference")
+        c.upload(pid, str(self.inputs / "song.mp3"), "song")
+        doc = c.get(f"/api/projects/{pid}")
+        a = next(x for x in doc["assets"] if x["id"] == ref["asset_id"])
+        self.assertEqual(a["origin"], "reference")  # inspiration, never cut into the film
+        self.assertEqual(doc["reference_video"]["asset_id"], a["id"])
+        try:
+            r = c.post(f"/api/projects/{pid}/chat", {"text": "תפיק לי מאפס קליפ באורך השיר ב־16:9 על שקיעה בים "
+                                                             "בסגנון של סרטון ההשראה עם כתוביות מילה־מילה"})
+            self.assertEqual(r["meta"]["intent"], "auto_produce", r)
+
+            def delivered():
+                p = c.get(f"/api/projects/{pid}")["production"]
+                if p.get("halted"):
+                    raise AssertionError("halted: " + p["halted"])
+                return p if p.get("stage") == "delivered" else None
+            prod = wait_until(delivered, 600, 1.5, "delivered with reference + captions")
+            doc = c.get(f"/api/projects/{pid}")
+            self.assertNotIn("כתוביות", doc["brief"]["concept"])
+            self.assertTrue(doc["brief"]["word_captions"])
+            an = doc["reference_video"]["analysis"]
+            self.assertEqual(an["pacing"]["shots"], 2)  # the reference cuts once, at 3 s
+            self.assertAlmostEqual(an["pacing"]["avg_shot"], 3.0, delta=0.3)
+            self.assertTrue(any(k.startswith("קצב") for k in an["keep_change"]["keep"]))
+            self.assertFalse(any(cl["asset_id"] == a["id"] for cl in doc["timeline"]["video"]))
+            caps = prod["delivery"]["captions"]
+            self.assertTrue(caps["ok"], caps)
+            self.assertGreaterEqual(caps["lines"], 3)
+            film = DATA / prod["delivery"]["path"]
+            ass = film.with_name(film.stem + "_text.ass").read_text("utf-8")
+            self.assertIn("\\c&H0000E5FF&", ass)  # the word being heard, in yellow
+            self.assertIn("היום", ass)
+            srt = film.with_suffix(".srt").read_text("utf-8")
+            self.assertIn("היום אני אראה", srt)  # the .srt has whole lines, not one per word
+            card = next(x for x in c.get("/api/productions") if x["id"] == pid)
+            self.assertTrue(card["reference"]["keep"])
+        finally:
+            c.patch("/api/settings", {"video_engine": "auto"})
+        note("'like this video': pace measured from the reference (shots, cut length) and used for the plan, the "
+             "reference never cut into the film; word-by-word captions transcribed locally and burned with the "
+             "current word highlighted, whole lines in the .srt", True, "fake transcription engine (test double)")
 
     # ------------------------------------------------------------------ visual look (pre-production pictures)
     def test_14_lookbook(self):
