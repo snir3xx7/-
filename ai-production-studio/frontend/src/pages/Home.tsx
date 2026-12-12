@@ -2,6 +2,7 @@ import React, { useEffect, useState } from "react";
 import { api, when } from "../api";
 import Chat from "../Chat";
 import { run } from "../ui";
+import AutoProduce from "./AutoProduce";
 
 export const currentPid = () => localStorage.getItem("pid") || "";
 export const setCurrentPid = (p: string) => localStorage.setItem("pid", p);
@@ -42,6 +43,9 @@ export default function Home({ session }: { session: any }) {
     await run(api.post("/api/demo/assets", { project_id: p.id, kind: "song", duration: 24 }), "נוסף אות בדיקה סינתטי של 24 ש׳");
   };
   return (
+    <>
+    <AutoProduce projects={projects} onChanged={load} />
+    <h3 className="section-title">צ׳אט מפיק ופרויקטים — לשליטה ידנית</h3>
     <div className="grid2" style={{ gridTemplateColumns: "300px 1fr" }}>
       <div className="col">
         <div className="panel">
@@ -111,7 +115,7 @@ export default function Home({ session }: { session: any }) {
           </p>
         </div>
       </div>
-      <div style={{ height: "calc(100vh - 110px)" }}>
+      <div style={{ height: "75vh", minHeight: 480 }}>
         {pid ? (
           <Chat pid={pid} llm={session.llm} onChanged={load} />
         ) : (
@@ -119,5 +123,6 @@ export default function Home({ session }: { session: any }) {
         )}
       </div>
     </div>
+    </>
   );
 }

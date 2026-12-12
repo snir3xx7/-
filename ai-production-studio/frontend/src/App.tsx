@@ -62,7 +62,7 @@ export default function App() {
     <div className="app">
       <header className="topbar">
         <span className="brand">🎬 אולפן הפקה AI</span>
-        {nav("home", "צ׳אט מפיק")}
+        {nav("home", "🎬 הפקה אוטומטית")}
         {nav("p", "פרויקט")}
         {nav("status", "מצב הפקה")}
         {nav("connections", "חיבורים")}

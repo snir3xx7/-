@@ -26,6 +26,24 @@ FFMPEG8 = """Filters:
 
 
 class Units(unittest.TestCase):
+    def test_new_idea_forgets_the_old_cast_and_look(self):
+        # seen on the Mac: "produce from scratch" a coffee clip in the beach project kept the beach woman,
+        # her pictures and the beach start frames
+        d = {"characters": [{"id": "c1", "name": "האישה", "source": "agent:director"},
+                            {"id": "c9", "name": "שלי", "source": "user"}],
+             "continuity": [{"id": "k1", "text": "שקיעה"}, {"id": "k2", "text": "נעול", "locked": True}],
+             "lookbook": [{"id": "L1", "kind": "character", "approved": True},
+                          {"id": "L2", "kind": "frame", "approved": True, "approved_auto": True},
+                          {"id": "L3", "kind": "prop", "edited": True}],
+             "shots": [{"id": "S01", "start_frame": "a_beach", "character_ids": ["c1"]},
+                       {"id": "S02", "start_frame": "a_mine", "character_ids": ["c9"], "locked": True}]}
+        orchestrator._forget_old_idea(d)
+        self.assertEqual([c["id"] for c in d["characters"]], ["c9"])
+        self.assertEqual([k["id"] for k in d["continuity"]], ["k2"])
+        self.assertEqual([i["id"] for i in d["lookbook"]], ["L3"])
+        self.assertEqual(d["shots"][0], {"id": "S01", "start_frame": None, "character_ids": []})
+        self.assertEqual(d["shots"][1]["start_frame"], "a_mine")
+
     def test_ffmpeg_filters_both_formats(self):
         for out in (FFMPEG7, FFMPEG8):
             tools._filters_cache = None

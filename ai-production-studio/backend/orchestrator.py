@@ -1090,6 +1090,19 @@ def _pick_engine(doc: Dict[str, Any]) -> Tuple[str, str]:
     return "", "לא מצאתי מנוע יצירה מחובר: " + ", ".join(reasons) + "."
 
 
+def _forget_old_idea(d: Dict[str, Any]) -> None:
+    """A new idea "from scratch" in an existing project: the cast, look cards and start frames of the old idea
+    must not leak into it (a beach woman in a coffee clip). What the user wrote or locked stays; pictures stay
+    in the project's assets."""
+    d["characters"] = [c for c in d.get("characters") or [] if c.get("source") == "user" or c.get("locked")]
+    d["continuity"] = [k for k in d.get("continuity") or [] if k.get("locked")]
+    d["lookbook"] = [i for i in d.get("lookbook") or [] if i.get("edited")]
+    for s in d.get("shots") or []:
+        if not s.get("locked"):
+            s["start_frame"] = None
+            s["character_ids"] = []
+
+
 def _auto_produce(pid: str, doc: Dict[str, Any], text: str, req: Dict[str, Any], meta: Dict[str, Any]) -> str:
     """One command → plan → generate → QC → edit → mix → verified file. Stops only where the rules say it must."""
     from . import pipeline
@@ -1119,6 +1132,8 @@ def _auto_produce(pid: str, doc: Dict[str, Any], text: str, req: Dict[str, Any],
         new_concept = idea[:2000] or d["brief"].get("concept") or text
         if new_concept != d["brief"].get("concept"):
             d["brief"].pop("concept_en", None)  # the English subject belongs to the old idea
+            if d["brief"].get("concept"):
+                _forget_old_idea(d)
         d["brief"]["concept"] = new_concept
         if auto.get("enabled"):
             d["approval_mode"] = "auto"
