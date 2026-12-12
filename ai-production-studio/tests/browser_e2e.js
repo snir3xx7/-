@@ -74,6 +74,36 @@ async function chat(page, text, expect) {
     await bare.close();
 
     await page.goto(launch);
+    // --- simple screen: one box, attachments, my productions with progress, estimate and cancel
+    await page.getByText("מה נפיק היום?").waitFor();
+    ok("simple screen hides the advanced tools", !(await page.getByText("פרויקטי דמו").isVisible().catch(() => false)));
+    await shot("00-simple");
+    const setEngine = (e) => page.evaluate((v) => fetch("/api/settings", { method: "PATCH",
+      headers: { "Content-Type": "application/json" }, body: JSON.stringify({ video_engine: v }) }), e);
+    await setEngine("demo");
+    await page.fill(".hero-input", "ספל קפה חם על שולחן עץ ליד חלון, אור בוקר");
+    await page.setInputFiles('.attach input[type="file"]', path.join(INPUTS, "object_ref.png"));
+    await page.getByText("object_ref.png").waitFor();
+    await page.locator(".att select").selectOption("object");
+    await page.click("button.go");
+    await page.locator(".prod-card").first().waitFor({ timeout: 60000 });
+    await page.locator(".prod-card .pill.k-ok").first().waitFor({ timeout: 300000 });
+    await shot("00b-delivered");
+    ok("one box + attached picture → delivered film on the simple screen",
+      await page.locator(".prod-card video").first().isVisible());
+    await page.fill(".hero-input", "שקיעה על הים, גלים רגועים");
+    await page.locator(".hero-opts select").first().selectOption("60");
+    await page.click("button.go");
+    const cancelBtn = page.getByRole("button", { name: "⏹ בטל הפקה" }).first();
+    await cancelBtn.waitFor({ timeout: 60000 });
+    ok("a running production shows an estimate", await page.locator(".prod-card .eta").first().isVisible().catch(() => false)
+      || await page.locator(".prod-card .now").first().isVisible());
+    await cancelBtn.click();
+    await page.locator(".prod-card .pill.k-off", { hasText: "בוטל" }).first().waitFor({ timeout: 60000 });
+    ok("cancel stops a running production", true);
+    await setEngine("auto");
+    await page.evaluate(() => localStorage.setItem("advanced", "1"));
+    await page.reload();
     await page.getByText("פרויקטי דמו").waitFor();
     await shot("01-home");
 
@@ -82,7 +112,7 @@ async function chat(page, text, expect) {
     await page.getByText("נוספו שתי תמונות דמו").waitFor({ timeout: 30000 });
     // also upload a real image through the UI file input with an explicit role
     await page.getByLabel("סוג הקובץ").first().selectOption("lighting");
-    await page.locator('input[type="file"]').first().setInputFiles(path.join(INPUTS, "lighting_ref.jpg"));
+    await page.locator('.chat input[type="file"]').first().setInputFiles(path.join(INPUTS, "lighting_ref.jpg"));
     // a file dropped in the chat is routed by the producer to the matching agent
     await page.locator(".msg.producer").filter({ hasText: "מחלקת הרפרנסים" }).last().waitFor({ timeout: 30000 });
     ok("chat upload routed to the reference agent", true);

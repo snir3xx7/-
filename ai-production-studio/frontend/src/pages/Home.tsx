@@ -7,7 +7,7 @@ import AutoProduce from "./AutoProduce";
 export const currentPid = () => localStorage.getItem("pid") || "";
 export const setCurrentPid = (p: string) => localStorage.setItem("pid", p);
 
-export default function Home({ session }: { session: any }) {
+export default function Home({ session, advanced }: { session: any; advanced?: boolean }) {
   const [projects, setProjects] = useState<any[]>([]);
   const [pid, setPid] = useState(currentPid());
   const [name, setName] = useState("");
@@ -45,7 +45,8 @@ export default function Home({ session }: { session: any }) {
   return (
     <>
     <AutoProduce projects={projects} onChanged={load} />
-    <h3 className="section-title">צ׳אט מפיק ופרויקטים — לשליטה ידנית</h3>
+    {advanced && (<>
+    <h3 className="section-title">מצב מתקדם: צ׳אט מפיק ופרויקטים — שליטה ידנית בכל שלב</h3>
     <div className="grid2" style={{ gridTemplateColumns: "300px 1fr" }}>
       <div className="col">
         <div className="panel">
@@ -123,6 +124,7 @@ export default function Home({ session }: { session: any }) {
         )}
       </div>
     </div>
+    </>)}
     </>
   );
 }

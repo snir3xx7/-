@@ -8,7 +8,7 @@ from pathlib import Path
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from backend import builtin_wf, comfy, lookbook, media, orchestrator, tools  # noqa: E402
+from backend import builtin_wf, comfy, lookbook, media, orchestrator, review, tools  # noqa: E402
 
 FFMPEG7 = """Filters:
   T.. = Timeline support
@@ -26,6 +26,15 @@ FFMPEG8 = """Filters:
 
 
 class Units(unittest.TestCase):
+    def test_reviewer_never_passes_what_it_did_not_like(self):
+        self.assertFalse(review._clean({"ok": True, "score": 4})["ok"])  # a low score is not a pass
+        self.assertFalse(review._clean({"problems": ["אישה שלא ביקשו"]})["ok"])
+        self.assertTrue(review._clean({"ok": True, "score": 8.5, "problems": []})["ok"])
+        r = review._clean({"ok": "yes", "score": "abc", "problems": "סטייה מהנושא"})
+        self.assertEqual(r["problems"], ["סטייה מהנושא"])
+        self.assertIsNone(r["score"])
+        self.assertIn("לא בוצעה", review.text_he({"performed": False, "why": "הבדיקה לא בוצעה"}))
+
     def test_new_idea_forgets_the_old_cast_and_look(self):
         # seen on the Mac: "produce from scratch" a coffee clip in the beach project kept the beach woman,
         # her pictures and the beach start frames

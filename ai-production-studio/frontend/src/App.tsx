@@ -9,6 +9,7 @@ import Agents from "./pages/Agents";
 import Skills from "./pages/Skills";
 import Settings from "./pages/Settings";
 import Audit from "./pages/Audit";
+import ProductionsPage from "./pages/Productions";
 
 function useHash() {
   const [h, setH] = useState(location.hash || "#/home");
@@ -26,6 +27,7 @@ export default function App() {
   const hash = useHash();
   const [session, setSession] = useState<any>(null);
   const [authErr, setAuthErr] = useState("");
+  const [adv, setAdv] = useState(!!localStorage.getItem("advanced"));
   useEffect(() => {
     api
       .get("/api/session")
@@ -50,7 +52,7 @@ export default function App() {
   if (!session) return <div className="main">טוען…</div>;
   const parts = hash.replace(/^#\//, "").split("/");
   if (parts[0] === "p" && !parts[1]) parts[1] = localStorage.getItem("pid") || "";
-  const known = ["home", "p", "status", "connections", "agents", "skills", "settings", "audit"];
+  const known = ["home", "my", "p", "status", "connections", "agents", "skills", "settings", "audit"];
   // unknown route, or a project route with no project yet → home screen
   const page = known.includes(parts[0]) && !(parts[0] === "p" && !parts[1]) ? parts[0] : "home";
   const nav = (id: string, label: string) => (
@@ -62,14 +64,30 @@ export default function App() {
     <div className="app">
       <header className="topbar">
         <span className="brand">🎬 אולפן הפקה AI</span>
-        {nav("home", "🎬 הפקה אוטומטית")}
-        {nav("p", "פרויקט")}
-        {nav("status", "מצב הפקה")}
-        {nav("connections", "חיבורים")}
-        {nav("agents", "סוכנים")}
-        {nav("skills", "סקילים")}
-        {nav("settings", "הגדרות")}
-        {nav("audit", "יומן")}
+        {nav("home", "🎬 יצירה")}
+        {nav("my", "📂 ההפקות שלי")}
+        {nav("settings", "⚙️ הגדרות")}
+        {adv && (
+          <>
+            <span className="nav-sep" />
+            {nav("p", "פרויקט")}
+            {nav("status", "מצב הפקה")}
+            {nav("connections", "חיבורים")}
+            {nav("agents", "סוכנים")}
+            {nav("skills", "סקילים")}
+            {nav("audit", "יומן")}
+          </>
+        )}
+        <button
+          className={`small adv-toggle ${adv ? "on" : ""}`}
+          title="מצב מתקדם: עריכה ידנית של כל שלב, חיבורים, סוכנים ויומן"
+          onClick={() => {
+            localStorage.setItem("advanced", adv ? "" : "1");
+            setAdv(!adv);
+          }}
+        >
+          {adv ? "🔧 מצב מתקדם: פועל" : "🔧 מצב מתקדם"}
+        </button>
         <span className="spacer" />
         <span className="muted" title="השרת מאזין רק למחשב הזה">
           127.0.0.1 · {session.llm?.available ? `מודל: ${session.llm.model}` : "ללא מודל שיחה"}
@@ -86,7 +104,8 @@ export default function App() {
         </button>
       </header>
       <main className="main">
-        {page === "home" && <Home session={session} />}
+        {page === "home" && <Home session={session} advanced={adv} />}
+        {page === "my" && <ProductionsPage />}
         {page === "p" && <ProjectPage pid={parts[1]} tab={parts[2] || "brief"} />}
         {page === "status" && <StatusPage />}
         {page === "connections" && <Connections />}

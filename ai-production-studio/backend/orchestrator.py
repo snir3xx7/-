@@ -1112,9 +1112,13 @@ def _auto_produce(pid: str, doc: Dict[str, Any], text: str, req: Dict[str, Any],
     if (doc.get("production") or {}).get("active"):
         return "כבר יש הפקה פעילה בפרויקט הזה.\n" + producer.status_reply(pid)
     why_not = ""
-    if engine == "auto":
+    # "edit it from the videos I uploaded": the film is cut from the user's own footage, no generation
+    if re.search(r"מהחומר שהעליתי|מהסרטונים שלי|מהסרטונים שהעליתי|מהווידאו שלי", text) and any(
+            a["type"] == "video" and a.get("origin") == "upload" for a in doc["assets"]):
+        engine = "footage"
+    elif engine == "auto":
         engine, why_not = _pick_engine(doc)
-    if engine not in pipeline.ENGINES or engine == "footage":
+    if engine not in pipeline.ENGINES or (engine == "footage" and st.get("video_engine") == "footage"):
         for k, e in pipeline.ENGINES.items():
             if k != "footage":
                 meta["actions"].append({"kind": "produce", "engine": k, "label": e["label"], "note": e["proves_he"]})

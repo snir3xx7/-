@@ -1304,6 +1304,49 @@ def produce_stop(pid: str):
     return projects.get(pid)["production"]
 
 
+@app.post("/api/projects/{pid}/produce/cancel")
+def produce_cancel(pid: str):
+    projects.get(pid)
+    pipeline.cancel(pid)
+    return projects.get(pid)["production"]
+
+
+@app.get("/api/productions")
+def productions():
+    """The simple screen's list: every automatic or full production, newest first, with progress and an estimate."""
+    from . import review
+    out = []
+    for p in projects.list_all():
+        doc = projects.get(p["id"])
+        prod = doc.get("production") or {}
+        if not prod.get("steps"):
+            continue
+        js = jobs.list_jobs(p["id"])
+        steps = prod["steps"]
+        done = len([s for s in steps if s.get("status") == "done"])
+        cur = next((s for s in steps if s.get("key") == prod.get("stage")), {})
+        film = next((e for e in reversed(doc.get("exports") or []) if e.get("kind") == "film"), None)
+        shots = doc.get("shots") or []
+        out.append({
+            "id": p["id"], "name": p["name"], "idea": (doc.get("brief") or {}).get("concept") or "",
+            "stage": prod.get("stage"), "active": bool(prod.get("active")), "halted": prod.get("halted"),
+            "cancelled": bool(prod.get("cancelled")), "delivered": prod.get("stage") == "delivered",
+            "step_label": cur.get("label"), "step_detail": cur.get("detail"),
+            "percent": round(100 * done / max(1, len(steps))),
+            "shots": len(shots), "shots_done": len([s for s in shots if s.get("selected_take")]),
+            "running": [{"id": j["id"], "title": j["title"], "started": j["started"]} for j in js if j["status"] == "running"],
+            "queued": len([j for j in js if j["status"] == "queued"]),
+            "eta": pipeline.eta(p["id"], doc), "started": prod.get("started"), "updated": p.get("updated"),
+            "plan_review": review.text_he(prod["plan_review"]) if prod.get("plan_review") else None,
+            "film": film and {"path": film["path"], "poster": film.get("poster"), "duration": film.get("duration"),
+                              "ok": (film.get("verification") or {}).get("status") == "pass",
+                              "review": review.text_he(film["review"]) if film.get("review") else None},
+            "notes": (prod.get("notes") or [])[-6:],
+        })
+    out.sort(key=lambda x: (not x["active"], -(x["updated"] or 0)))
+    return out
+
+
 @app.post("/api/projects/{pid}/produce/resume")
 def produce_resume(pid: str):
     pipeline.resume(pid)

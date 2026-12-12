@@ -303,10 +303,13 @@ def h_qc(job, ctx):
                 fp = projects.assets_dir(pid, "analysis") / f"qc_{take['id']}_{k}.jpg"
                 media.frame_at(path, (tech["meta"]["duration"] or 1) * frac, fp, 512)
                 frames.append(fp)
+            idea = doc["brief"].get("concept_en") or doc["brief"].get("concept") or ""
             ans = llm.chat_json("You are a strict video QC reviewer. Answer JSON {action_ok:bool, "
                                 "character_match:bool, artifacts:[string], notes:string}.",
-                                f"Shot spec: {shot.get('action_en')}; {shot.get('frame_size')}; "
-                                f"{shot.get('camera_move')}. Frames at 20/50/80%.", images=frames, actor="qc")
+                                f"Clip idea: {idea}. Shot spec: {shot.get('action_en')}; {shot.get('frame_size')}; "
+                                f"{shot.get('camera_move')}. Frames at 20/50/80%.", images=frames, actor="qc",
+                                # the small vision model is enough here and is far faster than the main model
+                                model=(llm_s.get("qc_vision_model") or "").strip() or None)
             vis_status = "pass" if ans.get("action_ok") and ans.get("character_match") and not ans.get(
                 "artifacts") else "needs_review"
             vis_note = f"מודל חזותי (3 פריימים מדוגמים): {ans}"
@@ -539,7 +542,13 @@ def h_render_film(job, ctx):
         measured = round(float(media.probe(out).get("duration") or 0), 2) or None
     except Exception:  # noqa: BLE001
         measured = None
+    rv = None
+    if ver["status"] == "pass" and (doc.get("production") or {}).get("active"):
+        from . import review
+        rv = review.film(pid, doc, out, log=ctx.log)
+        ctx.log("בדיקה מול הבקשה: " + review.text_he(rv))
     exp = {"id": db.new_id("e_"), "kind": "film", "path": tools.rel(out), "duration": measured, "poster": tools.rel(post),
+           "review": rv,
            "aspect": aspect, "verification": ver, "origins": origins, "created": db.now(),
            "doc_version": doc["_version"], "srt": tools.rel(Path(r["srt"])) if r.get("srt") else None,
            "label_he": "סרט מוגמר" + (" — מבוסס נכסי דמו (לא וידאו של מודל)" if origins.get("demo") else "")}
@@ -644,6 +653,110 @@ def start(pid: str, engine: str, opts: Dict[str, Any]) -> Dict[str, Any]:
 
 
 ACTIVE = ("queued", "running", "held", "blocked")
+
+
+def _review_plan(pid: str, doc: Dict[str, Any]) -> None:
+    """The requirements reviewer checks the plan against the request; a plan that misses is made once more with
+    its notes. Never stops the run: what it found goes into the production notes and the delivery report."""
+    from . import orchestrator, review
+    _mark(pid, "plan", "active", "סוכן בקרה בודק את התוכנית מול הבקשה שלך")
+    rv = review.plan(projects.get(pid))
+    if rv.get("performed") and not rv["ok"]:
+        _mark(pid, "plan", "active", "סוכן הבקרה מצא בעיות — מתכנן מחדש לפי ההערות")
+        fix = "; ".join(rv["problems"]) + (". " + rv["fix"] if rv.get("fix") else "")
+        orchestrator.plan(pid, {"intent": "plan", "raw": (doc["brief"].get("concept") or "") +
+                                "\nהערות מבקר הדרישות שחובה לתקן: " + fix,
+                                "from_music": bool((doc.get("music") or {}).get("analysis"))}, actor="producer")
+        first = rv
+        rv = review.plan(projects.get(pid))
+        rv["first"] = first
+
+    def mut(d):
+        d["production"]["plan_review"] = rv
+        d["production"].setdefault("notes", []).append("בדיקת התוכנית מול הבקשה: " + review.text_he(rv) +
+                                                        (" (אחרי תכנון מחדש)" if rv.get("first") else ""))
+    projects.mutate(pid, mut, "בדיקת התוכנית מול הבקשה", "agent:reviewer")
+
+
+def cancel(pid: str) -> None:
+    """Cancel a production for good: nothing new starts, queued work is dropped and the running render is
+    stopped (ComfyUI is interrupted). Files made so far stay in the project."""
+    stop(pid)
+    for j in jobs.list_jobs(pid):
+        if j["status"] == "running":
+            jobs.cancel(j["id"])
+
+    def mut(d):
+        pr = d.setdefault("production", {})
+        pr["active"] = False
+        pr["cancelled"] = db.now()
+        pr["stage_note"] = "בוטל על ידי המשתמש"
+        if pr.get("steps") and pr.get("stage"):
+            _set_step(d, pr["stage"], "failed", "בוטל על ידי המשתמש")
+    projects.mutate(pid, mut, "ביטול הפקה", "user")
+    security.audit("user", "production.cancel", pid)
+
+
+# ---------------------------------------------------------------- time estimate for a whole production
+
+def _median(xs: List[float]) -> Optional[float]:
+    xs = sorted(x for x in xs if x and x > 0)
+    return xs[len(xs) // 2] if xs else None
+
+
+GUESS = {"render_take": 600.0, "qc_take": 120.0, "look_image": 150.0, "render_preview": 60.0, "render_film": 90.0,
+         "plan": 300.0}
+
+
+def _rates(engine: str) -> Dict[str, Any]:
+    """Median seconds of finished work on this computer (all projects), per kind; a guess where never measured."""
+    done = [j for j in jobs.list_jobs(None, limit=3000) if j["status"] == "succeeded" and j.get("started")
+            and j.get("finished")]
+    out: Dict[str, Any] = {}
+    for kind in ("render_take", "qc_take", "look_image", "render_preview", "render_film"):
+        xs = [j["finished"] - j["started"] for j in done if j["type"] == kind
+              and (kind != "render_take" or (j.get("params") or {}).get("engine") == engine)]
+        m = _median(xs[-30:])
+        out[kind] = (m, True) if m else (GUESS[kind], False)
+    return out
+
+
+def eta(pid: str, doc: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    doc = doc or projects.get(pid)
+    prod = doc.get("production") or {}
+    if not prod.get("active"):
+        return {"sec": 0, "measured": True}
+    r = _rates(prod.get("engine") or "")
+    stage = prod.get("stage")
+    order = [k for k, _ in STEPS]
+    at = order.index(stage) if stage in order else 0
+    n_shots = len(doc.get("shots") or []) or 5
+    todo_shots = len([s for s in doc.get("shots") or [] if not _usable(doc, s)]) if doc.get("shots") else n_shots
+    parts: List[tuple] = []
+    if at <= order.index("plan"):
+        parts.append(("plan", 1))
+    if at <= order.index("look") and prod.get("engine") != "footage":
+        look = doc.get("lookbook") or []
+        missing = len([i for i in look if not i.get("images")]) if look else n_shots + 3
+        parts.append(("look_image", missing))
+    if at <= order.index("rendering") and prod.get("engine") != "footage":
+        parts += [("render_take", todo_shots), ("qc_take", todo_shots)]
+    if at <= order.index("edit"):
+        parts.append(("render_preview", 1))
+    if at <= order.index("final"):
+        parts.append(("render_film", 1))
+    sec, measured = 0.0, True
+    for kind, n in parts:
+        v, m = (GUESS["plan"], False) if kind == "plan" else r[kind]
+        sec += v * n
+        measured = measured and m
+    # what the running job already did comes off the total
+    for j in jobs.list_jobs(pid):
+        if j["status"] == "running" and j.get("started"):
+            v = (r.get(j["type"]) or (0, True))[0] or 0
+            sec -= min(v, max(0.0, time.time() - j["started"]))
+    sec = max(sec, 30.0)
+    return {"sec": round(sec), "measured": measured, "finish": round(time.time() + sec)}
 
 
 def _look_stage(pid, doc, prod, mode, engine, goto):
@@ -799,6 +912,8 @@ def _advance(pid: str) -> None:
                 # a failed step (e.g. prompts that don't match their shots) stops here instead of rendering them
                 return _halt(pid, "התכנון לא הושלם — " + (r["summary"][-1] if r["summary"] else "שלב נכשל") +
                              ". אפשר לתקן בטאב פרומפטים/לוח שוטים וללחוץ 'המשך'")
+        if not prod.get("plan_review"):
+            _review_plan(pid, doc)
         goto("look", "תכנון הושלם")
         return _advance(pid)
     if stage == "look":
