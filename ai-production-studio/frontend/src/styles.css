@@ -267,3 +267,10 @@ option { background: #0e1322; color: var(--text); }
 .small-text { font-size: 12px; }
 .caps-opt { margin-top: 10px; gap: 8px; align-items: center; }
 .improve-row { margin-top: 6px; gap: 8px; flex-wrap: wrap; align-items: center; }
+.draft { margin-top: 10px; padding: 10px; border: 1px solid rgba(122,162,255,.35); border-radius: 12px; background: rgba(122,162,255,.06); }
+.draft-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(130px, 1fr)); gap: 8px; margin: 8px 0; max-height: 420px; overflow: auto; }
+.draft-shot { display: flex; flex-direction: column; gap: 3px; border: 2px solid transparent; border-radius: 10px; padding: 4px; cursor: pointer; background: rgba(0,0,0,.2); }
+.draft-shot.on { border-color: #25d0a5; }
+.draft-shot img, .draft-shot video, .draft-shot .ph { width: 100%; aspect-ratio: 16/9; object-fit: cover; border-radius: 6px; background: #111; }
+.draft-shot .cap { font-size: 12px; }
+.draft-shot .lyr { font-size: 11px; opacity: .8; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

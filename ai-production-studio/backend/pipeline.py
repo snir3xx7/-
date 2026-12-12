@@ -748,7 +748,8 @@ def eta(pid: str, doc: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     order = [k for k, _ in STEPS]
     at = order.index(stage) if stage in order else 0
     n_shots = len(doc.get("shots") or []) or 5
-    todo_shots = len([s for s in doc.get("shots") or [] if not _usable(doc, s)]) if doc.get("shots") else n_shots
+    todo_shots = len([s for s in doc.get("shots") or [] if not _usable(doc, s) and not s.get("reuse_of")]) \
+        if doc.get("shots") else n_shots
     parts: List[tuple] = []
     if at <= order.index("plan"):
         parts.append(("plan", 1))
@@ -920,6 +921,25 @@ def _advance(pid: str) -> None:
                 jobs.enqueue(pid, "analyze_audio", "ניתוח השיר", {"asset_id": music["asset_id"]})
             _mark(pid, "plan", "active", "מנתח את השיר לפני התכנון")
             return
+        # the song's words: transcribed once, before planning, so each shot can show what is sung in it
+        if music.get("asset_id") and not music.get("lyrics_tried") and not (music.get("lyrics_lines")):
+            from . import speech
+            ly_jobs = [j for j in jobs.list_jobs(pid) if j["type"] == "transcribe_lyrics"]
+            if any(j["status"] in ("queued", "running") for j in ly_jobs):
+                return _mark(pid, "plan", "active", "שומע את מילות השיר")
+            why = ""
+            if any(j["status"] in ("failed", "cancelled") for j in ly_jobs):
+                why = "תמלול מילות השיר נכשל — התוכן נבנה לפי המוזיקה בלבד"
+            elif not speech.status().get("ready"):
+                why = "אין מנוע תמלול במחשב — התוכן נבנה לפי המוזיקה בלבד (בלי מילות השיר)"
+            if why:
+                def mly(d):
+                    d["music"]["lyrics_tried"] = True
+                    d["production"].setdefault("notes", []).append(why)
+                projects.mutate(pid, mly, "מילות השיר: דילוג", "producer")
+                return _advance(pid)
+            jobs.enqueue(pid, "transcribe_lyrics", "שמיעת מילות השיר", {"asset_id": music["asset_id"]})
+            return _mark(pid, "plan", "active", "שומע את מילות השיר")
         rv = doc.get("reference_video") or {}
         if rv.get("asset_id") and not rv.get("analysis") and not rv.get("failed"):
             ref_jobs = [j for j in jobs.list_jobs(pid) if j["type"] == "analyze_reference"]
@@ -983,7 +1003,8 @@ def _advance(pid: str) -> None:
             return _advance(pid)
         tjid = prod.get("test_job")
         if not tjid:
-            target = next((s for s in doc["shots"] if not _usable(doc, s) and not s.get("locked")), None)
+            target = next((s for s in doc["shots"] if not _usable(doc, s) and not s.get("locked")
+                           and not s.get("reuse_of")), None)
             if target is None:
                 goto("budget", "לכל השוטים כבר יש טייק תקין")
                 return _advance(pid)
@@ -1025,7 +1046,7 @@ def _advance(pid: str) -> None:
             if st != "approved":
                 if st == "rejected":
                     return _halt(pid, "התקציב לא אושר")
-                remaining = [s for s in doc["shots"] if not _usable(doc, s)]
+                remaining = [s for s in doc["shots"] if not _usable(doc, s) and not s.get("reuse_of")]
                 test = prod.get("test") or {}
                 est_s = test.get("seconds")
                 est_b = test.get("bytes")
@@ -1057,11 +1078,19 @@ def _advance(pid: str) -> None:
         sj = _shot_jobs(pid)
         busy = False
         missing = []
+        by_id = {x["id"]: x for x in doc["shots"]}
+        link = {}
         for s in doc["shots"]:
             if _usable(doc, s):
                 continue
             if s.get("locked") and s.get("selected_take"):
                 continue
+            src = by_id.get(s.get("reuse_of") or "")
+            if src is not None:
+                # a repeated chorus shot: no render of its own — it shows its source's take once that is ready
+                if _usable(doc, src):
+                    link[s["id"]] = src["selected_take"]
+                continue  # otherwise it waits for its source, which this loop handles (render, retry or ask)
             js = sj.get(s["id"], [])
             active = [j for j in js if j["status"] in ("queued", "running", "held", "blocked")]
             qc_active = False
@@ -1095,6 +1124,14 @@ def _advance(pid: str) -> None:
                 busy = True
             else:
                 missing.append({"shot": s["id"], "why": f"מוצו {max_att} ניסיונות", "exhausted": True})
+        if link:
+            def mlink(d):
+                for x in d["shots"]:
+                    if x["id"] in link:
+                        x["selected_take"] = link[x["id"]]
+                        x["selection_reason"] = f"חוזר מהפזמון הראשון ({x.get('reuse_of')})"
+            projects.mutate(pid, mlink, "שוטים חוזרים בפזמון", "agent:film_editor")
+            return _advance(pid)
         if busy:
             _mark(pid, "rendering", "active", "מפיק טייקים ובודק אותם")
             return
@@ -1205,6 +1242,59 @@ def _halt(pid, why):
         d["production"]["active"] = False
         d["production"]["halted"] = why
     projects.mutate(pid, mut, "ההפקה נעצרה: " + why[:60], "producer")
+
+
+def upgrade(pid: str, shot_ids: List[str]) -> Dict[str, Any]:
+    """Draft mode, second pass: the chosen shots are made again with the high-quality engine, then the film is
+    edited and checked again. Draft takes stay in the project; a shot whose new take fails keeps nothing silently —
+    the usual retries and stops apply."""
+    doc = projects.get(pid)
+    prod = doc.get("production") or {}
+    opts = prod.get("options") or {}
+    if not opts.get("draft"):
+        raise ValueError("ההפקה הזו לא הופקה במצב טיוטה")
+    if prod.get("active"):
+        raise ValueError("ההפקה עוד רצה — אפשר לשדרג אחרי שהטיוטה מוכנה")
+    ids = {s["id"] for s in doc["shots"] if s["id"] in set(shot_ids) and not s.get("reuse_of")}
+    if not ids:
+        raise ValueError("לא סומנו שוטים לשדרוג")
+    q = opts.get("quality_engine") or "comfyui"
+    if q == "comfyui":
+        wid = opts.get("workflow_id") or doc.get("workflow_id")
+        if not wid or not db.q1("SELECT id FROM workflows WHERE id=?", (wid,)):
+            raise ValueError("ה־workflow של המנוע האיכותי כבר לא קיים — ייבא אותו שוב במסך ״חיבורים״")
+        if not comfy.test_connection()["ok"] and not comfylaunch.can_launch():
+            raise ValueError("ComfyUI לא זמין כרגע, אז אי אפשר לשדרג")
+    if q == "ltx" or q not in ENGINES:
+        raise ValueError("אין מנוע איכותי לשדרוג")
+    sj = _shot_jobs(pid)
+
+    def mut(d):
+        approvals.reset(pid, ["takes_review", "roughcut", "missing_take"])
+        p = d["production"]
+        base = p.setdefault("retry_base", {})
+        for s in d["shots"]:
+            if s["id"] in ids or s.get("reuse_of") in ids:
+                s["draft_take"] = s.get("selected_take")
+                s["selected_take"] = None
+                s["upgrade"] = True
+                base[s["id"]] = sum(max(1, int(j.get("attempts") or 1)) for j in sj.get(s["id"], [])
+                                    if not j["params"].get("ab"))
+        p.update({"active": True, "engine": q, "engine_label": ENGINES[q]["label"], "stage": "rendering",
+                  "proves_he": ENGINES[q]["proves_he"], "workflow_id": opts.get("workflow_id") or d.get("workflow_id"),
+                  "upgrade": {"shots": sorted(ids), "at": db.now(), "from": prod.get("engine")}})
+        for k in ("preview_job", "final_job", "halted"):
+            p.pop(k, None)
+        for st in p.get("steps") or []:
+            if st["key"] in ("rendering", "takes_review", "edit", "roughcut", "final", "delivered"):
+                st["status"] = "pending"
+                st.pop("detail", None)
+        _set_step(d, "rendering", "active", f"משדרג {len(ids)} שוטים לאיכות גבוהה")
+        p.setdefault("notes", []).append(f"שדרוג לאיכות גבוהה: {len(ids)} שוטים ב{ENGINES[q]['label']}")
+    projects.mutate(pid, mut, "שדרוג שוטים מטיוטה", "user")
+    security.audit("user", "production.upgrade", pid, {"shots": sorted(ids), "engine": q})
+    advance(pid)
+    return projects.get(pid)["production"]
 
 
 def resume(pid: str) -> None:

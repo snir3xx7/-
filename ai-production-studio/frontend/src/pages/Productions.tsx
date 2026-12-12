@@ -1,4 +1,4 @@
-import React from "react";
+import React, { useState } from "react";
 import { api, dataUrl } from "../api";
 import { run, usePoll } from "../ui";
 import { setCurrentPid } from "./Home";
@@ -19,6 +19,52 @@ function state(p: any): [string, string] {
   if (p.halted) return ["נעצר", "warn"];
   if (p.active) return ["רץ עכשיו", "run"];
   return ["לא פעיל", "off"];
+}
+
+function DraftPicker({ p, onChange }: { p: any; onChange: () => void }) {
+  const d = p.draft;
+  const [sel, setSel] = useState<Record<string, boolean>>({});
+  const ids = Object.keys(sel).filter((k) => sel[k]);
+  const reps = d.shots.filter((s: any) => sel[s.id]).reduce((n: number, s: any) => n + s.repeats, 0);
+  const go = async () => {
+    if (!ids.length) return;
+    if (!confirm(`לשדרג ${ids.length} שוטים ל${d.quality_label}?\nזמן משוער: ${dur(ids.length * d.per_shot_sec)}. השוטים האחרים נשארים מהטיוטה.`)) return;
+    const r = await run(api.post(`/api/projects/${p.id}/produce/upgrade`, { shot_ids: ids }), "השדרוג התחיל");
+    if (r) onChange();
+  };
+  return (
+    <div className="draft">
+      <div className="row">
+        <b>⚡ {d.upgraded ? "אפשר לשדרג עוד שוטים" : "הטיוטה מוכנה"} — סמן את השוטים שאהבת, והם ייוצרו באיכות גבוהה</b>
+        <span className="spacer" />
+        <button className="small ghost" onClick={() => setSel(Object.fromEntries(d.shots.map((s: any) => [s.id, true])))}>סמן הכול</button>
+        <button className="small ghost" onClick={() => setSel({})}>נקה</button>
+      </div>
+      <div className="draft-grid">
+        {d.shots.map((s: any) => (
+          <label key={s.id} className={`draft-shot ${sel[s.id] ? "on" : ""}`} title={s.action}>
+            {s.thumb ? <img src={dataUrl(s.thumb)} alt="" loading="lazy" /> :
+              s.video ? <video src={dataUrl(s.video)} preload="metadata" muted /> : <div className="ph" />}
+            <span className="cap">
+              <input type="checkbox" checked={!!sel[s.id]} onChange={(e) => setSel({ ...sel, [s.id]: e.target.checked })} />
+              {" "}{s.n}{s.upgraded ? " ✓ שודרג" : ""}{s.repeats ? ` · חוזר ×${s.repeats + 1}` : ""}
+            </span>
+            {s.lyric && <span className="lyr">♪ {s.lyric}</span>}
+          </label>
+        ))}
+      </div>
+      <div className="row">
+        <button className="primary" disabled={!ids.length} onClick={go}>
+          ⬆️ שדרג {ids.length || ""} שוטים ל{d.quality_label}
+        </button>
+        {ids.length > 0 && (
+          <span className="muted">
+            זמן משוער: {dur(ids.length * d.per_shot_sec)}{reps ? ` · כולל ${reps} חזרות בפזמון בלי זמן נוסף` : ""}
+          </span>
+        )}
+      </div>
+    </div>
+  );
 }
 
 export function ProductionCard({ p, onChange }: { p: any; onChange: () => void }) {
@@ -103,6 +149,7 @@ export function ProductionCard({ p, onChange }: { p: any; onChange: () => void }
         </details>
       )}
       {p.plan_review && <div className="review">🧐 בקרת תוכנית מול הבקשה: {p.plan_review}</div>}
+      {p.draft && p.delivered && <DraftPicker p={p} onChange={onChange} />}
       {p.film && p.delivered && (
         <div className="film">
           <video src={dataUrl(p.film.path)} poster={dataUrl(p.film.poster)} controls />

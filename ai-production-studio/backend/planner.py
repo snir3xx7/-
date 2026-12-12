@@ -349,7 +349,39 @@ def tmpl_music_board(doc: Dict[str, Any], analysis: Dict[str, Any], min_shots: i
                       "status": "planned", "priority": 5, "locked": False, "takes": [], "selected_take": None,
                       "selection_reason": "", "notes": "", "prompt": None, "music_section": sec,
                       "source": "template", "start_frame": None, "end_frame": None})
+    starts = [edges[i] for i in range(len(shot_bounds))]
+    for sh, st in zip(shots, starts):
+        sh["start"] = round(st, 3)
+    lines = (doc.get("music") or {}).get("lyrics_lines") or []
+    if lines:
+        from . import lyrics
+        lyrics.attach(shots, lines)
+    if (doc.get("brief") or {}).get("reuse_chorus", True):
+        reuse_chorus(shots, music_map)
     return {"music_map": music_map, "shots": shots}
+
+
+def reuse_chorus(shots: List[Dict[str, Any]], music_map: List[Dict[str, Any]]) -> int:
+    """A chorus that comes back shows the first chorus's shots again (a real music-video habit, and each
+    reused shot is one render fewer). The first shot of every repeat stays new, so the return feels fresh.
+    A shot is reused only when its source is at least as long — the edit never stretches a take."""
+    chor = [m["section_id"] for m in music_map if m.get("label") == "פזמון"]
+    if len(chor) < 2:
+        return 0
+    first = [s for s in shots if s.get("music_section") == chor[0]]
+    n = 0
+    for sec in chor[1:]:
+        rep = [s for s in shots if s.get("music_section") == sec]
+        for j, s in enumerate(rep):
+            if j == 0 or not first:
+                continue
+            src = first[j % len(first)]
+            if float(src["duration"]) + 1e-6 >= float(s["duration"]):
+                s["reuse_of"] = src["id"]
+                s["action"] = src["action"]
+                s["action_en"] = src["action_en"]
+                n += 1
+    return n
 
 
 # ---------------------------------------------------------------- prompts

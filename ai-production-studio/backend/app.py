@@ -16,7 +16,7 @@ from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTextResponse, RedirectResponse, Response
 from pydantic import BaseModel
 
-from . import (aistudio, approvals, bridge, builtin_wf, comfy, comfylaunch, config, db, editor, exports, jobs, llm, lookbook, ltx_adapter, media, mlx_adapter, moments, reference, updater, enhance,
+from . import (aistudio, approvals, bridge, builtin_wf, comfy, comfylaunch, config, db, editor, exports, jobs, llm, lookbook, ltx_adapter, media, mlx_adapter, moments, reference, updater, enhance, lyrics,
                orchestrator, pipeline, planner, projects, security, skills, speech, syscheck, tools, turbomlx)
 
 app = FastAPI(title="אולפן הפקה AI", docs_url=None, redoc_url=None, openapi_url=None)
@@ -1306,11 +1306,17 @@ class ProduceReq(BaseModel):
     engine: str
     workflow_id: Optional[str] = None
     job_params: Dict[str, Any] = {}
+    draft_of: Optional[str] = None   # draft mode: `engine` makes the draft, this engine the upgraded shots
 
 
 @app.post("/api/projects/{pid}/produce")
 def produce(pid: str, body: ProduceReq):
-    return pipeline.start(pid, body.engine, {"workflow_id": body.workflow_id, "job_params": body.job_params})
+    opts: Dict[str, Any] = {"workflow_id": body.workflow_id, "job_params": body.job_params}
+    if body.draft_of:
+        if body.draft_of not in pipeline.ENGINES or body.draft_of in ("footage", body.engine):
+            raise HTTPException(400, "מנוע האיכות של מצב הטיוטה לא תקין")
+        opts.update({"draft": True, "quality_engine": body.draft_of})
+    return pipeline.start(pid, body.engine, opts)
 
 
 @app.post("/api/projects/{pid}/produce/stop")
@@ -1338,6 +1344,19 @@ class ImproveBody(BaseModel):
     duration: Optional[float] = None
 
 
+class UpgradeBody(BaseModel):
+    shot_ids: List[str]
+
+
+@app.post("/api/projects/{pid}/produce/upgrade")
+def produce_upgrade(pid: str, body: UpgradeBody):
+    projects.get(pid)
+    try:
+        return pipeline.upgrade(pid, [str(x)[:40] for x in body.shot_ids[:500]])
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
 @app.post("/api/improve-idea")
 def improve_idea(body: ImproveBody):
     return enhance.improve(body.text, body.aspect[:10], body.duration)
@@ -1363,6 +1382,34 @@ def produce_cancel(pid: str):
     projects.get(pid)
     pipeline.cancel(pid)
     return projects.get(pid)["production"]
+
+
+def _draft_card(doc: Dict[str, Any], prod: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """A finished draft: one card per shot (picture, what it shows, sung line) to pick what to make in quality."""
+    opts = prod.get("options") or {}
+    if not opts.get("draft") or prod.get("stage") != "delivered":
+        return None
+    q = opts.get("quality_engine") or "comfyui"
+    rates = pipeline._rates(q)
+    per = (rates.get("render_take") or (pipeline.GUESS.get("render_take"), False))[0]
+    out = []
+    reuse = {}
+    for s in doc.get("shots") or []:
+        if s.get("reuse_of"):
+            reuse[s["reuse_of"]] = reuse.get(s["reuse_of"], 0) + 1
+    for s in doc.get("shots") or []:
+        if s.get("reuse_of"):
+            continue
+        t = next((x for x in doc.get("takes") or [] if x["id"] == s.get("selected_take")), None)
+        a = next((x for x in doc.get("assets") or [] if t and x["id"] == t.get("asset_id")), None)
+        pdir = projects.project_dir(doc["id"])
+        thumb = tools.rel(pdir / a["thumb"]) if a and a.get("thumb") and (pdir / a["thumb"]).exists() else None
+        video = tools.rel(projects.asset_path(doc["id"], a)) if a else None
+        out.append({"id": s["id"], "n": s.get("n"), "action": s.get("action") or "", "lyric": s.get("lyric") or "",
+                    "thumb": thumb, "video": video, "repeats": reuse.get(s["id"], 0),
+                    "upgraded": bool(s.get("upgrade"))})
+    return {"quality_label": pipeline.ENGINES.get(q, {}).get("label", q), "per_shot_sec": per, "shots": out,
+            "upgraded": bool(prod.get("upgrade"))}
 
 
 @app.get("/api/productions")
@@ -1407,6 +1454,7 @@ def productions():
                                                 "move": s.get("camera_move") or ""}
                                                for i, s in enumerate(shots[:30])]},
             "captions": (doc.get("brief") or {}).get("word_captions"),
+            "draft": _draft_card(doc, prod),
         })
     out.sort(key=lambda x: (not x["active"], -(x["updated"] or 0)))
     return out

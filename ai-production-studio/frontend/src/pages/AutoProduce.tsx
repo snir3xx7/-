@@ -40,6 +40,7 @@ export default function AutoProduce({ projects, onChanged }: { projects: any[]; 
   const [target, setTarget] = useState("new");
   const [atts, setAtts] = useState<Att[]>([]);
   const [caps, setCaps] = useState(false);
+  const [draft, setDraft] = useState(false);
   const [mine, setMine] = useState("");      // the user's own wording, before "improve"
   const [added, setAdded] = useState<string[]>([]);
   const [improving, setImproving] = useState(false);
@@ -72,6 +73,7 @@ export default function AutoProduce({ projects, onChanged }: { projects: any[]; 
         continue;
       }
       next.push({ file: f, kind: k, role: ROLES[k][0][0] });
+      if (k === "audio") setDraft(true); // a whole song is many shots: a fast draft first is the sensible default
     }
     setAtts(next);
   };
@@ -106,7 +108,7 @@ export default function AutoProduce({ projects, onChanged }: { projects: any[]; 
       }
       setBusy("שולח למפיק…");
       const len = hasSong ? "קליפ באורך השיר" : `קליפ של ${dur} שניות`;
-      const cmd = `תפיק לי מאפס ${len} ב־${aspect}${text ? ` על ${text}` : ""}${hasFootage ? " מהחומר שהעליתי" : ""}${hasRef ? " בסגנון של סרטון ההשראה" : ""}${caps ? " עם כתוביות מילה־מילה" : ""}`;
+      const cmd = `תפיק לי מאפס ${len} ב־${aspect}${text ? ` על ${text}` : ""}${hasFootage ? " מהחומר שהעליתי" : ""}${hasRef ? " בסגנון של סרטון ההשראה" : ""}${caps ? " עם כתוביות מילה־מילה" : ""}${draft ? " במצב טיוטה" : ""}`;
       // planning runs inside this request and can take minutes; progress shows in the list below by itself
       api
         .post(`/api/projects/${p}/chat`, { text: cmd, asset_ids: ids })
@@ -120,6 +122,7 @@ export default function AutoProduce({ projects, onChanged }: { projects: any[]; 
       setMine("");
       setAdded([]);
       setAtts([]);
+      setDraft(false);
       onChanged();
       setTimeout(() => setListKey((k) => k + 1), 1500);
     } finally {
@@ -238,6 +241,13 @@ export default function AutoProduce({ projects, onChanged }: { projects: any[]; 
           <span>
             💬 כתוביות מילה־מילה (כמו בטיקטוק) — מהשיר או מהדיבור בסרט
             <span className="hint"> · המילה שנשמעת עכשיו מודגשת בצהוב</span>
+          </span>
+        </label>
+        <label className="row caps-opt">
+          <input type="checkbox" checked={draft} onChange={(e) => setDraft(e.target.checked)} disabled={!!busy} />
+          <span>
+            ⚡ טיוטה מהירה קודם — כל הסרט במנוע המהיר, ואז תסמן את השוטים שאהבת והם ייוצרו באיכות גבוהה
+            <span className="hint"> · מומלץ לשיר שלם: חוסך שעות</span>
           </span>
         </label>
         <button className="go" onClick={start} disabled={!!busy || (!idea.trim() && !atts.length)}>

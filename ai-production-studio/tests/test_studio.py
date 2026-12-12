@@ -472,6 +472,9 @@ class StudioTests(unittest.TestCase):
         self.assertGreaterEqual(len(an["sections"]), 2)
         self.assertGreaterEqual(len(doc["shots"]), 5)
         self.assertAlmostEqual(sum(s["duration"] for s in doc["shots"]), an["duration"], places=2)
+        # the song's words were heard (local engine) and each shot knows the line sung during it
+        self.assertTrue(doc["music"]["lyrics_lines"], doc["music"].get("lyrics_lines"))
+        self.assertTrue(any(s.get("lyric") for s in doc["shots"]))
         d = doc["production"]["delivery"]
         self.assertEqual(d["verification"]["status"], "pass")
         names = {x["name"]: x["status"] for x in d["verification"]["checks"]}
@@ -1058,6 +1061,38 @@ class StudioTests(unittest.TestCase):
         note("'like this video': pace measured from the reference (shots, cut length) and used for the plan, the "
              "reference never cut into the film; word-by-word captions transcribed locally and burned with the "
              "current word highlighted, whole lines in the .srt", True, "fake transcription engine (test double)")
+
+    def test_19_draft_then_upgrade_chosen_shots(self):
+        c = self.c
+        pid = c.post("/api/projects", {"name": "טיוטה ושדרוג"})["id"]
+        c.patch(f"/api/projects/{pid}", {"section": "brief", "value": {"resolution": "320x180", "duration": 8}})
+        c.post(f"/api/projects/{pid}/chat", {"text": "תכנן קליפ של 8 שניות ב־16:9 על שקיעה בים"})
+        c.post(f"/api/projects/{pid}/produce", {"engine": "demo", "draft_of": "footage"}, expect=400)
+        # DEMO stands in for both engines here: the test proves the flow, not a video model
+        c.post(f"/api/projects/{pid}/produce", {"engine": "demo", "draft_of": "mlx"})
+        doc = drive_production(c, pid, 400)
+        card = next(x for x in c.get("/api/productions") if x["id"] == pid)
+        self.assertTrue(card["draft"] and card["draft"]["shots"], card.get("draft"))
+        self.assertTrue(all(s["video"] for s in card["draft"]["shots"]))
+        first_film = doc["production"]["delivery"]["path"]
+        before = {s["id"]: s["selected_take"] for s in doc["shots"]}
+        pick = [doc["shots"][0]["id"]]
+        c.post(f"/api/projects/{pid}/produce/upgrade", {"shot_ids": []}, expect=400)
+        # mlx is not connected in the tests: the upgrade starts, and its render fails honestly instead of faking
+        pr = c.post(f"/api/projects/{pid}/produce/upgrade", {"shot_ids": pick})
+        self.assertEqual(pr["engine"], "mlx")
+        self.assertEqual(pr["upgrade"]["shots"], pick)
+        doc = c.get(f"/api/projects/{pid}")
+        self.assertIsNone(doc["shots"][0]["selected_take"])
+        self.assertEqual(doc["shots"][0]["draft_take"], before[pick[0]])
+        for s in doc["shots"][1:]:
+            self.assertEqual(s["selected_take"], before[s["id"]])  # the rest keep their draft takes
+        c.post(f"/api/projects/{pid}/produce/upgrade", {"shot_ids": pick}, expect=400)  # already running
+        c.post(f"/api/projects/{pid}/produce/stop", {})
+        c.wait_jobs(pid, timeout=120)
+        self.assertEqual(first_film, c.get(f"/api/projects/{pid}")["exports"][0]["path"])  # the draft film stays
+        note("draft mode: whole film with the fast engine, a card per shot to pick, then only the chosen shots are "
+             "made again with the quality engine (others keep their draft takes)", True, "DEMO engine stands in")
 
     # ------------------------------------------------------------------ visual look (pre-production pictures)
     def test_14_lookbook(self):

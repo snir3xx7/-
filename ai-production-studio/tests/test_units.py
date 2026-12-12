@@ -8,7 +8,7 @@ from pathlib import Path
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from backend import aistudio, editor, enhance, reference, updater, wordcaps, builtin_wf, comfy, lookbook, media, orchestrator, review, tools  # noqa: E402
+from backend import aistudio, editor, enhance, lyrics, planner, reference, updater, wordcaps, builtin_wf, comfy, lookbook, media, orchestrator, review, tools  # noqa: E402
 
 FFMPEG7 = """Filters:
   T.. = Timeline support
@@ -26,6 +26,34 @@ FFMPEG8 = """Filters:
 
 
 class Units(unittest.TestCase):
+    def test_song_words_become_lines_and_reach_the_right_shot(self):
+        ws = [{"w": w, "s": s, "e": s + 0.4, "p": p} for w, s, p in (
+            ("הלכתי", 1.0, .9), ("לבד", 1.5, .9), ("בגשם", 2.0, .9), ("אממ", 2.6, .1),
+            ("ואז", 5.0, .9), ("ראיתי", 5.5, .9), ("אור", 6.0, .9))]
+        ln = lyrics.lines_from_words(ws)
+        self.assertEqual([x["text"] for x in ln], ["הלכתי לבד בגשם", "ואז ראיתי אור"])  # unsure word dropped
+        shots = [{"id": "S01", "start": 0, "duration": 3}, {"id": "S02", "start": 3, "duration": 1.8},
+                 {"id": "S03", "start": 4.8, "duration": 3}]
+        self.assertEqual(lyrics.attach(shots, ln), 2)
+        self.assertEqual(shots[0]["lyric"], "הלכתי לבד בגשם")
+        self.assertNotIn("lyric", shots[1])  # nothing is sung there
+        self.assertEqual(shots[2]["lyric"], "ואז ראיתי אור")
+
+    def test_repeated_chorus_reuses_shots_but_never_stretches(self):
+        mm = [{"section_id": "a", "label": "פזמון"}, {"section_id": "b", "label": "בית"},
+              {"section_id": "c", "label": "פזמון"}]
+        def sh(i, sec, d):
+            return {"id": f"S{i}", "music_section": sec, "duration": d, "action": f"a{i}", "action_en": f"e{i}"}
+        shots = [sh(1, "a", 2.5), sh(2, "a", 2.5), sh(3, "a", 2.0), sh(4, "b", 3.5),
+                 sh(5, "c", 2.5), sh(6, "c", 2.4), sh(7, "c", 2.6)]
+        n = planner.reuse_chorus(shots, mm)
+        self.assertNotIn("reuse_of", shots[4])          # the return of the chorus starts with a new shot
+        self.assertEqual(shots[5]["reuse_of"], "S2")    # 2.4 s from a 2.5 s take: fine
+        self.assertEqual(shots[5]["action_en"], "e2")
+        self.assertNotIn("reuse_of", shots[6])          # 2.6 s from a 2.0 s take would need stretching
+        self.assertEqual(n, 1)
+        self.assertEqual(planner.reuse_chorus(shots[:4], mm[:2]), 0)  # one chorus: nothing to reuse
+
     def test_improve_idea_keeps_the_user_in_charge(self):
         up = {"available": True}
         rich = {"idea_he": "אישה כבת שלושים בשמלה לבנה הולכת לאט לאורך קו המים בשקיעה, המצלמה עוקבת מהצד.",

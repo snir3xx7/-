@@ -121,11 +121,14 @@ def sync(doc: Dict[str, Any]) -> List[Dict[str, Any]]:
             en = "dark interior space" if sc.get("source") == "template" else he
         upsert("location", sc["id"], loc, he, en, sc.get("shots") or [], sc.get("source") or "template")
     for s in doc.get("shots", []):
+        if s.get("reuse_of"):
+            continue  # a repeated chorus shot shows its source's take: no picture of its own to make
         he = f"{s.get('action') or ''} · {s.get('frame_size')} · {s.get('angle')} · {s.get('camera_move')}"
         upsert("frame", s["id"], f"{s['id']} — {s.get('title') or s.get('action') or ''}"[:80], he, "", [s["id"]],
                s.get("source") or "template")
     live = {("character", c["id"]) for c in doc.get("characters", [])} | \
-           {("location", sc["id"]) for sc in doc.get("scenes", [])} | {("frame", sid) for sid in shot_ids}
+           {("location", sc["id"]) for sc in doc.get("scenes", [])} | \
+           {("frame", x["id"]) for x in doc.get("shots", []) if not x.get("reuse_of")}
     # items made from a plan element that no longer exists go away (pictures stay in the project's assets)
     doc["lookbook"] = [i for i in items if not i.get("ref") or (i["kind"], i["ref"]) in live
                        or i["kind"] == "prop"]
