@@ -242,7 +242,7 @@ export default function BoardTab({ pid, doc, reload }: TabProps) {
         <span className="spacer" />
         <label className="row">
           מנוע לשליחה לעיבוד:
-          <Select value={engine} label="מנוע" options={[{ v: "", l: "— בחר —" }, { v: "demo", l: "דמו (סינתטי)" }, { v: "footage", l: "חומר שהועלה" }, { v: "comfyui", l: "ComfyUI" }, { v: "mlx", l: "MLX (סטילס)" }]} onChange={setEngine} />
+          <Select value={engine} label="מנוע" options={[{ v: "", l: "— בחר —" }, { v: "demo", l: "דמו (סינתטי)" }, { v: "footage", l: "חומר שהועלה" }, { v: "comfyui", l: "ComfyUI" }, { v: "ltx", l: "LTX-2.3 (וידאו + סאונד)" }, { v: "mlx", l: "MLX (סטילס)" }]} onChange={setEngine} />
         </label>
         <button onClick={async () => { await run(api.post(`/api/projects/${pid}/items/shots`, { duration: 3 })); reload(); }}>הוסף שוט</button>
         <a href={`/api/projects/${pid}/export/storyboard.html`} target="_blank" rel="noreferrer"><button>תצוגת סטוריבורד להדפסה</button></a>

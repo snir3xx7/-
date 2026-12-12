@@ -1230,6 +1230,58 @@ class StudioTests(unittest.TestCase):
              "prompt, identity scored by the vision model, weak match drawn again and the closest kept, no invented "
              "score without vision", True, "MOCK ComfyUI and MOCK model")
 
+    # ------------------------------------------------------------------ LTX-2.3 (ltx-2-mlx CLI) engine
+    def test_16_ltx_engine(self):
+        c = self.c
+        root = WORK / "ltx"
+        (root / "bin").mkdir(parents=True, exist_ok=True)
+        for d in ("model", "gemma"):
+            (root / d).mkdir(exist_ok=True)
+            (root / d / "config.json").write_text("{}")
+        log = root / "calls.json"
+        cli = root / "bin" / "ltx-2-mlx"
+        # TEST DOUBLE of the ltx-2-mlx CLI: records its arguments and writes a short MP4 with FFmpeg
+        cli.write_text(f"""#!{PY}
+import json, subprocess, sys, os
+a = sys.argv[1:]
+json.dump({{"args": a, "offline": os.environ.get("HF_HUB_OFFLINE")}}, open({str(log)!r}, "w"))
+g = lambda k: a[a.index(k) + 1]
+n = int(g("-f")); fps = int(g("--frame-rate"))
+subprocess.run(["ffmpeg", "-y", "-v", "error", "-f", "lavfi", "-i", f"testsrc2=s={{g('-W')}}x{{g('-H')}}:r={{fps}}:d={{n / fps}}",
+                "-f", "lavfi", "-i", f"sine=d={{n / fps}}", "-shortest", "-pix_fmt", "yuv420p", g("-o")], check=True)
+""")
+        cli.chmod(0o755)
+        c.patch("/api/settings", {"ltx": {"command": str(root / "bin" / "sh")}}, expect=400)  # only ltx-2-mlx
+        c.patch("/api/settings", {"ltx": {"model": "/etc"}}, expect=400)  # no config.json there
+        c.patch("/api/settings", {"ltx": {"command": str(cli), "model": str(root / "model"),
+                                          "gemma": str(root / "gemma"), "mode": "distilled"}})
+        self.assertTrue(c.post("/api/connections/test/ltx", {})["ok"])
+        pid = c.post("/api/projects", {"name": "LTX"})["id"]
+        c.patch(f"/api/projects/{pid}", {"section": "brief", "value": {"resolution": "320x180"}})
+        c.post(f"/api/projects/{pid}/chat", {"text": "תכנן קליפ של 6 שניות ב־16:9, 2 שוטים"})
+        # an approved look frame becomes the LTX start image
+        g = c.post(f"/api/projects/{pid}/lookbook/generate", {"engine": "demo"})
+        c.wait_jobs(pid, timeout=120)
+        fr = next(i for i in c.get(f"/api/projects/{pid}")["lookbook"] if i["kind"] == "frame" and i["ref"] == "S01")
+        c.patch(f"/api/projects/{pid}/lookbook/{fr['id']}", {"approved": True})
+        jid = c.post(f"/api/projects/{pid}/shots/S01/action", {"action": "render", "engine": "ltx"})["job_id"]
+        c.wait_jobs(pid, timeout=180)
+        doc = c.get(f"/api/projects/{pid}")
+        t = next(x for x in doc["takes"] if x["shot_id"] == "S01")
+        self.assertEqual(t["origin"], "ltx")
+        self.assertEqual(t["settings"]["start_frame_used"], fr["selected"])
+        call = json.loads(log.read_text())
+        self.assertEqual(call["offline"], "1")  # a render never downloads
+        self.assertIn("--image", call["args"])
+        self.assertIn("--distilled", call["args"])
+        n = int(call["args"][call["args"].index("-f") + 1])
+        self.assertEqual((n - 1) % 8, 0)  # LTX needs 8k+1 frames
+        self.assertEqual(int(call["args"][call["args"].index("-W") + 1]) % 64, 0)
+        self.assertTrue(t.get("qc"), t)
+        c.patch("/api/settings", {"ltx": {"command": "", "model": "", "gemma": ""}})
+        note("LTX-2.3 engine: only an executable named ltx-2-mlx, offline render, 8k+1 frames, sizes in 64s, "
+             "the approved look frame is the start image", True, "TEST DOUBLE of the ltx-2-mlx CLI")
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

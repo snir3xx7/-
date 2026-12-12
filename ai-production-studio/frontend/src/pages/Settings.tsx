@@ -76,9 +76,10 @@ export default function Settings() {
         <div className="field">
           <label>מנוע ברירת מחדל ליצירה מאפס</label>
           <select value={s.video_engine || ""} onChange={(e) => save({ video_engine: e.target.value })}>
-            <option value="auto">אוטומטי — מה שמחובר (ComfyUI, ואם לא אז MLX)</option>
+            <option value="auto">אוטומטי — מה שמחובר (ComfyUI, אחריו LTX, אחריו MLX)</option>
             <option value="">— לשאול אותי —</option>
             <option value="comfyui">ComfyUI (וידאו שנוצר במודל)</option>
+            <option value="ltx">LTX-2.3 (וידאו עם סאונד, מקומי)</option>
             <option value="mlx">MLX (סטילס → אנימטיק)</option>
             <option value="demo">דמו (בדיקת המערכת בלבד, מסומן DEMO)</option>
           </select>

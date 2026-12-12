@@ -9,7 +9,7 @@ from typing import Any, Dict, List
 
 from . import editor, projects
 
-ORIGIN_HE = {"demo": "דמו סינתטי", "comfyui": "נוצר במודל (ComfyUI)", "mlx-still": "סטיל ממודל MLX",
+ORIGIN_HE = {"demo": "דמו סינתטי", "comfyui": "נוצר במודל (ComfyUI)", "ltx": "נוצר במודל (LTX-2.3)", "mlx-still": "סטיל ממודל MLX",
              "upload": "חומר שהועלה", "still": "סטיל"}
 
 

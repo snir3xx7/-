@@ -167,11 +167,54 @@ function AnalysisView({ pid, doc, rep }: any) {
   );
 }
 
+function TurboImport({ pid, doc, reload }: TabProps) {
+  const [items, setItems] = useState<any[] | null>(null);
+  const [sel, setSel] = useState<string[]>([]);
+  const imported = new Set(doc.assets.map((a: any) => a.meta?.source?.history_id).filter(Boolean));
+  const load = async () => setItems((await api.get("/api/turbomlx/history")).items);
+  const doImport = async () => {
+    const r: any = await run(api.post(`/api/projects/${pid}/turbomlx/import`, { ids: sel }), "יובא מ־Turbo MLX");
+    if (r) {
+      setSel([]);
+      reload();
+    }
+  };
+  return (
+    <div className="panel">
+      <h3>ייבוא מ־Turbo MLX</h3>
+      <p className="muted">קליפים שיצרת ידנית ב־Turbo MLX נכנסים לפרויקט כחומר וידאו (העתקה בלבד — המקור נשאר באפליקציה).</p>
+      {items === null ? (
+        <button onClick={load}>הצג היסטוריה</button>
+      ) : items.length === 0 ? (
+        <Empty>אין פריטים בהיסטוריה של Turbo MLX.</Empty>
+      ) : (
+        <>
+          <div className="cards">
+            {items.map((it) => (
+              <label key={it.id} className="panel" style={{ opacity: imported.has(it.id) ? 0.5 : 1 }}>
+                {it.poster && <img className="thumb" src={`/api/turbomlx/poster/${it.id}`} alt="" />}
+                <div className="row">
+                  <input type="checkbox" disabled={imported.has(it.id)} checked={sel.includes(it.id)}
+                    onChange={(e) => setSel(e.target.checked ? [...sel, it.id] : sel.filter((x) => x !== it.id))} />
+                  <b>{it.model}</b> {imported.has(it.id) && <span className="badge">כבר יובא</span>}
+                </div>
+                <div className="muted">{(it.prompt || "").slice(0, 140)}</div>
+              </label>
+            ))}
+          </div>
+          <button className="primary" disabled={!sel.length} onClick={doImport}>ייבא {sel.length || ""} לפרויקט</button>
+        </>
+      )}
+    </div>
+  );
+}
+
 export function MediaTab({ pid, doc, reload }: TabProps) {
   const reports = doc.analyses || [];
   return (
     <div className="col">
       <UploadZone pid={pid} onDone={reload} />
+      <TurboImport pid={pid} doc={doc} reload={reload} />
       <div className="panel">
         <h3>כל הקבצים בפרויקט</h3>
         {doc.assets.length === 0 && <Empty>אין קבצים.</Empty>}

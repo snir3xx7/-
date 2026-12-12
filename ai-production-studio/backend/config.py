@@ -38,6 +38,8 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
     },
     "cloud": {"enabled": False, "provider": "", "base_url": "", "model": "", "note": "כבוי כברירת מחדל"},
     "mlx": {"python": "", "command": "", "model": "", "label": "", "steps": 9},
+    "ltx": {"command": "", "model": "", "gemma": "", "mode": "distilled", "low_ram": False,
+            "max_pixels": 393216, "timeout_s": 3600},
     "tools": {"ffmpeg": "", "ffprobe": ""},
     # transcription for talking shorts: an already-installed Python with faster-whisper / mlx-whisper + a model on disk
     "speech": {"python": "", "engine": "", "model": "", "label": "", "language": "he"},

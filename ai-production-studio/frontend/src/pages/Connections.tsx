@@ -277,6 +277,35 @@ export default function Connections() {
           <p className="muted">מנוע תמונות: סטילס, רפרנסים וסטוריבורד. לא מוצג כמנוע וידאו.</p>
         </div>
         <div className="panel">
+          <h3>LTX-2.3 (וידאו עם סאונד, MLX)</h3>
+          <p className="muted">מנוע וידאו מקומי דרך ltx-2-mlx, עם אותן משקולות ש־Turbo MLX משתמש בהן. רץ בלי הורדות (HF_HUB_OFFLINE).</p>
+          <table>
+            <tbody>
+              <tr><td>פקודה</td><td className="mono ltr">{s.ltx?.command || "—"}</td></tr>
+              <tr><td>משקולות</td><td className="mono ltr">{s.ltx?.model || "—"}</td></tr>
+              <tr><td>Gemma</td><td className="mono ltr">{s.ltx?.gemma || "—"}</td></tr>
+            </tbody>
+          </table>
+          <div className="row">
+            <button onClick={async () => {
+              const r: any = await api.post("/api/connections/ltx/autodetect");
+              setTests({ ...tests, ltx: r });
+              setS(await api.get("/api/settings"));
+            }}>חבר אוטומטית</button>
+            <label>מצב{" "}
+              <select aria-label="מצב LTX" value={s.ltx?.mode || "distilled"} onChange={(e) => save({ ltx: { mode: e.target.value } })}>
+                <option value="distilled">מהיר (distilled)</option>
+                <option value="two-stage">איכות (two-stage, איטי יותר)</option>
+                <option value="one-stage">one-stage</option>
+              </select>
+            </label>
+            <label><input type="checkbox" checked={!!s.ltx?.low_ram} onChange={(e) => save({ ltx: { low_ram: e.target.checked } })} /> חיסכון בזיכרון (איטי יותר)</label>
+          </div>
+          <button onClick={() => test("ltx")}>בדיקת חיבור (לא מרנדר)</button>{" "}
+          {tests.ltx && <span>{tests.ltx.ok ? "✓ מחובר · " + tests.ltx.note_he : tests.ltx.error}</span>}
+          <p className="muted">זיכרון: המודל תופס כ־32GB. אל תריץ במקביל ל־Turbo MLX או לרנדר כבד ב־ComfyUI.</p>
+        </div>
+        <div className="panel">
           <h3>מודל שיחה מקומי</h3>
           {chk.llm.length === 0 && <Blocker title="לא נמצא שרת מודל מקומי">נבדקו Ollama (11434) ו־LM Studio (1234). בלי מודל — האולפן עובד במצב ידני/תבניות ומסמן זאת.</Blocker>}
           {chk.llm.map((l: any) => (

@@ -1060,9 +1060,16 @@ def handle_chat(pid: str, text: str, asset_ids: Optional[List[str]] = None) -> D
 
 def _pick_engine(doc: Dict[str, Any]) -> Tuple[str, str]:
     """'auto' engine: the first real generator that is connected right now. Never the demo engine."""
-    from . import comfy, mlx_adapter
+    from . import comfy, ltx_adapter, mlx_adapter
+
+    def is_video(w):
+        d = db.jload(w["data"], {})
+        return d.get("format") == "api" and "prompt" in (d.get("mapping") or {}) and not lookbook._is_image_workflow(d)
+    # only a VIDEO workflow can render takes (the identical-characters workflows make still pictures)
+    vids = [w for w in db.q("SELECT id, data FROM workflows ORDER BY created DESC") if is_video(w)]
+    wid = doc.get("workflow_id") if any(w["id"] == doc.get("workflow_id") for w in vids) else \
+        (vids[0]["id"] if vids else None)
     reasons = []
-    wid = doc.get("workflow_id") or next((w["id"] for w in db.q("SELECT id FROM workflows ORDER BY created DESC")), None)
     if wid:
         if comfy.test_connection().get("ok"):
             if doc.get("workflow_id") != wid:
@@ -1071,6 +1078,9 @@ def _pick_engine(doc: Dict[str, Any]) -> Tuple[str, str]:
         reasons.append("ComfyUI לא עונה כרגע")
     else:
         reasons.append("אין workflow וידאו של ComfyUI מיובא")
+    if ltx_adapter.test_connection().get("ok"):
+        return "ltx", ""
+    reasons.append("LTX לא מחובר")
     if mlx_adapter.test_connection().get("ok"):
         return "mlx", ""
     reasons.append("MLX לא מחובר")

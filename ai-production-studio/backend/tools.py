@@ -91,17 +91,20 @@ def ffmpeg_filters() -> set:
 
 def run(args: List[str], *, job_id: Optional[str] = None, timeout: float = 3600,
         log: Optional[Callable[[str], None]] = None, actor: str = "tool",
-        cancel_check: Optional[Callable[[], bool]] = None, cwd: Optional[str] = None) -> Tuple[int, str, str]:
+        cancel_check: Optional[Callable[[], bool]] = None, cwd: Optional[str] = None,
+        env: Optional[Dict[str, str]] = None) -> Tuple[int, str, str]:
     exe = args[0]
     base = os.path.basename(exe)
     s = config.load_settings()
     allowed = {"ffmpeg", "ffprobe", "open"}
     mlx_cmd = (s.get("mlx") or {}).get("command") or ""
+    ltx_cmd = (s.get("ltx") or {}).get("command") or ""
     speech_ok = False
     if base.startswith("python"):
         from . import speech  # only the configured speech Python running the studio's own runner script
         speech_ok = speech.is_runner_call(args)
-    if not (base in allowed or speech_ok or (mlx_cmd and os.path.realpath(exe) == os.path.realpath(mlx_cmd))):
+    if not (base in allowed or speech_ok or (mlx_cmd and os.path.realpath(exe) == os.path.realpath(mlx_cmd))
+            or (ltx_cmd and os.path.realpath(exe) == os.path.realpath(ltx_cmd))):
         security.audit(actor, "tool.refused", base, {"reason": "not on approved tool list"}, ok=False)
         raise ToolError(f"הכלי {base} אינו ברשימת הכלים המאושרים", "not_allowed")
     for a in args:
@@ -111,7 +114,8 @@ def run(args: List[str], *, job_id: Optional[str] = None, timeout: float = 3600,
     if log:
         log("$ " + " ".join(_short(a) for a in args))
     p = subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, cwd=cwd,
-                         stdin=subprocess.DEVNULL, errors="replace")
+                         stdin=subprocess.DEVNULL, errors="replace",
+                         env={**os.environ, **env} if env else None)
     if job_id:
         with _procs_lock:
             _procs[job_id] = p

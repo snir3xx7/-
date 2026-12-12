@@ -15,14 +15,16 @@ import traceback
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-from . import (approvals, comfy, config, db, editor, jobs, lookbook, media, mlx_adapter, planner, projects, security,
-               tools)
+from . import (approvals, comfy, config, db, editor, jobs, lookbook, ltx_adapter, media, mlx_adapter, planner, projects,
+               security, tools)
 
 ENGINES = {
     "demo": {"label": "נכסי דמו (וידאו סינתטי מסומן DEMO)", "kind": "video", "proves_he":
              "מוכיח תכנון, עריכה, מיקס וייצוא — לא מוכיח יצירת וידאו במודל"},
     "footage": {"label": "חומר וידאו שהעליתי", "kind": "video", "proves_he": "סרט ערוך מחומר אמיתי שהעלית"},
     "comfyui": {"label": "ComfyUI (workflow וידאו ממופה ומאומת)", "kind": "video", "proves_he": "וידאו שנוצר במודל"},
+    "ltx": {"label": "LTX-2.3 (MLX מקומי, וידאו עם סאונד)", "kind": "video", "proves_he":
+            "וידאו עם סאונד שנוצר במודל LTX-2.3 מקומית"},
     "mlx": {"label": "MLX תמונות → אנימטיק מסטילס", "kind": "stills", "proves_he":
             "סטילס שנוצרו במודל + תנועה פשוטה — אנימטיק, לא וידאו של מודל"},
 }
@@ -126,6 +128,27 @@ def h_render_take(job, ctx):
         for o in outs:
             files.append(comfy.download(o, takes_dir))
         origin = "comfyui"
+    elif engine == "ltx":
+        seed = seed if seed is not None else comfy.random_seed()
+        image = None
+        # the frame approved in the visual look (same characters in every shot) comes first, then a reference
+        sf = next((a for a in doc["assets"] if a["id"] == shot.get("start_frame") and a["type"] == "image"), None)
+        if sf:
+            image = projects.asset_path(pid, sf)
+            settings["start_frame_used"] = sf["id"]
+            ctx.log("תמונת פתיחה: הפריים המאושר מ״לוק ויזואלי״")
+        elif shot.get("ref_ids"):
+            ref = next((r for r in doc.get("references", []) if r["id"] == shot["ref_ids"][0]), None)
+            asset = next((a for a in doc["assets"] if ref and a["id"] == ref["asset_id"]), None)
+            if asset and asset["type"] == "image":
+                image = projects.asset_path(pid, asset)
+                settings["image_ref_used"] = ref["id"]
+        out = takes_dir / f"{shot['id']}_{tid}.mp4"
+        ltx_adapter.generate(prompt, out, seed=seed, width=spec["width"], height=spec["height"], duration=take_dur,
+                             fps=spec["fps"], image=image, log=ctx.log, cancel=ctx.cancelled, job_id=job["id"])
+        files = [out]
+        origin = "ltx"
+        settings.update({"seed": seed, "model": "LTX-2.3 (" + (ltx_adapter.configured().get("mode") or "distilled") + ")"})
     elif engine == "mlx":
         out = projects.assets_dir(pid, "stills") / f"{shot['id']}_{tid}.png"
         mlx_adapter.generate(prompt, out, seed=seed, width=spec["width"], height=spec["height"], log=ctx.log,
@@ -558,6 +581,10 @@ def start(pid: str, engine: str, opts: Dict[str, Any]) -> Dict[str, Any]:
             raise ValueError("ComfyUI לא זמין: " + t.get("error", ""))
     if engine == "mlx" and not mlx_adapter.test_connection()["ok"]:
         raise ValueError("מנוע MLX לא מחובר")
+    if engine == "ltx":
+        t = ltx_adapter.test_connection()
+        if not t["ok"]:
+            raise ValueError("LTX לא מחובר: " + t.get("error", ""))
     if engine == "footage" and not any(a["type"] == "video" and a.get("origin") == "upload" for a in doc["assets"]):
         raise ValueError("לא הועלה חומר וידאו")
 
@@ -767,7 +794,7 @@ def _advance(pid: str) -> None:
                                 {"shot_id": target["id"], "engine": engine, "test": True,
                                  "workflow_id": prod.get("workflow_id"),
                                  **(prod.get("options") or {}).get("job_params", {}).get(target["id"], {})},
-                                heavy=engine in ("comfyui", "mlx", "demo"), priority=2)
+                                heavy=engine in ("comfyui", "mlx", "ltx", "demo"), priority=2)
 
             def mut(d):
                 d["production"]["test_job"] = tjid
@@ -866,7 +893,7 @@ def _advance(pid: str) -> None:
                 jobs.enqueue(pid, "render_take", f"טייק {s['id']} (ניסיון {tries + 1}/{max_att})",
                              {"shot_id": s["id"], "engine": engine, "workflow_id": prod.get("workflow_id"),
                               **(prod.get("options") or {}).get("job_params", {}).get(s["id"], {})},
-                             heavy=engine in ("comfyui", "mlx", "demo"), priority=5,
+                             heavy=engine in ("comfyui", "mlx", "ltx", "demo"), priority=5,
                              batch_id=prod.get("batch_id") or ("b_" + pid))
                 busy = True
             else:

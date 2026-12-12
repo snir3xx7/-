@@ -14,8 +14,8 @@ from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTextResponse, RedirectResponse, Response
 from pydantic import BaseModel
 
-from . import (approvals, bridge, builtin_wf, comfy, config, db, editor, exports, jobs, llm, lookbook, media, mlx_adapter, moments, orchestrator,
-               pipeline, planner, projects, security, skills, speech, syscheck, tools)
+from . import (approvals, bridge, builtin_wf, comfy, config, db, editor, exports, jobs, llm, lookbook, ltx_adapter, media, mlx_adapter, moments,
+               orchestrator, pipeline, planner, projects, security, skills, speech, syscheck, tools, turbomlx)
 
 app = FastAPI(title="אולפן הפקה AI", docs_url=None, redoc_url=None, openapi_url=None)
 TOKEN = ""
@@ -118,7 +118,7 @@ def get_settings():
     return config.load_settings()
 
 
-ALLOWED_SETTINGS = {"comfyui", "llm", "cloud", "mlx", "tools", "queue", "approval_mode", "uploads", "allowed_folders",
+ALLOWED_SETTINGS = {"comfyui", "llm", "cloud", "mlx", "ltx", "tools", "queue", "approval_mode", "uploads", "allowed_folders",
                     "video_engine", "automation"}
 
 
@@ -134,6 +134,15 @@ def patch_settings(body: Dict[str, Any]):
         allowed = {os.path.join(e["bin"], c) for e in envs for c in e["commands"]}
         if body["mlx"]["command"] not in allowed:
             err(400, "אפשר לבחור רק פקודת MLX שנמצאה בבדיקת המערכת")
+    if "ltx" in body:
+        lx = body["ltx"]
+        if lx.get("command") and not ltx_adapter.valid_command(lx["command"]):
+            err(400, "פקודת LTX חייבת להיות קובץ הפעלה בשם ltx-2-mlx")
+        for k in ("model", "gemma"):
+            if lx.get(k) and not ltx_adapter.valid_weights_dir(lx[k]):
+                err(400, f"תיקיית {k} של LTX לא תקינה (חסר config.json)")
+        if "mode" in lx and lx["mode"] not in ltx_adapter.MODES:
+            err(400, "מצב LTX לא חוקי")
     if "tools" in body:
         for name, p in body["tools"].items():
             if name not in ("ffmpeg", "ffprobe") or (p and p not in tools.find_all(name)):
@@ -153,7 +162,7 @@ def patch_settings(body: Dict[str, Any]):
         for f in body["allowed_folders"]:
             if not os.path.isabs(f) or not os.path.isdir(f) or os.path.realpath(f) in ("/", str(Path.home())):
                 err(400, f"תיקייה לא מתאימה: {f}")
-    if "video_engine" in body and body["video_engine"] not in ("", "auto", "demo", "comfyui", "mlx", "footage"):
+    if "video_engine" in body and body["video_engine"] not in ("", "auto", "demo", "comfyui", "ltx", "mlx", "footage"):
         err(400, "מנוע לא מוכר")
     if "automation" in body:
         au = body["automation"]
@@ -221,6 +230,8 @@ def test_connection(name: str):
         return comfy.test_connection()
     if name == "mlx":
         return mlx_adapter.test_connection()
+    if name == "ltx":
+        return ltx_adapter.test_connection()
     if name == "llm":
         return llm.status()
     if name == "llm_probe":
@@ -534,6 +545,92 @@ async def upload(pid: str, file: UploadFile = File(...), role: str = Form("auto"
     return {"asset_id": aid, "kind": kind, "meta": meta, "project": doc}
 
 
+@app.post("/api/connections/ltx/autodetect")
+def ltx_autodetect():
+    """Fill the LTX settings from the CLI and the weights found in their usual places (no downloads)."""
+    found = ltx_adapter.discover()
+    missing = [k for k, v in found.items() if not v]
+    if missing:
+        return {"ok": False, "found": found, "error": "לא נמצאו: " + ", ".join(missing)}
+    config.save_settings({"ltx": found})
+    security.audit("user", "settings.update", "ltx", {"autodetect": True})
+    return {"found": found, **ltx_adapter.test_connection()}
+
+
+class TurboImport(BaseModel):
+    ids: List[str]
+
+
+@app.get("/api/turbomlx/history")
+def turbomlx_history():
+    return {"folder": str(turbomlx.HISTORY_DIR), "items": turbomlx.history()}
+
+
+@app.get("/api/turbomlx/poster/{item_id}")
+def turbomlx_poster(item_id: str):
+    it = next((i for i in turbomlx.history() if i["id"] == item_id and i["poster"]), None)
+    if not it:
+        err(404, "לא נמצא")
+    p = turbomlx.path_of({"file": it["poster"]})
+    if not p.is_file():
+        err(404, "לא נמצא")
+    return FileResponse(str(p))
+
+
+@app.post("/api/projects/{pid}/turbomlx/import")
+def turbomlx_import(pid: str, body: TurboImport):
+    """Copy clips from Turbo MLX History into the project as footage (the originals stay in place)."""
+    projects.get(pid)
+    items = {i["id"]: i for i in turbomlx.history()}
+    if not body.ids or any(i not in items for i in body.ids):
+        err(404, "פריט לא נמצא בהיסטוריה של Turbo MLX")
+    added: List[Dict[str, Any]] = []
+    for iid in body.ids:
+        it = items[iid]
+        src = turbomlx.path_of(it)
+        name = security.sanitize_filename("turbomlx-" + src.name)
+        kind = security.kind_for_ext(os.path.splitext(name)[1].lower())
+        if kind not in ("video", "image"):
+            added.append({"id": iid, "skipped": "סוג קובץ לא נתמך"})
+            continue
+        dst = security.safe_join(projects.assets_dir(pid, "media" if kind == "video" else "refs"), name)
+        if dst.exists():
+            added.append({"id": iid, "skipped": "כבר יובא"})
+            continue
+        shutil.copy2(src, dst)
+        try:
+            meta: Dict[str, Any] = {"size": dst.stat().st_size, **media.probe(dst)}
+        except tools.ToolError as ex:
+            dst.unlink(missing_ok=True)
+            err(422, f"הקובץ {src.name} לא נקרא: {ex}")
+        meta["source"] = {"app": "Turbo MLX", "history_id": iid, "model": it["model"], "prompt": it["prompt"],
+                          "seed": it["seed"], "created": it["created"]}
+        thumb = None
+        try:
+            tp = projects.assets_dir(pid, "thumbs") / (dst.stem + "_thumb.jpg")
+            if kind == "video":
+                media.frame_at(dst, min(1.0, (meta.get("duration") or 0) / 3), tp)
+            else:
+                media.image_thumb(dst, tp)
+            thumb = str(tp.relative_to(projects.project_dir(pid)))
+        except tools.ToolError:
+            pass
+        rel = str(dst.relative_to(projects.project_dir(pid)))
+        label = f"Turbo MLX · {it['model']}"
+
+        def mut(doc, rel=rel, kind=kind, name=name, meta=meta, thumb=thumb, label=label, iid=iid):
+            a = projects.add_asset(doc, rel, kind, name, "upload", meta, label=label)
+            a["thumb"] = thumb
+            if kind == "image":
+                doc["references"].append({"id": db.new_id("r_"), "asset_id": a["id"], "role": "style", "match": {},
+                                          "avoid": "", "notes": "", "shot_ids": [], "used_visually": False,
+                                          "created": db.now()})
+            added.append({"id": iid, "asset_id": a["id"], "file": name})
+        projects.mutate(pid, mut, f"ייבוא מ־Turbo MLX: {name}", "user")
+        security.audit("user", "turbomlx.import", name, {"history_id": iid})
+    return {"imported": added, "project": projects.get(pid)}
+
+
 @app.get("/api/data/{path:path}")
 def data_file(path: str):
     if not path.startswith("projects/"):
@@ -676,13 +773,15 @@ def shot_action(pid: str, sid: str, body: ShotAction):
         if eng == "auto":
             eng = orchestrator._pick_engine(doc)[0]
         if eng not in pipeline.ENGINES:
-            err(400, "בחר מנוע: demo / footage / comfyui / mlx")
+            err(400, "בחר מנוע: demo / footage / comfyui / ltx / mlx")
         if eng == "comfyui" and not comfy.test_connection()["ok"]:
             err(503, "ComfyUI לא זמין")
+        if eng == "ltx" and not ltx_adapter.test_connection()["ok"]:
+            err(503, "LTX לא מחובר")
         jid = jobs.enqueue(pid, "render_take", f"טייק {sid} ({eng})",
                            {"shot_id": sid, "engine": eng, "seed": body.seed, "workflow_id": doc.get("workflow_id"),
                             **{k: v for k, v in body.params.items() if k in ("fail_times",)}},
-                           heavy=eng in ("comfyui", "mlx", "demo"))
+                           heavy=eng in ("comfyui", "mlx", "ltx", "demo"))
         return {"job_id": jid}
     if a == "alternatives":
         def mut(d):
@@ -694,8 +793,8 @@ def shot_action(pid: str, sid: str, body: ShotAction):
             s.setdefault("alternatives", []).append({"created": db.now(), "variants": alts[: max(2, body.count + 1)]})
         return projects.mutate(pid, mut, f"חלופות ל־{sid}", "user")
     if a == "ab_test":
-        if body.engine not in ("comfyui", "mlx"):
-            err(400, "מבחן A/B אפשרי רק עם מנוע רנדר אמיתי שתומך ב־Seed קבוע (ComfyUI ממופה או MLX)")
+        if body.engine not in ("comfyui", "mlx", "ltx"):
+            err(400, "מבחן A/B אפשרי רק עם מנוע רנדר אמיתי שתומך ב־Seed קבוע (ComfyUI ממופה, LTX או MLX)")
         seed = body.seed or 1234
         var = body.ab_variable or "prompt_variant"
         j1 = jobs.enqueue(pid, "render_take", f"A/B {sid} A", {"shot_id": sid, "engine": body.engine, "seed": seed,

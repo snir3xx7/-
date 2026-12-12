@@ -51,6 +51,7 @@ export const ORIGIN_HE: Record<string, string> = {
   demo: "דמו סינתטי — לא פלט מודל",
   comfyui: "נוצר במודל (ComfyUI)",
   "mlx-still": "סטיל ממודל MLX",
+  ltx: "נוצר במודל (LTX-2.3)",
   upload: "חומר שהועלה",
   still: "סטיל",
 };

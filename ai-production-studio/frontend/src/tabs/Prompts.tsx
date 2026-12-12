@@ -19,11 +19,11 @@ const PART_HE: Record<string, string> = {
 export default function PromptsTab({ pid, doc, reload }: TabProps) {
   const [sid, setSid] = useState(doc.shots[0]?.id || "");
   const [profiles, setProfiles] = useState<any>({});
-  const [engines, setEngines] = useState<{ comfy: boolean; mlx: boolean }>({ comfy: false, mlx: false });
+  const [engines, setEngines] = useState<{ comfy: boolean; ltx: boolean; mlx: boolean }>({ comfy: false, ltx: false, mlx: false });
   useEffect(() => {
     api.get("/api/models/profiles").then(setProfiles);
-    Promise.all([api.post("/api/connections/test/comfyui"), api.post("/api/connections/test/mlx")]).then(([c, m]) =>
-      setEngines({ comfy: !!c.ok, mlx: !!m.ok })
+    Promise.all([api.post("/api/connections/test/comfyui"), api.post("/api/connections/test/ltx"), api.post("/api/connections/test/mlx")]).then(([c, l, m]) =>
+      setEngines({ comfy: !!c.ok, ltx: !!l.ok, mlx: !!m.ok })
     );
   }, []);
   const shot = doc.shots.find((s: any) => s.id === sid);
@@ -142,18 +142,18 @@ export default function PromptsTab({ pid, doc, reload }: TabProps) {
             </table>
             <div className="row" style={{ marginTop: 8 }}>
               <button
-                disabled={!(engines.comfy || engines.mlx) || shot.locked}
-                title={engines.comfy || engines.mlx ? "" : "נדרש מנוע רנדר מחובר (ComfyUI או MLX)"}
+                disabled={!(engines.comfy || engines.ltx || engines.mlx) || shot.locked}
+                title={engines.comfy || engines.ltx || engines.mlx ? "" : "נדרש מנוע רנדר מחובר (LTX, ComfyUI או MLX)"}
                 onClick={async () => {
                   const r: any = await run(
-                    api.post(`/api/projects/${pid}/shots/${sid}/action`, { action: "ab_test", engine: engines.comfy ? "comfyui" : "mlx", ab_variable: "prompt_variant" })
+                    api.post(`/api/projects/${pid}/shots/${sid}/action`, { action: "ab_test", engine: engines.ltx ? "ltx" : engines.comfy ? "comfyui" : "mlx", ab_variable: "prompt_variant" })
                   );
                   if (r) alert(r.note_he);
                 }}
               >
                 מבחן A/B (שינוי אחד, Seed קבוע)
               </button>
-              {!(engines.comfy || engines.mlx) && <span className="muted">מבחן A/B זמין רק כשיש רנדר עובד. לא מוכרזת גרסה ״הכי טובה״ בלי תוצאה שנבדקה.</span>}
+              {!(engines.comfy || engines.ltx || engines.mlx) && <span className="muted">מבחן A/B זמין רק כשיש רנדר עובד. לא מוכרזת גרסה ״הכי טובה״ בלי תוצאה שנבדקה.</span>}
             </div>
           </div>
           <div className="panel">
