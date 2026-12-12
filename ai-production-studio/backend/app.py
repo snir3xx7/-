@@ -1630,6 +1630,10 @@ def startup() -> str:
     db.init()
     TOKEN = security.load_or_create_token()
     orchestrator.seed_agents()
+    try:
+        builtin_wf.refresh()  # ready-made workflows added before an update run as shipped now
+    except Exception:  # noqa: BLE001 — never block the start
+        pass
     jobs.worker.start()
     for p in projects.list_all():
         d = projects.get(p["id"])

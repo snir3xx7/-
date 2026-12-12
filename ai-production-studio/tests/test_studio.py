@@ -1316,9 +1316,11 @@ subprocess.run(["ffmpeg", "-y", "-v", "error", "-f", "lavfi", "-i", f"testsrc2=s
         self.assertEqual((n - 1) % 4, 0)
         self.assertLessEqual(n, 81)
         self.assertEqual((w % 16, h % 16), (0, 0))
-        self.assertLessEqual(w * h, 848 * 480)
+        self.assertLessEqual(w * h, 640 * 384)
+        self.assertEqual(wf["15"]["class_type"], "VAEDecodeTiled")  # decoded in pieces: the crash point on a Mac
         self.assertTrue(wf["11"]["inputs"]["image"].startswith("ref_"))  # the approved frame was uploaded
         self.assertGreater(mock.get("/mock/state")["frees"], frees0)     # memory freed before the big model
+        self.assertGreaterEqual(mock.get("/mock/state")["frees"], frees0 + 2)  # and freed again after it
         doc = c.get(f"/api/projects/{pid}")
         t = next(x for x in doc["takes"] if x["shot_id"] == "S01")
         self.assertEqual(t["settings"]["start_frame_used"], fr["selected"])
@@ -1329,7 +1331,7 @@ subprocess.run(["ffmpeg", "-y", "-v", "error", "-f", "lavfi", "-i", f"testsrc2=s
         res = next(x for x in t["qc"]["technical"]["checks"] if x["name"] == "רזולוציה")
         self.assertEqual(res["status"], "pass", res)
         note("Wan 2.2 from frame to video: ready-made, Apache 2.0, no fp8 files; needs an approved frame; "
-             "4n+1 frames ≤81 at 16 fps, ≤848x480 in 16s; memory freed first; QC against the model's own size",
+             "4n+1 frames ≤81 at 16 fps, ≤640x384 in 16s, tiled decode; memory freed before and after; QC against the model's own size",
              True, "MOCK ComfyUI")
 
 

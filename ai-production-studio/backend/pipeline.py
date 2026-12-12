@@ -163,6 +163,8 @@ def h_render_take(job, ctx):
             raise comfy.ComfyError("הרנדר הסתיים בלי קובצי פלט", "render_failed")
         for o in outs:
             files.append(comfy.download(o, takes_dir))
+        if vid.get("free_memory_first"):
+            comfy.free_memory(ctx.log)  # the video model out of memory before checks and the next shot
         origin = "comfyui"
     elif engine == "ltx":
         seed = seed if seed is not None else comfy.random_seed()

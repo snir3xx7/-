@@ -69,6 +69,29 @@ class BuiltinWorkflowTests(unittest.TestCase):
             self.assertEqual(len(full), len(api))
             self.assertEqual(sum(m["size"] for m in b["models"]) > 30e9, True)
 
+    def test_old_copy_takes_the_shipped_graph(self):
+        """Wan was added before the update (whole-video decode, 848x480): after it, the same id runs the lighter graph."""
+        old = builtin_wf.load_api("wan22_i2v_a14b")
+        old["15"] = {"class_type": "VAEDecode", "inputs": {"samples": ["14", 0], "vae": ["10", 0]}}
+        data = {"api": old, "original": old, "builtin": "wan22_i2v_a14b", "mapping_confirmed": True,
+                "mapping": builtin_wf.BUILTIN["wan22_i2v_a14b"]["mapping"], "ref_style": None,
+                "video": dict(builtin_wf.BUILTIN["wan22_i2v_a14b"]["video"], max_pixels=848 * 480)}
+        import json
+        writes = []
+        with mock.patch.object(builtin_wf.db, "q", return_value=[{"id": "wf_1", "data": json.dumps(data)}]), \
+                mock.patch.object(builtin_wf.db, "x", side_effect=lambda sql, a: writes.append(a)), \
+                mock.patch.object(builtin_wf.security, "audit"):
+            self.assertEqual(builtin_wf.refresh(), ["wan22_i2v_a14b"])
+        new = json.loads(writes[0][0])
+        self.assertEqual(writes[0][1], "wf_1")
+        self.assertEqual(new["api"]["15"]["class_type"], "VAEDecodeTiled")
+        self.assertEqual(new["video"]["max_pixels"], 640 * 384)
+        self.assertTrue(new["mapping_confirmed"])
+        same = [{"id": "wf_1", "data": json.dumps(new)}]
+        with mock.patch.object(builtin_wf.db, "q", return_value=same), mock.patch.object(builtin_wf.db, "x") as x:
+            self.assertEqual(builtin_wf.refresh(), [])  # up to date: nothing written
+            x.assert_not_called()
+
     def test_installer_lists_the_same_files(self):
         for b in builtin_wf.BUILTIN.values():
             sh = (Path(__file__).resolve().parent.parent / b["installer"]).read_text().replace("$HF", builtin_wf.HF)
@@ -229,7 +252,7 @@ class VideoInstallerTests(unittest.TestCase):
         for d in ("models", "comfy_extras", "custom_nodes/ComfyUI-GGUF", "venv/bin"):
             (c / d).mkdir(parents=True)
         (c / "comfy_extras" / "n.py").write_text("class WanImageToVideo(x):\nclass CreateVideo(x):\nclass SaveVideo(x):\n")
-        (c / "nodes.py").write_text("class KSamplerAdvanced:\n")
+        (c / "nodes.py").write_text("class KSamplerAdvanced:\nclass VAEDecodeTiled:\n")
         for m in builtin_wf.BUILTIN["wan22_i2v_a14b"]["models"]:  # already there: nothing to download
             (c / "models" / m["folder"]).mkdir(exist_ok=True)
             with open(c / "models" / m["folder"] / m["file"], "wb") as f:

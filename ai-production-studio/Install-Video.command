@@ -94,7 +94,7 @@ if [ -z "$CPY" ]; then
 fi
 
 # ---------------------------------------------------------------- ComfyUI must be new enough for Wan 2.2 (built-in nodes)
-for node in WanImageToVideo CreateVideo SaveVideo KSamplerAdvanced; do
+for node in WanImageToVideo CreateVideo SaveVideo KSamplerAdvanced VAEDecodeTiled; do
   if ! grep -rqsE "class $node[(:]|\"$node\"" "$COMFY/comfy_extras" "$COMFY/nodes.py" 2>/dev/null; then
     say ""
     say "⚠ ה־ComfyUI בתיקייה $COMFY ישן מדי: חסר בו הצומת $node."

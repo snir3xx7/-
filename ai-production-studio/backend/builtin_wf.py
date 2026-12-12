@@ -100,7 +100,7 @@ BUILTIN: Dict[str, Dict[str, Any]] = {
                     "height": {"node": "12", "field": "height"}, "frames": {"node": "12", "field": "length"},
                     "fps": {"node": "16", "field": "fps"}, "image": {"node": "11", "field": "image"}},
         # how the studio sizes a take for this model (see pipeline._video_plan)
-        "video": {"native_fps": 16, "frame_step": 4, "max_frames": 81, "max_pixels": 848 * 480, "min_fps": 8,
+        "video": {"native_fps": 16, "frame_step": 4, "max_frames": 81, "max_pixels": 640 * 384, "min_fps": 8,
                   "timeout_s": 3600, "needs_image": True, "free_memory_first": True},
     },
 }
@@ -136,6 +136,7 @@ def register(key: str) -> str:
         raise KeyError(key)
     reg = registered()
     if key in reg:
+        refresh()
         return reg[key]
     b = BUILTIN[key]
     api = load_api(key)
@@ -147,3 +148,28 @@ def register(key: str) -> str:
     db.x("INSERT INTO workflows(id,name,data,created) VALUES(?,?,?,?)", (wid, b["name"], db.jdump(data), db.now()))
     security.audit("user", "workflow.builtin", wid, {"key": key})
     return wid
+
+
+def refresh() -> List[str]:
+    """After an update: a ready-made workflow already added keeps its id, but takes the shipped graph, mapping
+    and sizing (e.g. a lighter decode), so an old copy never runs. Returns the keys that changed."""
+    changed = []
+    for r in db.q("SELECT id, data FROM workflows"):
+        data = db.jload(r["data"], {})
+        key = data.get("builtin")
+        if key not in BUILTIN:
+            continue
+        b = BUILTIN[key]
+        try:
+            api = load_api(key)
+        except (OSError, ValueError):
+            continue
+        new = dict(data, original=api, api=api, mapping=b["mapping"], ref_style=b["ref_style"])
+        if b.get("video"):
+            new["video"] = b["video"]
+        if new != data:
+            db.x("UPDATE workflows SET data=? WHERE id=?", (db.jdump(new), r["id"]))
+            changed.append(key)
+    if changed:
+        security.audit("system", "workflow.builtin.refresh", ",".join(changed), {})
+    return changed

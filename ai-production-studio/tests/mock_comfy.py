@@ -65,6 +65,7 @@ OBJECT_INFO = {
     "CFGGuider": {"input": {"required": {"cfg": ["FLOAT"]}}},
     "SamplerCustomAdvanced": {"input": {"required": {}}},
     "VAEDecode": {"input": {"required": {}}},
+    "VAEDecodeTiled": {"input": {"required": {"tile_size": ["INT"], "overlap": ["INT"], "temporal_size": ["INT"], "temporal_overlap": ["INT"]}}},
     "SaveImage": {"input": {"required": {"filename_prefix": ["STRING"]}}},
 }
 
