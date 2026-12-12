@@ -8,7 +8,7 @@ from pathlib import Path
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from backend import builtin_wf, comfy, lookbook, media, orchestrator, review, tools  # noqa: E402
+from backend import aistudio, builtin_wf, comfy, lookbook, media, orchestrator, review, tools  # noqa: E402
 
 FFMPEG7 = """Filters:
   T.. = Timeline support
@@ -26,6 +26,23 @@ FFMPEG8 = """Filters:
 
 
 class Units(unittest.TestCase):
+    def test_ai_studio_runs_only_the_users_own_script(self):
+        import os
+        import tempfile
+        with tempfile.TemporaryDirectory() as h, tempfile.TemporaryDirectory() as other:
+            good = Path(h) / "ai-video-agent" / "scripts" / "studio_web.py"
+            good.parent.mkdir(parents=True)
+            good.write_text("print(1)")
+            (Path(h) / "evil.py").write_text("x")
+            (Path(other) / "studio_web.py").write_text("x")
+            link = Path(h) / "studio_web.py"
+            os.symlink(Path(other) / "studio_web.py", link)
+            with mock.patch.dict(os.environ, {"HOME": h}):
+                self.assertTrue(aistudio._valid_script(good))
+                self.assertFalse(aistudio._valid_script(Path(h) / "evil.py"))  # another name
+                self.assertFalse(aistudio._valid_script(Path(other) / "studio_web.py"))  # outside home
+                self.assertFalse(aistudio._valid_script(link))  # a link out of home
+
     def test_agent_that_ran_out_of_time_gets_a_longer_second_try(self):
         from pydantic import BaseModel
 

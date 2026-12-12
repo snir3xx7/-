@@ -16,7 +16,7 @@ from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTextResponse, RedirectResponse, Response
 from pydantic import BaseModel
 
-from . import (approvals, bridge, builtin_wf, comfy, comfylaunch, config, db, editor, exports, jobs, llm, lookbook, ltx_adapter, media, mlx_adapter, moments,
+from . import (aistudio, approvals, bridge, builtin_wf, comfy, comfylaunch, config, db, editor, exports, jobs, llm, lookbook, ltx_adapter, media, mlx_adapter, moments,
                orchestrator, pipeline, planner, projects, security, skills, speech, syscheck, tools, turbomlx)
 
 app = FastAPI(title="אולפן הפקה AI", docs_url=None, redoc_url=None, openapi_url=None)
@@ -47,7 +47,9 @@ async def guard(request: Request, call_next):
     resp.headers["Referrer-Policy"] = "no-referrer"
     resp.headers["Content-Security-Policy"] = ("default-src 'self'; img-src 'self' data: blob:; media-src 'self' blob:; "
                                                "style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'; "
-                                               "frame-ancestors 'none'")
+                                               "frame-ancestors 'none'; "
+                                               # only the user's own AI studio on this computer may be shown inside
+                                               f"frame-src http://127.0.0.1:{aistudio.port()} http://localhost:{aistudio.port()}")
     return resp
 
 
@@ -150,7 +152,7 @@ def get_settings():
 
 
 ALLOWED_SETTINGS = {"comfyui", "llm", "cloud", "mlx", "ltx", "tools", "queue", "approval_mode", "uploads", "allowed_folders",
-                    "video_engine", "automation"}
+                    "video_engine", "automation", "ai_studio"}
 
 
 @app.patch("/api/settings")
@@ -160,6 +162,11 @@ def patch_settings(body: Dict[str, Any]):
         err(400, "הגדרות לא מוכרות: " + ", ".join(bad))
     if "approval_mode" in body and body["approval_mode"] not in ("milestones", "concept_test_roughcut", "auto"):
         err(400, "מצב אישור לא חוקי")
+    if "ai_studio" in body:
+        a = body["ai_studio"] if isinstance(body["ai_studio"], dict) else {}
+        # only on/off from the screen; the script and its python are found by the studio, never typed in
+        if set(a) - {"enabled"} or not isinstance(a.get("enabled", True), bool):
+            err(400, "בסטודיו AI אפשר לשנות כאן רק הפעלה/כיבוי")
     if "mlx" in body and body["mlx"].get("command"):
         envs = syscheck.mlx_envs()
         allowed = {os.path.join(e["bin"], c) for e in envs for c in e["commands"]}
@@ -1302,6 +1309,19 @@ def produce(pid: str, body: ProduceReq):
 def produce_stop(pid: str):
     pipeline.stop(pid)
     return projects.get(pid)["production"]
+
+
+@app.get("/api/aistudio")
+def aistudio_status():
+    st = aistudio.status()
+    if st["running"]:
+        threading.Thread(target=aistudio.remember, daemon=True).start()
+    return st
+
+
+@app.post("/api/aistudio/start")
+def aistudio_start():
+    return aistudio.start(config.LOGS_DIR)
 
 
 @app.post("/api/projects/{pid}/produce/cancel")

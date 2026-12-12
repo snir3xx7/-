@@ -257,3 +257,9 @@ option { background: #0e1322; color: var(--text); }
 .pill.k-ok { background: rgba(37, 208, 165, 0.2); color: #8ff0c2; }
 .pill.k-warn { background: rgba(245, 184, 75, 0.2); color: #ffd98c; }
 .pill.k-off { background: rgba(255, 255, 255, 0.08); color: var(--muted); }
+
+/* the user's AI studio inside this studio */
+.main.full { padding: 0; overflow: hidden; }
+.aistudio { display: flex; flex-direction: column; height: 100%; }
+.aistudio-bar { display: flex; align-items: center; gap: 10px; padding: 6px 16px; font-size: 13px; color: var(--muted); border-bottom: 1px solid var(--line); background: rgba(10, 14, 26, 0.6); }
+.aistudio-frame { flex: 1; width: 100%; border: 0; background: #070a12; }

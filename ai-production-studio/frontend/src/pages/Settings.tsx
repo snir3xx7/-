@@ -89,6 +89,14 @@ export default function Settings() {
         </div>
       </div>
       <div className="panel">
+        <h3>🎨 הסטודיו AI בתוך האולפן</h3>
+        <label className="row">
+          <input type="checkbox" checked={s.ai_studio?.enabled !== false}
+            onChange={(e) => save({ ai_studio: { enabled: e.target.checked } })} />
+          להפעיל את הסטודיו AI (ai-video-agent) אוטומטית כשפותחים את המסך ״🎨 סטודיו AI״
+        </label>
+      </div>
+      <div className="panel">
         <h3>ComfyUI ברקע — בלי חלון Terminal</h3>
         <label className="row">
           <input type="checkbox" checked={s.comfyui?.autostart !== false}

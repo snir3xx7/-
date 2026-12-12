@@ -56,6 +56,8 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
     "look": {"min_identity": 7, "max_attempts": 3},
     "uploads": {"max_mb": 4096},
     "allowed_folders": [],
+    # the user's own "AI studio" (ai-video-agent), shown inside this studio and started when that screen opens
+    "ai_studio": {"enabled": True, "script": "", "python": "", "port": 8770},
     "video_engine": "auto",  # "auto" (what is connected) | "" (ask) | "comfyui" | "mlx" | "demo"
 }
 

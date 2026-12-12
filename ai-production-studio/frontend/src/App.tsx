@@ -10,6 +10,7 @@ import Skills from "./pages/Skills";
 import Settings from "./pages/Settings";
 import Audit from "./pages/Audit";
 import ProductionsPage from "./pages/Productions";
+import AiStudio from "./pages/AiStudio";
 
 function useHash() {
   const [h, setH] = useState(location.hash || "#/home");
@@ -52,7 +53,7 @@ export default function App() {
   if (!session) return <div className="main">טוען…</div>;
   const parts = hash.replace(/^#\//, "").split("/");
   if (parts[0] === "p" && !parts[1]) parts[1] = localStorage.getItem("pid") || "";
-  const known = ["home", "my", "p", "status", "connections", "agents", "skills", "settings", "audit"];
+  const known = ["home", "my", "ai", "p", "status", "connections", "agents", "skills", "settings", "audit"];
   // unknown route, or a project route with no project yet → home screen
   const page = known.includes(parts[0]) && !(parts[0] === "p" && !parts[1]) ? parts[0] : "home";
   const nav = (id: string, label: string) => (
@@ -66,6 +67,7 @@ export default function App() {
         <span className="brand">🎬 אולפן הפקה AI</span>
         {nav("home", "🎬 יצירה")}
         {nav("my", "📂 ההפקות שלי")}
+        {nav("ai", "🎨 סטודיו AI")}
         {nav("settings", "⚙️ הגדרות")}
         {adv && (
           <>
@@ -103,9 +105,10 @@ export default function App() {
           כבה שרת
         </button>
       </header>
-      <main className="main">
+      <main className={`main ${page === "ai" ? "full" : ""}`}>
         {page === "home" && <Home session={session} advanced={adv} />}
         {page === "my" && <ProductionsPage />}
+        {page === "ai" && <AiStudio />}
         {page === "p" && <ProjectPage pid={parts[1]} tab={parts[2] || "brief"} />}
         {page === "status" && <StatusPage />}
         {page === "connections" && <Connections />}
