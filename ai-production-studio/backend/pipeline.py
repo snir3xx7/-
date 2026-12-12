@@ -259,6 +259,9 @@ def _footage_take(pid, shot, tid, ctx):
 
 # ---------------------------------------------------------------- QC
 
+QC_VISION_TIMEOUT = 240
+
+
 @jobs.handler("qc_take")
 def h_qc(job, ctx):
     pid = job["project_id"]
@@ -308,13 +311,20 @@ def h_qc(job, ctx):
                                 "character_match:bool, artifacts:[string], notes:string}.",
                                 f"Clip idea: {idea}. Shot spec: {shot.get('action_en')}; {shot.get('frame_size')}; "
                                 f"{shot.get('camera_move')}. Frames at 20/50/80%.", images=frames, actor="qc",
+                                # a look at 3 frames: no long thinking, and never more than a few minutes
+                                # (seen on the Mac: 22 minutes right after a heavy render)
+                                timeout=QC_VISION_TIMEOUT, effort="low",
                                 # the small vision model is enough here and is far faster than the main model
                                 model=(llm_s.get("qc_vision_model") or "").strip() or None)
             vis_status = "pass" if ans.get("action_ok") and ans.get("character_match") and not ans.get(
                 "artifacts") else "needs_review"
             vis_note = f"מודל חזותי (3 פריימים מדוגמים): {ans}"
         except Exception as e:  # noqa: BLE001
-            vis_status, vis_note = "not_performed", f"בדיקה חזותית נכשלה ולכן לא בוצעה: {e}"
+            slow = "timed out" in str(e).lower() or "timeout" in str(e).lower()
+            vis_status, vis_note = "not_performed", (
+                f"הבדיקה החזותית ארכה יותר מ־{QC_VISION_TIMEOUT // 60} דקות ולכן דולגה — כדאי להציץ בטייק בעצמך"
+                if slow else f"בדיקה חזותית נכשלה ולכן לא בוצעה: {e}")
+            ctx.log(vis_note)
     if tech["status"] == "fail":
         verdict = "rejected"
     elif tech["status"] == "warn" or vis_status == "needs_review":
@@ -811,8 +821,14 @@ def _look_stage(pid, doc, prod, mode, engine, goto):
     if look["phase"] in (0, 1):
         doc = projects.get(pid)
         kinds = ("character", "location", "prop") if look["phase"] == 0 else ("frame",)
-        ids = lookbook.enqueue_missing(pid, look["engine"], item_ids=[i["id"] for i in doc.get("lookbook", [])
-                                                                     if i["kind"] in kinds])
+        want_ids = [i["id"] for i in doc.get("lookbook", []) if i["kind"] in kinds]
+        if look["phase"] == 1:
+            up = set((prod.get("upgrade") or {}).get("shots") or [])
+            if up:      # upgrading a draft: a starting frame only for the shots being made again
+                want_ids = [i["id"] for i in doc.get("lookbook", []) if i["kind"] == "frame" and i.get("ref") in up]
+            elif (prod.get("options") or {}).get("draft"):
+                want_ids = []   # the fast draft engine starts from text; frames are made at upgrade, if needed
+        ids = lookbook.enqueue_missing(pid, look["engine"], item_ids=want_ids)
         look = {**look, "phase": look["phase"] + 1, "jobs": ids}
 
         def m_l(d):
@@ -825,12 +841,16 @@ def _look_stage(pid, doc, prod, mode, engine, goto):
         return _advance(pid)
     # phase 2 done
     note = ""
-    if auto_ok:
+    up_shots = set((prod.get("upgrade") or {}).get("shots") or [])
+    if auto_ok or up_shots:
         res = {"n": 0}
 
         def m_fr(d):
             for it in d.get("lookbook", []):
                 shot = next((s for s in d["shots"] if s["id"] == it.get("ref")), None)
+                # an upgrade: the user already picked these shots, and the engine cannot start without a frame
+                if up_shots and not auto_ok and it.get("ref") not in up_shots:
+                    continue
                 # a shot tied to a real reference picture (a product, a person) keeps that reference
                 if it["kind"] == "frame" and it.get("selected") and not it.get("approved") and shot \
                         and not shot.get("ref_ids"):
@@ -845,7 +865,10 @@ def _look_stage(pid, doc, prod, mode, engine, goto):
         note += "; זהות דמות נמוכה ב: " + ", ".join(low[:6]) + " — כדאי להשוות בטאב ״לוק ויזואלי״"
     sm = lookbook.summary(projects.get(pid))
     pics = sum(v["with_image"] for v in sm.values())
-    goto("concept", f"לוק ויזואלי מוכן: {pics} תמונות ({look['engine']['label']})" + note +
+    if (prod.get("options") or {}).get("draft") and not prod.get("upgrade"):
+        note += "; טיוטה: בלי פריים לכל שוט (ייווצר רק לשוטים שתשדרג)"
+    goto("rendering" if prod.get("upgrade") else "concept",
+         f"לוק ויזואלי מוכן: {pics} תמונות ({look['engine']['label']})" + note +
          (f"; {look['failed']} תמונות נכשלו (לא עוצר את ההפקה)" if look.get("failed") else ""))
     return _advance(pid)
 
@@ -1268,6 +1291,14 @@ def upgrade(pid: str, shot_ids: List[str]) -> Dict[str, Any]:
     if q == "ltx" or q not in ENGINES:
         raise ValueError("אין מנוע איכותי לשדרוג")
     sj = _shot_jobs(pid)
+    # an image-to-video engine needs a starting frame; the draft skipped them, so make them now (chosen shots only)
+    need_frames = False
+    look = prod.get("look") or {}
+    if q == "comfyui" and look.get("engine"):
+        wf_row = db.q1("SELECT data FROM workflows WHERE id=?", (opts.get("workflow_id") or doc.get("workflow_id"),))
+        need_frames = bool(((db.jload(wf_row["data"], {}) if wf_row else {}).get("video") or {}).get("needs_image"))
+    have = {s["id"] for s in doc["shots"] if s.get("start_frame")}
+    need_frames = need_frames and bool(ids - have)
 
     def mut(d):
         approvals.reset(pid, ["takes_review", "roughcut", "missing_take"])
@@ -1280,7 +1311,11 @@ def upgrade(pid: str, shot_ids: List[str]) -> Dict[str, Any]:
                 s["upgrade"] = True
                 base[s["id"]] = sum(max(1, int(j.get("attempts") or 1)) for j in sj.get(s["id"], [])
                                     if not j["params"].get("ab"))
-        p.update({"active": True, "engine": q, "engine_label": ENGINES[q]["label"], "stage": "rendering",
+        if need_frames:
+            p["look"] = {**look, "phase": 1, "jobs": []}
+            _set_step(d, "look", "active", f"פריים פתיחה ל־{len(ids - have)} שוטים לפני השדרוג")
+        p.update({"active": True, "engine": q, "engine_label": ENGINES[q]["label"],
+                  "stage": "look" if need_frames else "rendering",
                   "proves_he": ENGINES[q]["proves_he"], "workflow_id": opts.get("workflow_id") or d.get("workflow_id"),
                   "upgrade": {"shots": sorted(ids), "at": db.now(), "from": prod.get("engine")}})
         for k in ("preview_job", "final_job", "halted"):
@@ -1289,7 +1324,7 @@ def upgrade(pid: str, shot_ids: List[str]) -> Dict[str, Any]:
             if st["key"] in ("rendering", "takes_review", "edit", "roughcut", "final", "delivered"):
                 st["status"] = "pending"
                 st.pop("detail", None)
-        _set_step(d, "rendering", "active", f"משדרג {len(ids)} שוטים לאיכות גבוהה")
+        _set_step(d, "rendering", "pending" if need_frames else "active", f"משדרג {len(ids)} שוטים לאיכות גבוהה")
         p.setdefault("notes", []).append(f"שדרוג לאיכות גבוהה: {len(ids)} שוטים ב{ENGINES[q]['label']}")
     projects.mutate(pid, mut, "שדרוג שוטים מטיוטה", "user")
     security.audit("user", "production.upgrade", pid, {"shots": sorted(ids), "engine": q})

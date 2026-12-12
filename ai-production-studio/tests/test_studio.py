@@ -1071,6 +1071,8 @@ class StudioTests(unittest.TestCase):
         # DEMO stands in for both engines here: the test proves the flow, not a video model
         c.post(f"/api/projects/{pid}/produce", {"engine": "demo", "draft_of": "mlx"})
         doc = drive_production(c, pid, 400)
+        # the draft skips the slow per-shot frames (characters/locations are still made)
+        self.assertFalse([i for i in doc.get("lookbook", []) if i["kind"] == "frame" and i.get("images")])
         card = next(x for x in c.get("/api/productions") if x["id"] == pid)
         self.assertTrue(card["draft"] and card["draft"]["shots"], card.get("draft"))
         self.assertTrue(all(s["video"] for s in card["draft"]["shots"]))
@@ -1093,6 +1095,32 @@ class StudioTests(unittest.TestCase):
         self.assertEqual(first_film, c.get(f"/api/projects/{pid}")["exports"][0]["path"])  # the draft film stays
         note("draft mode: whole film with the fast engine, a card per shot to pick, then only the chosen shots are "
              "made again with the quality engine (others keep their draft takes)", True, "DEMO engine stands in")
+
+    def test_20_draft_upgrade_makes_frames_only_for_chosen_shots(self):
+        c = self.c
+        mock = Client(COMFY_PORT, "")
+        mock.post("/mock/config", {"delay": 0.2, "fail_next": 0, "scale": 1.0})
+        wid = c.post("/api/workflows/builtin/wan22_i2v_a14b", {})["id"]
+        pid = c.post("/api/projects", {"name": "טיוטה ל־Wan"})["id"]
+        c.patch(f"/api/projects/{pid}", {"section": "brief", "value": {"resolution": "320x180", "duration": 8}})
+        c.post(f"/api/projects/{pid}/chat", {"text": "תכנן קליפ של 8 שניות ב־16:9, 2 שוטים, על שקיעה בים"})
+        c.patch(f"/api/projects/{pid}", {"section": "workflow_id", "value": wid})
+        c.post(f"/api/projects/{pid}/produce", {"engine": "demo", "draft_of": "comfyui"})
+        doc = drive_production(c, pid, 400)
+        self.assertFalse([i for i in doc["lookbook"] if i["kind"] == "frame" and i.get("images")])
+        pick = doc["shots"][0]["id"]
+        pr = c.post(f"/api/projects/{pid}/produce/upgrade", {"shot_ids": [pick]})
+        self.assertEqual(pr["stage"], "look")  # Wan starts from a picture: the frame comes first
+        doc = drive_production(c, pid, 400)
+        framed = {i["ref"] for i in doc["lookbook"] if i["kind"] == "frame" and i.get("images")}
+        self.assertEqual(framed, {pick})       # only the chosen shot got a frame
+        s0 = next(s for s in doc["shots"] if s["id"] == pick)
+        self.assertTrue(s0.get("start_frame"), s0)
+        t = next(t for t in doc["takes"] if t["id"] == s0["selected_take"])
+        self.assertEqual(t["settings"].get("start_frame_used") is not None, True, t["settings"])
+        self.assertEqual(doc["production"]["stage"], "delivered")
+        note("draft → upgrade to an image-to-video engine: frames are made then, only for the chosen shots",
+             True, "MOCK ComfyUI")
 
     # ------------------------------------------------------------------ visual look (pre-production pictures)
     def test_14_lookbook(self):
