@@ -39,6 +39,22 @@ def _spec(doc, shot) -> Dict[str, Any]:
     return {"duration": shot["duration"], "width": w, "height": h, "fps": int(doc["brief"].get("fps") or 24)}
 
 
+def _video_plan(vid: Dict[str, Any], take_dur: float, w: int, h: int) -> Dict[str, Any]:
+    """Size a take for a model with its own limits (e.g. Wan 2.2: 16 fps, 4n+1 frames, up to 81, ~480p).
+    Same aspect as the delivery, at most max_pixels, sides a multiple of 16. A shot longer than the model can make
+    is played a little slower (fps down to min_fps) so the take still covers the shot; the edit conforms the fps."""
+    scale = min(1.0, math.sqrt(vid["max_pixels"] / float(w * h)))
+    W, H = max(16, int(round(w * scale / 16)) * 16), max(16, int(round(h * scale / 16)) * 16)
+    fps0, step, mx = float(vid["native_fps"]), int(vid.get("frame_step") or 1), int(vid["max_frames"])
+    need = take_dur * fps0
+    n = int(math.ceil(need))
+    n = ((n - 1 + step - 1) // step) * step + 1 if step > 1 else n
+    n = max(step + 1, min(n, mx))
+    fps = fps0 if n + 1e-6 >= need else max(float(vid.get("min_fps") or fps0), math.floor(n / take_dur * 100) / 100)
+    return {"width": W, "height": H, "frames": n, "fps": fps, "seconds": round(n / fps, 2),
+            "short": n / fps + 0.05 < take_dur, "slowed": fps < fps0}
+
+
 # ---------------------------------------------------------------- render a take
 
 @jobs.handler("render_take")
@@ -96,10 +112,28 @@ def h_render_take(job, ctx):
         seed = seed if seed is not None else comfy.random_seed()
         values: Dict[str, Any] = {"prompt": prompt, "seed": seed, "width": spec["width"], "height": spec["height"],
                                   "negative": (shot.get("prompt") or {}).get("negative")}
-        if "frames" in mapping:
+        vid = wf.get("video") or {}
+        if vid:
+            plan = _video_plan(vid, take_dur, spec["width"], spec["height"])
+            values.update({"width": plan["width"], "height": plan["height"], "frames": plan["frames"], "fps": plan["fps"]})
+            settings.update({"width": plan["width"], "height": plan["height"], "fps": plan["fps"],
+                             "frames": plan["frames"], "native_size": True})
+            ctx.log(f"גודל הטייק לפי המנוע: {plan['width']}x{plan['height']}, {plan['frames']} פריימים ב־{plan['fps']}fps "
+                    f"({plan['seconds']} ש׳) — יוגדל לגודל היעד בעריכה")
+            if plan["slowed"]:
+                ctx.log("השוט ארוך ממה שהמנוע מייצר בבת אחת — הטייק ינוגן מעט לאט יותר כדי לכסות אותו. "
+                        "לתנועה טבעית עדיף לפצל לשוטים של עד 5 שניות.")
+            if plan["short"]:
+                ctx.log("אזהרה: השוט ארוך מדי למנוע הזה גם בקצב איטי — הטייק יהיה קצר מהשוט.")
+        elif "frames" in mapping:
             values["frames"] = int(math.ceil(take_dur * spec["fps"]))
         sf = next((a for a in doc["assets"] if a["id"] == shot.get("start_frame") and a["type"] == "image"), None)
         comfylaunch.ensure(ctx.log, ctx.cancelled)
+        if vid.get("needs_image") and not sf and not shot.get("ref_ids"):
+            raise tools.ToolError("המנוע הזה הופך תמונה לווידאו: צור ואשר קודם פריים לשוט בלשונית ״לוק ויזואלי״",
+                                  "bad_input")
+        if vid.get("free_memory_first") and not job.get("external_id"):
+            comfy.free_memory(ctx.log)
         if "image" in mapping and sf:
             values["image"] = comfy.upload_image(projects.asset_path(pid, sf))
             settings["start_frame_used"] = sf["id"]
@@ -122,7 +156,8 @@ def h_render_take(job, ctx):
         else:
             prompt_id = job["external_id"]
             ctx.log(f"מתחבר מחדש לעבודה קיימת ב־ComfyUI: {prompt_id} (לא נשלחה שוב)")
-        h = comfy.wait(prompt_id, ctx.log, ctx.cancelled, config.load_settings()["comfyui"]["timeout_s"])
+        h = comfy.wait(prompt_id, ctx.log, ctx.cancelled,
+                       max(config.load_settings()["comfyui"]["timeout_s"], int(vid.get("timeout_s") or 0)))
         outs = comfy.outputs_of(h)
         if not outs:
             raise comfy.ComfyError("הרנדר הסתיים בלי קובצי פלט", "render_failed")
@@ -243,6 +278,9 @@ def h_qc(job, ctx):
     else:
         src_in = float(take.get("src_in") or 0)
         spec_q = dict(spec)
+        ts = take.get("settings") or {}
+        if ts.get("native_size"):  # a model with its own size and fps: check against what it was asked for
+            spec_q.update({k: ts[k] for k in ("width", "height", "fps") if ts.get(k)})
         if take.get("origin") == "upload":
             spec_q.pop("width", None)
             spec_q.pop("height", None)

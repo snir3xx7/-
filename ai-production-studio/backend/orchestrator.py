@@ -1067,6 +1067,8 @@ def _pick_engine(doc: Dict[str, Any]) -> Tuple[str, str]:
         return d.get("format") == "api" and "prompt" in (d.get("mapping") or {}) and not lookbook._is_image_workflow(d)
     # only a VIDEO workflow can render takes (the identical-characters workflows make still pictures)
     vids = [w for w in db.q("SELECT id, data FROM workflows ORDER BY created DESC") if is_video(w)]
+    # a ready-made video engine (Wan 2.2 from approved frames) comes before an imported one
+    vids.sort(key=lambda w: 0 if db.jload(w["data"], {}).get("builtin") else 1)
     wid = doc.get("workflow_id") if any(w["id"] == doc.get("workflow_id") for w in vids) else \
         (vids[0]["id"] if vids else None)
     reasons = []

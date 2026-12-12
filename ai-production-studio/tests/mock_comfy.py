@@ -30,16 +30,27 @@ OBJECT_INFO = {
     "LoadImage": {"input": {"required": {"image": [["ref.png"]]}}},
     "SaveVideo": {"input": {"required": {"filename_prefix": ["STRING"]}}},
     # the two ready-made "identical characters" image workflows
-    "UnetLoaderGGUF": {"input": {"required": {"unet_name": [["qwen-image-edit-2511-Q6_K.gguf"]]}}},
+    "UnetLoaderGGUF": {"input": {"required": {"unet_name": [["qwen-image-edit-2511-Q6_K.gguf",
+                                                             "Wan2.2-I2V-A14B-HighNoise-Q5_K_M.gguf",
+                                                             "Wan2.2-I2V-A14B-LowNoise-Q5_K_M.gguf"]]}}},
+    # the ready-made "from frame to video" workflow (Wan 2.2 I2V A14B)
+    "CLIPLoaderGGUF": {"input": {"required": {"clip_name": [["umt5-xxl-encoder-Q8_0.gguf"]], "type": [["wan"]]}}},
+    "ModelSamplingSD3": {"input": {"required": {"model": ["MODEL"], "shift": ["FLOAT"]}}},
+    "WanImageToVideo": {"input": {"required": {"width": ["INT"], "height": ["INT"], "length": ["INT"]},
+                                  "optional": {"start_image": ["IMAGE"]}}},
+    "KSamplerAdvanced": {"input": {"required": {"noise_seed": ["INT"], "steps": ["INT"]}}},
+    "CreateVideo": {"input": {"required": {"images": ["IMAGE"], "fps": ["FLOAT"]}}},
     "UNETLoader": {"input": {"required": {"unet_name": [["qwen_image_2.1_turbo_bf16.safetensors"]],
                                           "weight_dtype": [["default"]]}}},
     "CLIPLoader": {"input": {"required": {"clip_name": [["qwen_2.5_vl_7b.safetensors", "qwen3vl_8b_bf16.safetensors"]],
                                           "type": [["qwen_image"]]}}},
-    "VAELoader": {"input": {"required": {"vae_name": [["qwen_image_vae.safetensors",
+    "VAELoader": {"input": {"required": {"vae_name": [["qwen_image_vae.safetensors", "wan_2.1_vae.safetensors",
                                                        "qwen_image_2.1_vae_bf16.safetensors"]]}}},
     "ModelSamplingAuraFlow": {"input": {"required": {"model": ["MODEL"], "shift": ["FLOAT"]}}},
     "LoraLoaderModelOnly": {"input": {"required": {"model": ["MODEL"], "lora_name": [[
-        "Qwen-Image-Edit-2511-Lightning-4steps-V1.0-bf16.safetensors"]], "strength_model": ["FLOAT"]}}},
+        "Qwen-Image-Edit-2511-Lightning-4steps-V1.0-bf16.safetensors",
+        "wan2.2_i2v_lightx2v_4steps_lora_v1_high_noise.safetensors",
+        "wan2.2_i2v_lightx2v_4steps_lora_v1_low_noise.safetensors"]], "strength_model": ["FLOAT"]}}},
     "TextEncodeQwenImageEditPlus": {"input": {"required": {"clip": ["CLIP"], "prompt": ["STRING"]},
                                               "optional": {"vae": ["VAE"], "image1": ["IMAGE"], "image2": ["IMAGE"],
                                                            "image3": ["IMAGE"]}}},
@@ -67,8 +78,11 @@ def render(pid, wf):
         return
     w = h = None
     frames = 48
+    fps = 24
     for n in wf.values():
         ins = n.get("inputs", {})
+        if "fps" in ins and not isinstance(ins["fps"], list):
+            fps = float(ins["fps"])
         if "width" in ins:
             w, h = ins["width"], ins["height"]
             frames = ins.get("length", frames)
@@ -84,9 +98,13 @@ def render(pid, wf):
     w, h = int(int(w or 640) * STATE["scale"]) // 2 * 2, int(int(h or 360) * STATE["scale"]) // 2 * 2
     name = f"mock_{pid[:8]}.mp4"
     subprocess.run(["ffmpeg", "-y", "-v", "error", "-f", "lavfi", "-i",
-                    f"testsrc2=s={w}x{h}:r=24:d={max(1, frames / 24):.2f}", "-pix_fmt", "yuv420p", str(OUT / name)],
+                    f"testsrc2=s={w}x{h}:r={fps}:d={max(1, frames / fps):.3f}", "-pix_fmt", "yuv420p", str(OUT / name)],
                    check=True)
-    STATE["prompts"][pid]["outputs"] = {"9": {"videos": [{"filename": name, "subfolder": "", "type": "output"}]}}
+    if any(n.get("class_type") == "CreateVideo" for n in wf.values()):  # real ComfyUI: SaveVideo → "images", animated
+        STATE["prompts"][pid]["outputs"] = {"17": {"images": [{"filename": name, "subfolder": "video", "type": "output"}],
+                                                   "animated": [True]}}
+    else:
+        STATE["prompts"][pid]["outputs"] = {"9": {"videos": [{"filename": name, "subfolder": "", "type": "output"}]}}
     STATE["prompts"][pid]["status"] = {"status_str": "success", "completed": True, "messages": []}
 
 

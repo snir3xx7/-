@@ -133,26 +133,40 @@ export function IdentityBadge({ idn, min = 7 }: { idn: any; min?: number }) {
   );
 }
 
-function CharacterEngines({ onAdded }: { onAdded: () => void }) {
+const ENGINE_TEXT: Record<string, { title: string; intro: string; next: string }> = {
+  image: {
+    title: "מנוע ״דמויות זהות״ — אותו פרצוף, שיער ובגדים בכל שוט",
+    intro: "מנוע שמקבל את התמונה המאושרת של הדמות ומצייר ממנה כל פריים, במקום לנחש מחדש מהתיאור.",
+    next: "צור תמונה לכל דמות, אשר, ואז צור את הפריימים.",
+  },
+  video: {
+    title: "מנוע ״מפריים לווידאו״ — כל שוט מתחיל מהפריים המאושר",
+    intro: "מנוע וידאו שמקבל את הפריים המאושר של השוט ומניע אותו, כך שהדמויות בסרטון הן אותן דמויות מהפריימים.",
+    next: "אשר פריים לכל שוט, ואז ״הפק״ — הוא נבחר אוטומטית כמנוע הווידאו.",
+  },
+};
+
+function CharacterEngines({ onAdded, kind = "image" }: { onAdded: () => void; kind?: "image" | "video" }) {
+  const T = ENGINE_TEXT[kind];
   const [list, setList] = useState<any[] | null>(null);
   const [warn, setWarn] = useState<string[]>([]);
   const [open, setOpen] = useState(false);
-  const load = () => api.get("/api/workflows/builtin").then((r) => { setList(r.builtin); setWarn(r.warnings || []); }).catch(() => setList([]));
+  const load = () => api.get("/api/workflows/builtin").then((r) => { setList(r.builtin.filter((b: any) => (b.kind || "image") === kind)); setWarn(r.warnings || []); }).catch(() => setList([]));
   useEffect(() => { api.get("/api/workflows/builtin").then((r) => setWarn(r.warnings || [])).catch(() => {}); }, []);
   useEffect(() => { if (open && !list) load(); }, [open]);
   return (
-    <div className="panel" data-builtin>
+    <div className="panel" data-builtin={kind}>
       <div className="row">
-        <b className="grow">מנוע ״דמויות זהות״ — אותו פרצוף, שיער ובגדים בכל שוט</b>
+        <b className="grow">{T.title}</b>
         <button className="small" onClick={() => setOpen(!open)}>{open ? "סגור" : "פרטים והוספה"}</button>
       </div>
-      {warn.map((w) => <div key={w} className="note" data-comfy-warning style={{ color: "#ffb3b3" }}>⚠ {w}</div>)}
+      {kind === "image" && warn.map((w) => <div key={w} className="note" data-comfy-warning style={{ color: "#ffb3b3" }}>⚠ {w}</div>)}
       {open && (
         <div className="col" style={{ marginTop: 6 }}>
           <p className="muted" style={{ margin: 0 }}>
-            מנוע שמקבל את התמונה המאושרת של הדמות ומצייר ממנה כל פריים, במקום לנחש מחדש מהתיאור. הוא רץ ב־ComfyUI על המק שלך.
-            הקבצים לא יורדים מכאן: קודם מריצים את <span className="mono">Install-Characters.command</span> שבתיקיית האפליקציה.
-            הוא מציג מקור, גודל ויעד לכל קובץ ושואל לפני כל הורדה. אחרי ההתקנה לוחצים כאן ״הוסף לאולפן״.
+            {T.intro} הוא רץ ב־ComfyUI על המק שלך.
+            הקבצים לא יורדים מכאן: קודם מריצים את <span className="mono">{kind === "video" ? "Install-Video.command" : "Install-Characters.command"}</span> שבתיקיית האפליקציה.
+            הוא מציג מקור, גודל ויעד לכל קובץ ושואל לפני כל הורדה. אחרי ההתקנה לוחצים כאן ״הוסף לאולפן״. אחר כך: {T.next}
           </p>
           {!list && <div className="muted">טוען…</div>}
           {list?.map((b) => (
@@ -162,7 +176,7 @@ function CharacterEngines({ onAdded }: { onAdded: () => void }) {
                 <span className={`badge ${b.commercial ? "b-approved" : "b-failed"}`}>{b.commercial ? "מסחרי מותר" : "לא מסחרי"}</span>
               </div>
               <div className="muted" style={{ fontSize: 12 }}>רישיון: {b.license_he}</div>
-              <div className="muted" style={{ fontSize: 12 }}>עד {b.slots} תמונות רפרנס בכל פריים · {b.speed_he} · הורדה של כ־{b.total_gb}GB</div>
+              <div className="muted" style={{ fontSize: 12 }}>{kind === "video" ? "מתחיל מהפריים המאושר" : `עד ${b.slots} תמונות רפרנס בכל פריים`} · {b.speed_he} · הורדה של כ־{b.total_gb}GB</div>
               <details>
                 <summary className="muted" style={{ fontSize: 12 }}>קבצים ({b.models.length}{b.custom_nodes.length ? " + תוסף ComfyUI" : ""})</summary>
                 <ul className="ltr mono" style={{ fontSize: 11 }}>
@@ -175,8 +189,8 @@ function CharacterEngines({ onAdded }: { onAdded: () => void }) {
                   b.status?.ok ? <span className="badge b-approved">מחובר ומוכן</span>
                     : <span className="note" style={{ margin: 0 }}>
                         נוסף לאולפן, אבל ComfyUI {b.status?.kind === "unreachable" || b.status?.error ? "לא זמין כרגע" : "עוד לא מוצא את כל הקבצים"}
-                        {b.status?.missing_models?.length ? ` (חסרים ${b.status.missing_models.length} קבצים — הרץ את Install-Characters.command)` : ""}
-                        {b.status?.missing_nodes?.length ? " (חסר תוסף ComfyUI-GGUF — הרץ את Install-Characters.command והפעל מחדש את ComfyUI)" : ""}
+                        {b.status?.missing_models?.length ? ` (חסרים ${b.status.missing_models.length} קבצים — הרץ את ${b.installer})` : ""}
+                        {b.status?.missing_nodes?.length ? ` (חסר צומת ב־ComfyUI: ${b.status.missing_nodes.map((n: any) => n.class_type).join(", ")} — הרץ את ${b.installer} והפעל מחדש)` : ""}
                       </span>
                 ) : (
                   <button className="primary" onClick={async () => {
@@ -308,6 +322,7 @@ export default function LookTab({ pid, doc, reload }: TabProps) {
         {msg && <div className="muted" style={{ marginTop: 4 }}>{msg}</div>}
       </div>
       <CharacterEngines onAdded={() => setEngTick((t) => t + 1)} />
+      <CharacterEngines kind="video" onAdded={() => setEngTick((t) => t + 1)} />
       {(() => {
         const chars = items.filter((i) => i.kind === "character");
         const notOk = chars.filter((i) => !i.approved);

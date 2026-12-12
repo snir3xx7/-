@@ -283,14 +283,19 @@ async function chat(page, text, expect) {
     ok("visual look tab: frame per shot with camera diagram, DEMO pictures for every card, frame approved",
       nFrames === 5 && nDiag === 5 && nImgs === nCards && demoBadge === nCards, `${nFrames} frames, ${nImgs}/${nCards} pictures`);
     // --- identical-characters engine: both options with license and size; adding one is explicit
-    await page.locator("[data-builtin]").getByRole("button", { name: "פרטים והוספה" }).click();
+    await page.locator('[data-builtin="image"]').getByRole("button", { name: "פרטים והוספה" }).click();
     await page.locator("[data-builtin-key]").first().waitFor({ timeout: 10000 });
     const nOpts = await page.locator("[data-builtin-key]").count();
     const comm = await page.locator('[data-builtin-key="qwen_edit_2511"]').getByText("מסחרי מותר", { exact: true }).count();
     const nonComm = await page.locator('[data-builtin-key="qwen_image_21_turbo"]').getByText("לא מסחרי", { exact: true }).count();
     await page.locator('[data-builtin-key="qwen_edit_2511"]').getByRole("button", { name: "הוסף לאולפן" }).click();
     await page.locator('[data-builtin-key="qwen_edit_2511"]').getByText("נוסף לאולפן").waitFor({ timeout: 15000 });
-    await page.locator("[data-builtin]").scrollIntoViewIfNeeded();
+    await page.locator('[data-builtin="image"]').scrollIntoViewIfNeeded();
+    // the second panel: the ready-made video engine (from the approved frame)
+    await page.locator('[data-builtin="video"]').getByRole("button", { name: "פרטים והוספה" }).click();
+    const wan = await page.locator('[data-builtin-key="wan22_i2v_a14b"]').getByText("Install-Video.command").count()
+      + await page.locator('[data-builtin="video"]').getByText("Install-Video.command").count();
+    ok("video engine panel: Wan 2.2 listed with its installer", wan > 0, `${wan}`);
     await shot("22-look-identical-engine");
     ok("identical-characters engine: 2 options with license, added on click, honest status without ComfyUI",
       nOpts === 2 && comm === 1 && nonComm === 1, `${nOpts} options`);

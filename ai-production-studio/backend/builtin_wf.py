@@ -16,6 +16,7 @@ MB = 1024 * 1024
 BUILTIN: Dict[str, Dict[str, Any]] = {
     "qwen_edit_2511": {
         "name": "דמויות זהות — Qwen-Image-Edit 2511",
+        "kind": "image", "installer": "Install-Characters.command",
         "file": "qwen_edit_2511_characters.json",
         "license_he": "Apache 2.0 — מותר גם לשימוש מסחרי",
         "commercial": True,
@@ -43,6 +44,7 @@ BUILTIN: Dict[str, Dict[str, Any]] = {
     },
     "qwen_image_21_turbo": {
         "name": "דמויות זהות — Qwen-Image 2.1 Turbo (חדש יותר)",
+        "kind": "image", "installer": "Install-Characters.command",
         "file": "qwen_image_21_turbo_characters.json",
         "license_he": "Qwen Research — לשימוש לא מסחרי בלבד (מחקר/הערכה). לשימוש מסחרי צריך רישיון נפרד מ־Qwen",
         "commercial": False,
@@ -63,6 +65,43 @@ BUILTIN: Dict[str, Dict[str, Any]] = {
                     "height": {"node": "6", "field": "height"}, "image": {"node": "11", "field": "image"},
                     "image2": {"node": "12", "field": "image"}, "image3": {"node": "13", "field": "image"},
                     "image4": {"node": "17", "field": "image"}},
+    },
+    "wan22_i2v_a14b": {
+        "name": "מפריים לווידאו — Wan 2.2 I2V A14B (4 צעדים)",
+        "kind": "video", "installer": "Install-Video.command",
+        "file": "wan22_i2v_a14b_gguf.json",
+        "license_he": "Apache 2.0 — מותר גם לשימוש מסחרי (Wan 2.2, ה־LoRA של LightX2V, UMT5)",
+        "commercial": True,
+        "slots": 1,
+        "ref_style": "picture",
+        "speed_he": "4 צעדים (LightX2V) · 16 פריימים לשנייה · כ־480p · עד כ־5 שניות לשוט",
+        # Apple silicon: GGUF (no fp8 on MPS), wan_2.1_vae (the 2.2 VAE is for the 5B model only)
+        "custom_nodes": [{"name": "ComfyUI-GGUF", "repo": "https://github.com/city96/ComfyUI-GGUF",
+                          "commit": "6ea2651e7df66d7585f6ffee804b20e92fb38b8a", "pip": "gguf==0.19.0",
+                          "why_he": "טעינת המודל בגרסה דחוסה (GGUF) — במק אין תמיכה בגרסת fp8"}],
+        "models": [
+            {"folder": "diffusion_models", "file": "Wan2.2-I2V-A14B-HighNoise-Q5_K_M.gguf", "size": 10792055296,
+             "url": f"{HF}/QuantStack/Wan2.2-I2V-A14B-GGUF/resolve/main/HighNoise/Wan2.2-I2V-A14B-HighNoise-Q5_K_M.gguf"},
+            {"folder": "diffusion_models", "file": "Wan2.2-I2V-A14B-LowNoise-Q5_K_M.gguf", "size": 10792055296,
+             "url": f"{HF}/QuantStack/Wan2.2-I2V-A14B-GGUF/resolve/main/LowNoise/Wan2.2-I2V-A14B-LowNoise-Q5_K_M.gguf"},
+            {"folder": "loras", "file": "wan2.2_i2v_lightx2v_4steps_lora_v1_high_noise.safetensors", "size": 1226977424,
+             "url": f"{HF}/Comfy-Org/Wan_2.2_ComfyUI_Repackaged/resolve/main/split_files/loras/"
+                    "wan2.2_i2v_lightx2v_4steps_lora_v1_high_noise.safetensors"},
+            {"folder": "loras", "file": "wan2.2_i2v_lightx2v_4steps_lora_v1_low_noise.safetensors", "size": 1226977424,
+             "url": f"{HF}/Comfy-Org/Wan_2.2_ComfyUI_Repackaged/resolve/main/split_files/loras/"
+                    "wan2.2_i2v_lightx2v_4steps_lora_v1_low_noise.safetensors"},
+            {"folder": "text_encoders", "file": "umt5-xxl-encoder-Q8_0.gguf", "size": 6043068256,
+             "url": f"{HF}/city96/umt5-xxl-encoder-gguf/resolve/main/umt5-xxl-encoder-Q8_0.gguf"},
+            {"folder": "vae", "file": "wan_2.1_vae.safetensors", "size": 253815318,
+             "url": f"{HF}/Comfy-Org/Wan_2.2_ComfyUI_Repackaged/resolve/main/split_files/vae/wan_2.1_vae.safetensors"},
+        ],
+        "mapping": {"prompt": {"node": "8", "field": "text"}, "negative": {"node": "9", "field": "text"},
+                    "seed": {"node": "13", "field": "noise_seed"}, "width": {"node": "12", "field": "width"},
+                    "height": {"node": "12", "field": "height"}, "frames": {"node": "12", "field": "length"},
+                    "fps": {"node": "16", "field": "fps"}, "image": {"node": "11", "field": "image"}},
+        # how the studio sizes a take for this model (see pipeline._video_plan)
+        "video": {"native_fps": 16, "frame_step": 4, "max_frames": 81, "max_pixels": 848 * 480, "min_fps": 8,
+                  "timeout_s": 3600, "needs_image": True, "free_memory_first": True},
     },
 }
 IMAGE_KEYS = ("image", "image2", "image3", "image4")
@@ -85,7 +124,7 @@ def listing() -> List[Dict[str, Any]]:
     reg = registered()
     res = []
     for k, b in BUILTIN.items():
-        res.append({"key": k, "name": b["name"], "license_he": b["license_he"], "commercial": b["commercial"],
+        res.append({"key": k, "kind": b["kind"], "installer": b["installer"], "name": b["name"], "license_he": b["license_he"], "commercial": b["commercial"],
                     "slots": b["slots"], "speed_he": b["speed_he"], "custom_nodes": b["custom_nodes"],
                     "models": b["models"], "total_gb": round(sum(m["size"] for m in b["models"]) / 1e9, 1),
                     "workflow_id": reg.get(k)})
@@ -103,6 +142,8 @@ def register(key: str) -> str:
     wid = db.new_id("wf_")
     data = {"original": api, "format": "api", "api": api, "mapping": b["mapping"], "mapping_confirmed": True,
             "builtin": key, "ref_style": b["ref_style"]}
+    if b.get("video"):
+        data["video"] = b["video"]
     db.x("INSERT INTO workflows(id,name,data,created) VALUES(?,?,?,?)", (wid, b["name"], db.jdump(data), db.now()))
     security.audit("user", "workflow.builtin", wid, {"key": key})
     return wid

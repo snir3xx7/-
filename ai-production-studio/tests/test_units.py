@@ -53,7 +53,7 @@ class BuiltinWorkflowTests(unittest.TestCase):
         for key, b in builtin_wf.BUILTIN.items():
             api = builtin_wf.load_api(key)
             sug = comfy.suggest_mapping(api)
-            for k in ("prompt", "seed", "width", "height", "image", "image2", "image3"):
+            for k in [k for k in ("prompt", "seed", "width", "height", "image", "image2", "image3") if k in b["mapping"]]:
                 self.assertEqual(sug.get(k), b["mapping"][k], (key, k))
             for v in b["mapping"].values():
                 self.assertIn(v["field"], api[v["node"]]["inputs"], (key, v))
@@ -70,9 +70,8 @@ class BuiltinWorkflowTests(unittest.TestCase):
             self.assertEqual(sum(m["size"] for m in b["models"]) > 30e9, True)
 
     def test_installer_lists_the_same_files(self):
-        sh = (Path(__file__).resolve().parent.parent / "Install-Characters.command").read_text()
-        sh = sh.replace("$HF", builtin_wf.HF)
         for b in builtin_wf.BUILTIN.values():
+            sh = (Path(__file__).resolve().parent.parent / b["installer"]).read_text().replace("$HF", builtin_wf.HF)
             for m in b["models"]:
                 self.assertIn(f'"{m["folder"]}|{m["file"]}|{m["size"]}|{m["url"]}"', sh, m["file"])
             for n in b["custom_nodes"]:

@@ -1120,7 +1120,7 @@ class StudioTests(unittest.TestCase):
             # the ready-made workflows: listed with license and sizes, added only when asked
             bl = c.get("/api/workflows/builtin")["builtin"]
             keys = {b["key"]: b for b in bl}
-            self.assertEqual(set(keys), {"qwen_edit_2511", "qwen_image_21_turbo"})
+            self.assertEqual(set(keys), {"qwen_edit_2511", "qwen_image_21_turbo", "wan22_i2v_a14b"})
             self.assertTrue(keys["qwen_edit_2511"]["commercial"])
             self.assertFalse(keys["qwen_image_21_turbo"]["commercial"])
             self.assertGreater(keys["qwen_edit_2511"]["total_gb"], 30)
@@ -1281,6 +1281,56 @@ subprocess.run(["ffmpeg", "-y", "-v", "error", "-f", "lavfi", "-i", f"testsrc2=s
         c.patch("/api/settings", {"ltx": {"command": "", "model": "", "gemma": ""}})
         note("LTX-2.3 engine: only an executable named ltx-2-mlx, offline render, 8k+1 frames, sizes in 64s, "
              "the approved look frame is the start image", True, "TEST DOUBLE of the ltx-2-mlx CLI")
+
+
+    def test_17_wan_from_frame(self):
+        c = self.c
+        mock = Client(COMFY_PORT, "")
+        mock.post("/mock/config", {"delay": 0.3, "fail_next": 0, "scale": 1.0})
+        b = next(x for x in c.get("/api/workflows/builtin")["builtin"] if x["key"] == "wan22_i2v_a14b")
+        self.assertEqual(b["kind"], "video")
+        self.assertTrue(b["commercial"])
+        self.assertEqual(b["installer"], "Install-Video.command")
+        self.assertFalse(any(t in m["file"].lower() for m in b["models"] for t in ("fp8", "fp4", "int8", "wan2.2_vae")))
+        wid = c.post("/api/workflows/builtin/wan22_i2v_a14b", {})["id"]
+        b = next(x for x in c.get("/api/workflows/builtin")["builtin"] if x["key"] == "wan22_i2v_a14b")
+        self.assertTrue(b["status"]["ok"], b["status"])  # every node and file the mock ComfyUI has
+        pid = c.post("/api/projects", {"name": "Wan"})["id"]
+        c.post(f"/api/projects/{pid}/chat", {"text": "תכנן קליפ של 8 שניות ב־16:9, 2 שוטים"})
+        c.patch(f"/api/projects/{pid}", {"section": "workflow_id", "value": wid})
+        # no approved frame yet: the engine refuses instead of inventing the characters again
+        c.post(f"/api/projects/{pid}/shots/S01/action", {"action": "render", "engine": "comfyui"})
+        c.wait_jobs(pid, timeout=120)
+        jl = [j for j in c.get(f"/api/jobs?project_id={pid}")["jobs"] if j["type"] == "render_take"]
+        self.assertTrue(any("לוק ויזואלי" in (j.get("error") or "") for j in jl), jl)
+        c.post(f"/api/projects/{pid}/lookbook/generate", {"engine": "demo"})
+        c.wait_jobs(pid, timeout=120)
+        fr = next(i for i in c.get(f"/api/projects/{pid}")["lookbook"] if i["kind"] == "frame" and i["ref"] == "S01")
+        c.patch(f"/api/projects/{pid}/lookbook/{fr['id']}", {"approved": True})
+        frees0 = mock.get("/mock/state")["frees"]
+        c.post(f"/api/projects/{pid}/shots/S01/action", {"action": "render", "engine": "comfyui"})
+        c.wait_jobs(pid, timeout=180)
+        wf = mock.get("/mock/state")["last"]
+        self.assertEqual(wf["12"]["class_type"], "WanImageToVideo")
+        n, w, h, fps = wf["12"]["inputs"]["length"], wf["12"]["inputs"]["width"], wf["12"]["inputs"]["height"], wf["16"]["inputs"]["fps"]
+        self.assertEqual((n - 1) % 4, 0)
+        self.assertLessEqual(n, 81)
+        self.assertEqual((w % 16, h % 16), (0, 0))
+        self.assertLessEqual(w * h, 848 * 480)
+        self.assertTrue(wf["11"]["inputs"]["image"].startswith("ref_"))  # the approved frame was uploaded
+        self.assertGreater(mock.get("/mock/state")["frees"], frees0)     # memory freed before the big model
+        doc = c.get(f"/api/projects/{pid}")
+        t = next(x for x in doc["takes"] if x["shot_id"] == "S01")
+        self.assertEqual(t["settings"]["start_frame_used"], fr["selected"])
+        self.assertTrue(t["settings"]["native_size"])
+        self.assertEqual(t["settings"]["fps"], fps)
+        self.assertTrue(t.get("qc"), t)
+        self.assertNotEqual(t["qc"]["technical"]["status"], "fail", t["qc"])  # small size / 16 fps: no re-render
+        res = next(x for x in t["qc"]["technical"]["checks"] if x["name"] == "רזולוציה")
+        self.assertEqual(res["status"], "pass", res)
+        note("Wan 2.2 from frame to video: ready-made, Apache 2.0, no fp8 files; needs an approved frame; "
+             "4n+1 frames ≤81 at 16 fps, ≤848x480 in 16s; memory freed first; QC against the model's own size",
+             True, "MOCK ComfyUI")
 
 
 if __name__ == "__main__":
