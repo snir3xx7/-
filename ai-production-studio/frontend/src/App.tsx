@@ -97,12 +97,12 @@ export default function App() {
         <button
           className="small danger"
           onClick={async () => {
-            if (!confirm("לכבות את שרת האולפן? עבודות פתוחות ימשיכו מהשלב האחרון בהפעלה הבאה.")) return;
+            if (!confirm("לכבות הכול? (האולפן, הסטודיו AI ו־ComfyUI שהאולפן הפעיל.) עבודות פתוחות ימשיכו מהשלב האחרון בהפעלה הבאה.")) return;
             const r = await run(api.post("/api/shutdown"));
-            if (r) document.body.innerHTML = `<div style="padding:40px;font-family:sans-serif" dir="rtl"><h2>השרת כבוי</h2><p>אפשר לסגור את הלשונית. להפעלה מחדש: Start-Studio.command</p></div>`;
+            if (r) document.body.innerHTML = `<div style="padding:40px;font-family:sans-serif" dir="rtl"><h2>הכול כבוי</h2><p>אפשר לסגור את הלשונית. להפעלה מחדש: לחיצה על האפליקציה ״אולפן הפקה AI״ (ב־Dock או בתיקיית האולפן).</p></div>`;
           }}
         >
-          כבה שרת
+          כבה הכול
         </button>
       </header>
       <main className={`main ${page === "ai" ? "full" : ""}`}>

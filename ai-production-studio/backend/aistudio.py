@@ -2,8 +2,8 @@
 
 Only that one script is run, with the python that ran it before (or a known system/conda python), as
 ``python scripts/studio_web.py`` from its project folder — no shell, no arguments, nothing installed. It is
-started only when the user opens the AI-studio screen, and it is left running when this studio stops, the
-same as when the user started it by hand.
+started only when the user opens the AI-studio screen. "כבה שרת" (and its own stop button) stops it too, so
+nothing is left running and no Terminal is needed to turn it off.
 """
 import os
 import subprocess
@@ -130,3 +130,42 @@ def start(log_dir: Path) -> Dict[str, Any]:
                 break
             time.sleep(0.5)
         return {"ok": False, "error": "הסטודיו AI לא עלה. הפרטים ביומן: studio-data/logs/aistudio.log", **status()}
+
+
+def _listeners() -> List[int]:
+    """PIDs listening on the AI studio's port whose command is that same script — nothing else is touched."""
+    try:
+        out = subprocess.run(["lsof", "-nP", f"-iTCP:{port()}", "-sTCP:LISTEN", "-t"], capture_output=True,
+                             text=True, timeout=5).stdout
+    except (OSError, subprocess.SubprocessError):
+        return []
+    pids = []
+    for tok in out.split():
+        if not tok.isdigit():
+            continue
+        try:
+            cmd = subprocess.run(["ps", "-p", tok, "-o", "command="], capture_output=True, text=True, timeout=5).stdout
+        except (OSError, subprocess.SubprocessError):
+            continue
+        if is_studio_command(cmd):
+            pids.append(int(tok))
+    return pids
+
+
+def is_studio_command(cmd: str) -> bool:
+    parts = cmd.strip().split()
+    return len(parts) >= 2 and parts[-1].replace("\\", "/").endswith("scripts/" + NAME) and "python" in parts[0].lower()
+
+
+def stop() -> Dict[str, Any]:
+    import signal
+    pids = _listeners()
+    if not pids:
+        return {"ok": True, "he": "הסטודיו AI לא פועל."}
+    for pid in pids:
+        try:
+            os.kill(pid, signal.SIGTERM)
+        except OSError:
+            pass
+    security.audit("user", "aistudio.stop", "", {"pids": pids})
+    return {"ok": True, "he": "הסטודיו AI נכבה."}

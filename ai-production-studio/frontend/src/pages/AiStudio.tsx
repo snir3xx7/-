@@ -36,6 +36,16 @@ export default function AiStudio() {
           <span>🎨 סטודיו AI</span>
           <span className="spacer" />
           <a href={st.url} target="_blank" rel="noreferrer">פתח בחלון נפרד ↗</a>
+          <button
+            className="small"
+            onClick={async () => {
+              if (!confirm("לכבות את הסטודיו AI? הוא יופעל שוב לבד כשתחזור למסך הזה.")) return;
+              await api.post("/api/aistudio/stop").catch(() => {});
+              location.hash = "#/home";
+            }}
+          >
+            ⏹ כבה סטודיו AI
+          </button>
         </div>
         <iframe title="סטודיו AI" src={st.url} className="aistudio-frame" />
       </div>

@@ -19,6 +19,8 @@ STATE="$APP_DIR/.update-state"
 BK="$APP_DIR/.backups"
 # what an update never touches (names inside the studio folder)
 KEEP="studio-data|.venv|.venv39|.venv-speech|frontend/node_modules|.backups|.update-state|.auto-update-check|אולפן הפקה AI.app"
+# a data folder kept somewhere else inside the studio folder (STUDIO_DATA) is never replaced either
+case "$DATA" in "$APP_DIR"/*) KEEP="$KEEP|${DATA#"$APP_DIR"/}" ;; esac
 say() { printf '%s\n' "$*"; }
 # sync SRC DST: make DST's code exactly SRC's, leaving the KEEP folders alone (no rsync: macOS versions differ)
 sync() {
@@ -78,6 +80,8 @@ AS
 QUIET=""; [ "$1" = "--check" ] && { QUIET=1; NO_PAUSE=1; }
 # --yes: for an agent that runs it for you — update and install changed packages without questions, start nothing
 AUTO_YES=""; [ "$1" = "--yes" ] && { AUTO_YES=1; NO_PAUSE=1; }   # called from Start-Studio: short, no extra pauses
+# --from-app: the "עדכן עכשיו" button inside the studio — no Terminal; the studio starts again by itself afterwards
+FROM_APP=""; [ "$1" = "--from-app" ] && { FROM_APP=1; AUTO_YES=1; NO_PAUSE=1; }
 
 if [ ! -f "$APP_DIR/backend/app.py" ]; then say "הקובץ הזה צריך להיות בתיקיית האולפן."; pause; exit 1; fi
 PY=""
@@ -112,7 +116,13 @@ fi
 
 # ---------------------------------------------------------------- what is new
 TMP=$(mktemp -d "${TMPDIR:-/tmp}/studio-update.XXXXXX") || exit 1
-trap 'rm -rf "$TMP"' EXIT
+# from the app: whatever happened (updated, nothing new, a failure), bring the studio back up in the background
+restart_studio() {
+  [ -n "$FROM_APP" ] || return 0
+  curl -s -o /dev/null --max-time 3 "http://127.0.0.1:${STUDIO_PORT:-8765}/api/session" && return 0
+  STUDIO_SKIP_UPDATE=1 STUDIO_NO_BROWSER=1 bash "$APP_DIR/Start-Studio.command" --app
+}
+trap 'rm -rf "$TMP"; restart_studio' EXIT
 API="https://api.github.com/repos/$REPO/commits?sha=$BRANCH&path=$SUB&per_page=30"
 ZAPI="https://api.github.com/repos/$REPO/commits?sha=$BRANCH&path=$SUB.zip&per_page=1"
 if ! curl -fsSL --max-time 20 -H "Accept: application/vnd.github+json" "$API" -o "$TMP/commits.json" \

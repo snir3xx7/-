@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from "react";
 import { api } from "../api";
 import { run } from "../ui";
+import UpdatePanel from "./UpdatePanel";
 
 export default function Settings() {
   const [s, setS] = useState<any>(null);
@@ -24,6 +25,7 @@ export default function Settings() {
   return (
     <div className="col" style={{ maxWidth: 900 }}>
       <h2>הגדרות</h2>
+      <UpdatePanel />
       <div className="panel">
         <h3>מצב אישורים ברירת מחדל</h3>
         {[

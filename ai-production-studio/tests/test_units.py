@@ -8,7 +8,7 @@ from pathlib import Path
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from backend import aistudio, builtin_wf, comfy, lookbook, media, orchestrator, review, tools  # noqa: E402
+from backend import aistudio, updater, builtin_wf, comfy, lookbook, media, orchestrator, review, tools  # noqa: E402
 
 FFMPEG7 = """Filters:
   T.. = Timeline support
@@ -26,6 +26,29 @@ FFMPEG8 = """Filters:
 
 
 class Units(unittest.TestCase):
+    def test_ai_studio_stop_touches_only_that_script(self):
+        ok = aistudio.is_studio_command
+        self.assertTrue(ok("python3 scripts/studio_web.py"))
+        self.assertTrue(ok("/Users/x/miniconda3/bin/python3.13 scripts/studio_web.py\n"))
+        self.assertFalse(ok("/usr/bin/python3 -m backend.app"))
+        self.assertFalse(ok("node scripts/studio_web.py"))
+        self.assertFalse(ok("python3 scripts/studio_web.py.bak"))
+        self.assertFalse(ok("python3 main.py --port 8770"))
+
+    def test_update_check_lists_only_what_is_new(self):
+        def c(sha, date, msg):
+            return {"sha": sha, "commit": {"message": msg, "committer": {"date": date}, "author": {"date": date}}}
+        commits = [c("c3", "2026-12-12T10:00:00Z", "Add update button\n\nHE: כפתור עדכון"),
+                   c("c2", "2026-12-11T10:00:00Z", "Fix thing"), c("c1", "2026-12-10T10:00:00Z", "Old")]
+        zips = [c("z", "2026-12-12T10:05:00Z", "Update studio ZIP")]
+        r = updater.summarize(commits, zips, "c1")
+        self.assertTrue(r["has_update"] and r["ready"])
+        self.assertEqual([n["text"] for n in r["notes"]], ["כפתור עדכון", "Fix thing"])
+        self.assertFalse(updater.summarize(commits, zips, "c3")["has_update"])
+        self.assertFalse(updater.summarize(commits, [c("z", "2026-12-11T00:00:00Z", "zip")], "c1")["ready"])
+        with self.assertRaises(ValueError):
+            updater.summarize({"message": "rate limited"}, zips, "c1")
+
     def test_ai_studio_runs_only_the_users_own_script(self):
         import os
         import tempfile

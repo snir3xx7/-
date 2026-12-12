@@ -16,7 +16,7 @@ from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTextResponse, RedirectResponse, Response
 from pydantic import BaseModel
 
-from . import (aistudio, approvals, bridge, builtin_wf, comfy, comfylaunch, config, db, editor, exports, jobs, llm, lookbook, ltx_adapter, media, mlx_adapter, moments,
+from . import (aistudio, approvals, bridge, builtin_wf, comfy, comfylaunch, config, db, editor, exports, jobs, llm, lookbook, ltx_adapter, media, mlx_adapter, moments, updater,
                orchestrator, pipeline, planner, projects, security, skills, speech, syscheck, tools, turbomlx)
 
 app = FastAPI(title="אולפן הפקה AI", docs_url=None, redoc_url=None, openapi_url=None)
@@ -108,6 +108,10 @@ def session():
 @app.post("/api/shutdown")
 def shutdown():
     security.audit("user", "server.shutdown", "")
+    try:
+        aistudio.stop()   # one button turns everything off: the AI studio shown inside, ComfyUI (on exit), the server
+    except Exception:
+        pass
     threading.Timer(0.5, lambda: os.kill(os.getpid(), signal.SIGTERM)).start()
     return {"ok": True, "he": "השרת נכבה. אפשר לסגור את הלשונית."}
 
@@ -1322,6 +1326,21 @@ def aistudio_status():
 @app.post("/api/aistudio/start")
 def aistudio_start():
     return aistudio.start(config.LOGS_DIR)
+
+
+@app.post("/api/aistudio/stop")
+def aistudio_stop():
+    return aistudio.stop()
+
+
+@app.get("/api/update")
+def update_check():
+    return updater.check()
+
+
+@app.post("/api/update/apply")
+def update_apply():
+    return updater.apply()
 
 
 @app.post("/api/projects/{pid}/produce/cancel")

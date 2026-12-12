@@ -263,3 +263,5 @@ option { background: #0e1322; color: var(--text); }
 .aistudio { display: flex; flex-direction: column; height: 100%; }
 .aistudio-bar { display: flex; align-items: center; gap: 10px; padding: 6px 16px; font-size: 13px; color: var(--muted); border-bottom: 1px solid var(--line); background: rgba(10, 14, 26, 0.6); }
 .aistudio-frame { flex: 1; width: 100%; border: 0; background: #070a12; }
+.update-notes { margin: 6px 0 10px; padding-inline-start: 18px; line-height: 1.7; }
+.small-text { font-size: 12px; }

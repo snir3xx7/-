@@ -3,7 +3,7 @@
 # מה הסקריפט עושה: מוצא python3 קיים, יוצר סביבה מבודדת בתיקייה .venv שליד הקובץ (רק בפעם הראשונה,
 # ורק אחרי אישורך), מפעיל את השרת ברקע על 127.0.0.1 בלבד, פותח את הדפדפן וסוגר את חלון ה־Terminal.
 # בפעם הראשונה הוא גם יוצר ליד עצמו את האפליקציה "אולפן הפקה AI" — לחיצה עליה מפעילה את האולפן בלי שום חלון.
-# לא נוגע בהגדרות מערכת ולא ב־sudo. לכיבוי: הכפתור "כבה שרת" בממשק (או Stop-Studio.command).
+# לא נוגע בהגדרות מערכת ולא ב־sudo. לכיבוי: הכפתור "כבה הכול" בממשק (או Stop-Studio.command).
 #   --app         הופעל מהאפליקציה: בלי Terminal, שאלות בחלונית של macOS
 #   --foreground  להריץ את השרת בחלון הזה (לאבחון תקלות)
 # the whole script is one block: bash reads all of it before running, so replacing this file mid-run is safe
@@ -71,6 +71,7 @@ AS
 }
 
 open_browser() {
+  [ -n "$STUDIO_NO_BROWSER" ] && return 0   # restarted by the in-app update: the open tab reloads by itself
   if [ -f "$DATA/.launch-url" ]; then open "$(cat "$DATA/.launch-url")"; else open "http://127.0.0.1:$PORT"; fi
 }
 
@@ -153,7 +154,7 @@ disown 2>/dev/null
 for _ in $(seq 1 60); do
   if [ -f "$DATA/.launch-url" ] && curl -s -o /dev/null "http://127.0.0.1:$PORT/api/session"; then
     open_browser
-    say "✓ האולפן פועל ברקע: http://127.0.0.1:$PORT  (לכיבוי: \"כבה שרת\" בממשק)"
+    say "✓ האולפן פועל ברקע: http://127.0.0.1:$PORT  (לכיבוי: \"כבה הכול\" בממשק)"
     if [ -n "$NEW_APP" ]; then
       say ""
       say "נוצרה האפליקציה \"$APP_NAME\" בתיקייה הזו. מעכשיו אפשר להפעיל דרכה — בלי חלון Terminal."
