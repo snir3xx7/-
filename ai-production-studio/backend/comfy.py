@@ -288,20 +288,36 @@ def wait(prompt_id: str, log: Callable[[str], None], cancel: Callable[[], bool],
     """Polls /history (alternative to /ws). Returns the history entry."""
     t0 = time.time()
     last = ""
+    misses = 0
     while True:
         if cancel():
             interrupt(prompt_id)
             raise ComfyError("בוטל", "cancelled")
         if time.time() - t0 > timeout:
             raise ComfyError("חריגה מזמן ההמתנה לרנדר", "render_failed")
-        h = history(prompt_id)
+        try:
+            h = history(prompt_id)
+            misses = 0
+        except ComfyError as e:
+            # a busy ComfyUI (a big model loading) or a moment of no answer must not lose a long render:
+            # keep waiting for about a minute of failed checks in a row before giving up
+            misses += 1
+            if e.kind != "unavailable" or misses > 40:
+                raise
+            if misses == 1:
+                log("ComfyUI לא ענה לרגע — ממשיך לחכות לרנדר…")
+            time.sleep(1.5)
+            continue
         if h:
             st = h.get("status", {})
             if st.get("status_str") == "error" or (st.get("completed") is False and st.get("messages")):
                 msgs = [m for m in st.get("messages", []) if m and m[0] == "execution_error"]
                 raise ComfyError("הרנדר נכשל: " + json.dumps(msgs, ensure_ascii=False)[:800], "render_failed")
             return h
-        state = "בתור/רץ" if in_queue(prompt_id) else "ממתין לתוצאה"
+        try:
+            state = "בתור/רץ" if in_queue(prompt_id) else "ממתין לתוצאה"
+        except ComfyError:
+            state = "ממתין לתוצאה"
         if state != last:
             log(f"ComfyUI: {state} (prompt_id={prompt_id})")
             last = state

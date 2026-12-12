@@ -214,6 +214,27 @@ class SelfUpdate(unittest.TestCase):
         self.assertIn("nohup", sh)
 
 
+class ComfyWaitTests(unittest.TestCase):
+    def test_a_moment_without_answer_does_not_lose_the_render(self):
+        calls = {"n": 0}
+
+        def flaky(pid):
+            calls["n"] += 1
+            if calls["n"] <= 3:
+                raise comfy.ComfyError("no answer", "unavailable")
+            return {"status": {"status_str": "success", "completed": True}, "outputs": {}}
+        logs = []
+        with mock.patch.object(comfy, "history", flaky), mock.patch.object(comfy, "in_queue", lambda p: True), \
+                mock.patch.object(comfy.time, "sleep", lambda s: None):
+            h = comfy.wait("p1", logs.append, lambda: False, 60)
+        self.assertEqual(h["status"]["status_str"], "success")
+        self.assertTrue(any("לרגע" in l for l in logs))
+        with mock.patch.object(comfy, "history", lambda p: (_ for _ in ()).throw(comfy.ComfyError("x", "unavailable"))), \
+                mock.patch.object(comfy.time, "sleep", lambda s: None):
+            with self.assertRaises(comfy.ComfyError):
+                comfy.wait("p2", logs.append, lambda: False, 60)
+
+
 class ComfyInBackground(unittest.TestCase):
     """The studio starts the user's own ComfyUI with no Terminal window, and stops only the one it started."""
 
