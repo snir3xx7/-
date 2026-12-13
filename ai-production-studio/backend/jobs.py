@@ -236,7 +236,11 @@ class Worker:
         ctx = Ctx(j)
         fn = HANDLERS[j["type"]]
         ctx.log(f"התחלה (ניסיון {j['attempts']}/{j['max_attempts']})")
-        if j["heavy"] and j["type"] in MEMORY_HEAVY and (j.get("params") or {}).get("engine") not in ("demo", None):
+        turn = j["heavy"] and j["type"] in MEMORY_HEAVY and (j.get("params") or {}).get("engine") not in ("demo", None)
+        if turn:
+            from . import coord
+            coord.wait_turn(ctx.log, ctx.cancelled)   # the user's AI studio renders: take turns
+            coord.mark(j.get("title") or j["type"])
             try:
                 from . import llm
                 llm.free_memory(ctx.log)
@@ -271,6 +275,9 @@ class Worker:
                                     "missing_node", "missing_model", "bad_workflow", "bad_input", "not_configured"):
                         ctx.log(traceback.format_exc()[-1500:])
         finally:
+            if turn:
+                from . import coord
+                coord.clear()
             done = get(jid)
             for hook in AFTER_HOOKS:
                 try:

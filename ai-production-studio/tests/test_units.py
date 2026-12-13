@@ -26,6 +26,33 @@ FFMPEG8 = """Filters:
 
 
 class Units(unittest.TestCase):
+    def test_takes_turns_with_the_ai_studio(self):
+        import json, os, tempfile, threading, time
+        from backend import coord
+        old = coord.DIR
+        coord.DIR = Path(tempfile.mkdtemp())
+        try:
+            self.assertIsNone(coord.busy())
+            note = coord.DIR / "aistudio.json"
+            note.write_text(json.dumps({"pid": 999999, "what": "x", "since": time.time()}))
+            self.assertIsNone(coord.busy())                          # its process is gone: not busy
+            note.write_text(json.dumps({"pid": os.getpid(), "what": "סרטון", "since": time.time() - 5 * 3600}))
+            self.assertIsNone(coord.busy())                          # too old: not busy
+            note.write_text(json.dumps({"pid": os.getpid(), "what": "סרטון", "since": time.time()}))
+            self.assertEqual(coord.busy()["what"], "סרטון")
+            lines = []
+            threading.Timer(0.3, note.unlink).start()
+            waited = coord.wait_turn(lines.append, lambda: False, step=0.05)
+            self.assertTrue(0.2 < waited < 3 and "ממתין" in lines[0], (waited, lines))
+            note.write_text(json.dumps({"pid": os.getpid(), "what": "x", "since": time.time()}))
+            self.assertLess(coord.wait_turn(lines.append, lambda: True, step=0.05), 1)  # a cancel stops the wait
+            coord.mark("טייק S01")
+            self.assertEqual(json.loads((coord.DIR / "studio.json").read_text())["pid"], os.getpid())
+            coord.clear()
+            self.assertFalse((coord.DIR / "studio.json").exists())
+        finally:
+            coord.DIR = old
+
     def test_old_automatic_versions_are_pruned_but_milestones_stay(self):
         from backend import projects
         rows = [{"version": v, "label": "לוק: סנכרון", "author": "producer"} for v in range(1, 301)]
