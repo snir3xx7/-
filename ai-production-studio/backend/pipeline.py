@@ -1179,6 +1179,9 @@ def _advance(pid: str) -> None:
                 busy = True
                 continue
             takes = [t for t in doc["takes"] if t["shot_id"] == s["id"]]
+            if s.get("upgrade"):  # being made again in high quality: the draft's takes are not candidates
+                since = float((prod.get("upgrade") or {}).get("at") or 0)
+                takes = [t for t in takes if t["id"] != s.get("draft_take") and float(t.get("created") or 0) >= since]
             needs_review = [t for t in takes if (t.get("qc") or {}).get("verdict") == "needs_review"]
             # count every render attempt (a job may auto-retry), not just jobs
             tries = sum(max(1, int(j.get("attempts") or 1)) for j in js if not j["params"].get("ab")) - int((prod.get("retry_base") or {}).get(s["id"], 0))
