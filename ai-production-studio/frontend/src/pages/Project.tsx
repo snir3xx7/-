@@ -5,6 +5,7 @@ import { usePoll } from "../ui";
 import { currentPid, setCurrentPid } from "./Home";
 import { BriefTab, ScriptTab, CharactersTab, ScenesTab, VersionsTab } from "../tabs/Docs";
 import BoardTab from "../tabs/Board";
+import BlockoutTab from "../tabs/Blockout";
 import PromptsTab from "../tabs/Prompts";
 import { RefsTab, MediaTab } from "../tabs/Media";
 import MusicTab from "../tabs/Music";
@@ -21,6 +22,7 @@ const TABS: [string, string][] = [
   ["scenes", "סצנות"],
   ["look", "לוק ויזואלי"],
   ["board", "לוח שוטים"],
+  ["blockout", "סקיצה אפורה"],
   ["prompts", "פרומפטים"],
   ["refs", "רפרנסים"],
   ["media", "מדיה"],
@@ -76,6 +78,7 @@ export default function ProjectPage({ pid: pidParam, tab }: { pid?: string; tab:
           {tab === "scenes" && <ScenesTab {...props} />}
           {tab === "look" && <LookTab {...props} />}
           {tab === "board" && <BoardTab {...props} />}
+          {tab === "blockout" && <BlockoutTab {...props} />}
           {tab === "prompts" && <PromptsTab {...props} />}
           {tab === "refs" && <RefsTab {...props} />}
           {tab === "media" && <MediaTab {...props} />}

@@ -1453,6 +1453,77 @@ def cleanup_takes(body: CleanupBody):
     return cleanup.clean(body.project_ids)
 
 
+# ---------------------------------------------------------------- grey blockout (camera sketch per shot)
+
+@app.get("/api/projects/{pid}/blockout")
+def blockout_get(pid: str):
+    from . import blockout
+    doc = projects.get(pid)
+    out = []
+    for s in sorted(doc.get("shots") or [], key=lambda x: x.get("order") or x.get("n") or 0):
+        b = s.get("blockout") or {}
+        sc = blockout.scene_of(doc, s)
+        out.append({"id": s["id"], "n": s.get("n"), "duration": s.get("duration") or 3, "action": s.get("action"),
+                    "locked": bool(s.get("locked")), "scene": sc, "saved": b.get("saved"),
+                    "source": b.get("source") or "template", "camera_words": blockout.camera_words(sc)})
+    return {"aspect": (doc.get("brief") or {}).get("aspect") or "16:9", "shots": out}
+
+
+class BlockoutBody(BaseModel):
+    scene: Dict[str, Any]
+
+
+def _store_blockout(pid: str, sid: str, scene: Dict[str, Any], source: str, label: str):
+    def mut(d):
+        s = projects.find(d, "shots", sid)
+        if s.get("locked"):
+            raise projects.Conflict(f"{sid} נעול")
+        s["blockout"] = {"scene": scene, "saved": db.now(), "source": source}
+        s["camera_move"] = scene["camera"]["move"]  # the sketch decides the camera
+    return projects.mutate(pid, mut, label, "user")
+
+
+@app.post("/api/projects/{pid}/shots/{sid}/blockout")
+def blockout_put(pid: str, sid: str, body: BlockoutBody):
+    from . import blockout
+    sc = blockout.sanitize(body.scene)
+    _store_blockout(pid, sid, sc, "user", f"סקיצה {sid}")
+    return {"ok": True, "scene": sc, "camera_words": blockout.camera_words(sc)}
+
+
+@app.post("/api/projects/{pid}/shots/{sid}/blockout/reset")
+def blockout_reset(pid: str, sid: str):
+    def mut(d):
+        s = projects.find(d, "shots", sid)
+        if s.get("locked"):
+            raise projects.Conflict(f"{sid} נעול")
+        if not s.pop("blockout", None):
+            return False
+    projects.mutate(pid, mut, f"סקיצה {sid}: חזרה לברירת מחדל", "user")
+    return {"ok": True}
+
+
+class BlockoutChange(BaseModel):
+    text: str
+
+
+@app.post("/api/projects/{pid}/shots/{sid}/blockout/change")
+def blockout_change(pid: str, sid: str, body: BlockoutChange):
+    """A change in words ("lower camera, slower"). The words only describe the shot; the answer is checked."""
+    from . import blockout
+    text = body.text.strip()
+    if not text:
+        raise ValueError("כתוב מה לשנות")
+    doc = projects.get(pid)
+    shot = projects.find(doc, "shots", sid)
+    if shot.get("locked"):
+        raise projects.Conflict(f"{sid} נעול")
+    res = blockout.change(doc, shot, text)
+    _store_blockout(pid, sid, res["scene"], res["source"], f"סקיצה {sid}: {text[:60]}")
+    res["camera_words"] = blockout.camera_words(res["scene"])
+    return res
+
+
 class ArchiveBody(BaseModel):
     archived: bool = True
 

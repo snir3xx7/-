@@ -356,6 +356,26 @@ async function chat(page, text, expect) {
     await page.goto(`http://127.0.0.1:${PORT}/#/p/${pid}/board`);
     await page.waitForTimeout(800);
     ok("board cards show the camera diagram", (await page.locator(".shot .cam-diagram").count()) === 5);
+    // --- grey blockout: a sketch per shot, a camera change in the panel, saved and written into the prompt
+    await page.goto(`http://127.0.0.1:${PORT}/#/p/${pid}/blockout`);
+    await page.locator(".bo-canvas").waitFor();
+    const segs = await page.locator(".bo-seg").count();
+    await page.locator(".bo-side select").first().selectOption("Orbit");
+    await page.getByRole("button", { name: "💾 שמור סקיצה" }).click();
+    await page.locator(".bo-seg.on", { hasText: "✓" }).waitFor({ timeout: 10000 });
+    const painted = await page.evaluate(() => {
+      const c = document.querySelector(".bo-canvas");
+      const d = c.getContext("2d").getImageData(0, 0, c.width, c.height).data;
+      const seen = new Set();
+      for (let i = 0; i < d.length; i += 4 * 97) seen.add(d[i] >> 4 << 8 | d[i + 1] >> 4 << 4 | d[i + 2] >> 4);
+      return seen.size;
+    });
+    await page.getByRole("button", { name: "▶ נגן" }).click();
+    await page.waitForTimeout(1200);
+    await shot("23-blockout");
+    const bo = await page.evaluate((p) => fetch(`/api/projects/${p}`).then((r) => r.json()), pid);
+    ok("grey blockout: a drawn sketch per shot, camera saved into the shot",
+      segs === 5 && painted > 6 && bo.shots[0].camera_move === "Orbit" && !!bo.shots[0].blockout, `${segs} shots, ${painted} colours`);
 
     // --- system action needs approval: the Finder button asks first, and we decline
     await page.goto(`http://127.0.0.1:${PORT}/#/p/${pid2}/production`);

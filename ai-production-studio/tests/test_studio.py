@@ -1096,6 +1096,35 @@ class StudioTests(unittest.TestCase):
         note("draft mode: whole film with the fast engine, a card per shot to pick, then only the chosen shots are "
              "made again with the quality engine (others keep their draft takes)", True, "DEMO engine stands in")
 
+    def test_22_blockout_directs_the_camera(self):
+        c = self.c
+        pid = c.post("/api/projects", {"name": "סקיצה"})["id"]
+        c.post(f"/api/projects/{pid}/chat", {"text": "תכנן קליפ של 9 שניות ב־16:9, 3 שוטים"})
+        b = c.get(f"/api/projects/{pid}/blockout")
+        self.assertEqual(len(b["shots"]), 3)
+        self.assertTrue(all(s["scene"]["objects"] and not s["saved"] for s in b["shots"]))
+        scene = {"camera": {"move": "Crane up", "height": 0.3, "distance": 6, "lens": 24, "yaw": 90, "speed": 0.5},
+                 "objects": [{"kind": "person", "label": "רץ", "x": 0, "z": 0, "to_x": 6, "to_z": 0},
+                             {"kind": "car", "x": 2, "z": 3}]}
+        c.post(f"/api/projects/{pid}/shots/S02/blockout", scene, expect=422)   # must come as {"scene": ...}
+        r = c.post(f"/api/projects/{pid}/shots/S02/blockout", {"scene": scene})
+        self.assertIn("knee height (0.3 m)", r["camera_words"])
+        doc = c.get(f"/api/projects/{pid}")
+        s2 = next(s for s in doc["shots"] if s["id"] == "S02")
+        self.assertEqual(s2["camera_move"], "Crane up")           # the sketch decided the move
+        p = c.post(f"/api/projects/{pid}/shots/S02/prompt", {})
+        main = next(s for s in p["shots"] if s["id"] == "S02")["prompt"]["main"]
+        self.assertIn("24mm lens", main)
+        self.assertIn("slow crane up camera move", main)
+        r = c.post(f"/api/projects/{pid}/shots/S01/blockout/change", {"text": "מצלמה נמוכה וקרובה"})
+        self.assertIn(r["source"], ("rules", "model"))
+        b = c.get(f"/api/projects/{pid}/blockout")
+        self.assertTrue(b["shots"][0]["saved"])
+        c.post(f"/api/projects/{pid}/shots/S01/blockout/reset")
+        self.assertFalse(c.get(f"/api/projects/{pid}/blockout")["shots"][0]["saved"])
+        c.post(f"/api/projects/{pid}/shots/S03/action", {"action": "lock"})
+        c.post(f"/api/projects/{pid}/shots/S03/blockout", {"scene": scene}, expect=409)  # a locked shot stays
+
     def test_21_estimate_notify_and_cleanup(self):
         c = self.c
         c.patch("/api/settings", {"video_engine": "demo"})

@@ -69,6 +69,34 @@ class Units(unittest.TestCase):
             self.assertIn('do shell script', args[-1])      # the name is only text inside an argument
             self.assertIn("1 ש׳", args[-1])
 
+    def test_blockout_scene_is_checked_data(self):
+        from backend import blockout
+        bad = {"camera": {"move": "__import__('os')", "height": "1e9", "lens": float("nan"), "yaw": "x"},
+               "objects": [{"kind": "<script>", "color": "red;}", "x": 999, "label": "x" * 500}] * 50, "extra": 1}
+        sc = blockout.sanitize(bad)
+        self.assertEqual(set(sc), {"camera", "objects"})
+        self.assertEqual(sc["camera"]["move"], "Static")
+        self.assertEqual(sc["camera"]["height"], 30)
+        self.assertEqual(sc["camera"]["lens"], 35)
+        self.assertEqual(len(sc["objects"]), 20)
+        o = sc["objects"][0]
+        self.assertEqual((o["kind"], o["x"], len(o["label"])), ("prop", blockout.LIMIT, 40))
+        self.assertRegex(o["color"], r"^#[0-9a-f]{6}$")
+        doc = {"characters": [{"id": "c1", "name": "דנה"}]}
+        shot = {"frame_size": "Close-up", "angle": "Low angle", "camera_move": "Tracking", "character_ids": ["c1"]}
+        d = blockout.default_for(doc, shot)
+        self.assertEqual((d["camera"]["move"], d["camera"]["height"], d["objects"][0]["kind"]), ("Tracking", 0.4, "person"))
+        self.assertIn("knee height", blockout.camera_words(d))
+        with mock.patch.object(blockout.llm, "chat_json", side_effect=blockout.llm.LLMUnavailable("none")):
+            r = blockout.change(doc, shot, "מצלמה גבוהה יותר, מהצד, מסתובבת סביב")
+        self.assertEqual(r["source"], "rules")
+        self.assertEqual((r["scene"]["camera"]["height"], r["scene"]["camera"]["yaw"], r["scene"]["camera"]["move"]),
+                         (0.8, 90, "Orbit"))
+        with mock.patch.object(blockout.llm, "chat_json", return_value={"scene": {"camera": {"move": "Orbit", "lens": 9999},
+                                                                                   "objects": [{"kind": "car"}]}}):
+            r = blockout.change(doc, shot, "רכב שמסתובבים סביבו")
+        self.assertEqual((r["source"], r["scene"]["camera"]["lens"], r["scene"]["objects"][0]["kind"]), ("model", 200, "car"))
+
     def test_takes_turns_with_the_ai_studio(self):
         import json, os, tempfile, threading, time
         from backend import coord

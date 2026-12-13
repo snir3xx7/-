@@ -417,6 +417,11 @@ def build_prompt(doc: Dict[str, Any], shot: Dict[str, Any], profile_id: str = "g
         "style": (brief.get("style_ref_en") or "").strip().rstrip("."),
         "continuity": "consistent with previous shots" + ("; " + "; ".join(locked_words) if locked_words else ""),
     }
+    if (shot.get("blockout") or {}).get("scene"):  # the user directed this camera in the grey sketch
+        from . import blockout
+        parts["camera"] = ("over-the-shoulder, " if shot.get("angle") == "Over-the-shoulder" else "") + \
+            blockout.camera_words(blockout.scene_of(doc, shot))  # replaces angle and move
+        parts["motion"] = ""
     if shot.get("lighting") == "Match lighting reference":
         parts["lighting"] = "lighting matching the reference image (direction, softness, color temperature)"
     order = ["theme", "subject", "action", "environment", "composition", "camera", "motion", "lighting", "color",
