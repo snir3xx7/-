@@ -156,7 +156,7 @@ def get_settings():
 
 
 ALLOWED_SETTINGS = {"comfyui", "llm", "cloud", "mlx", "ltx", "tools", "queue", "approval_mode", "uploads", "allowed_folders",
-                    "video_engine", "automation", "ai_studio"}
+                    "video_engine", "automation", "ai_studio", "notifications"}
 
 
 @app.patch("/api/settings")
@@ -1333,6 +1333,23 @@ def aistudio_status():
     return st
 
 
+@app.get("/api/aistudio/gallery")
+def aistudio_gallery(limit: int = 80):
+    """The AI studio's own pictures and videos, to pick one as an attachment (read-only)."""
+    r = aistudio.gallery(limit)
+    security.audit("user", "aistudio.gallery", r.get("folder") or "", {"items": len(r["items"])})
+    return r
+
+
+@app.get("/api/aistudio/gallery/file")
+def aistudio_gallery_file(name: str):
+    try:
+        p = aistudio.gallery_file(name)
+    except security.PathError as e:
+        err(400, str(e))
+    return FileResponse(str(p))
+
+
 @app.post("/api/aistudio/start")
 def aistudio_start():
     return aistudio.start(config.LOGS_DIR)
@@ -1410,6 +1427,30 @@ def _draft_card(doc: Dict[str, Any], prod: Dict[str, Any]) -> Optional[Dict[str,
                     "upgraded": bool(s.get("upgrade"))})
     return {"quality_label": pipeline.ENGINES.get(q, {}).get("label", q), "per_shot_sec": per, "shots": out,
             "upgraded": bool(prod.get("upgrade"))}
+
+
+@app.get("/api/estimate")
+def estimate(duration: float = 10, draft: int = 0, song: int = 0):
+    """About how long a production would take, before it starts (times measured on this computer)."""
+    return pipeline.estimate(duration, bool(draft), bool(song))
+
+
+@app.get("/api/cleanup/takes")
+def cleanup_scan():
+    """How much room the takes no shot uses take up (nothing is changed)."""
+    from . import cleanup
+    return cleanup.scan()
+
+
+class CleanupBody(BaseModel):
+    project_ids: Optional[List[str]] = None
+
+
+@app.post("/api/cleanup/takes")
+def cleanup_takes(body: CleanupBody):
+    """The user asked: move unused takes to the Trash (they can be put back from there)."""
+    from . import cleanup
+    return cleanup.clean(body.project_ids)
 
 
 class ArchiveBody(BaseModel):

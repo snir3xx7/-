@@ -169,3 +169,60 @@ def stop() -> Dict[str, Any]:
             pass
     security.audit("user", "aistudio.stop", "", {"pids": pids})
     return {"ok": True, "he": "הסטודיו AI נכבה."}
+
+
+# ---------------------------------------------------------------- the AI studio's gallery, read-only
+# The user asked to pick their AI-studio creations as attachments here. Only that program's own output
+# folder is read (inside the home folder, not through a link), only pictures and videos, one level deep.
+# A picked file is copied into the project through the usual upload; nothing in the output folder changes.
+MEDIA = ("image", "video")
+
+
+def output_dir() -> Optional[Path]:
+    sc = script()
+    base = sc.parent.parent if sc else _home() / "ai-video-agent"
+    d = base / "output"
+    try:
+        if d.is_symlink() or not d.is_dir() or not security.is_within(_home(), d):
+            return None
+    except OSError:
+        return None
+    return d.resolve()
+
+
+def gallery(limit: int = 80) -> Dict[str, Any]:
+    d = output_dir()
+    if not d:
+        return {"ok": False, "items": [], "he": "לא מצאתי את תיקיית היצירות של הסטודיו AI (ai-video-agent/output)"}
+    found = []
+
+    def scan(folder: Path, prefix: str, depth: int) -> None:
+        try:
+            entries = list(os.scandir(folder))
+        except OSError:
+            return
+        for e in entries:
+            if e.name.startswith(".") or e.is_symlink():
+                continue
+            if e.is_dir(follow_symlinks=False):
+                if depth < 1 and e.name not in ("recycle", "trash", "_recycle"):
+                    scan(Path(e.path), prefix + e.name + "/", depth + 1)
+                continue
+            kind = security.kind_for_ext(os.path.splitext(e.name)[1])
+            if kind in MEDIA and e.is_file(follow_symlinks=False):
+                st = e.stat(follow_symlinks=False)
+                if st.st_size > 0:
+                    found.append({"name": prefix + e.name, "kind": kind, "size": st.st_size, "mtime": st.st_mtime})
+    scan(d, "", 0)
+    found.sort(key=lambda x: -x["mtime"])
+    return {"ok": True, "items": found[:max(1, min(int(limit), 300))], "total": len(found), "folder": str(d)}
+
+
+def gallery_file(name: str) -> Path:
+    d = output_dir()
+    if not d:
+        raise security.PathError("תיקיית היצירות של הסטודיו AI לא נמצאה")
+    p = security.safe_join(d, *str(name or "").split("/"))
+    if security.kind_for_ext(p.suffix) not in MEDIA or not p.is_file():
+        raise security.PathError("קובץ לא נתמך")
+    return p

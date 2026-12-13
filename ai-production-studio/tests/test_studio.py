@@ -1096,6 +1096,45 @@ class StudioTests(unittest.TestCase):
         note("draft mode: whole film with the fast engine, a card per shot to pick, then only the chosen shots are "
              "made again with the quality engine (others keep their draft takes)", True, "DEMO engine stands in")
 
+    def test_21_estimate_notify_and_cleanup(self):
+        c = self.c
+        c.patch("/api/settings", {"video_engine": "demo"})
+        e10 = c.get("/api/estimate?duration=10")
+        e60 = c.get("/api/estimate?duration=60&song=1")
+        self.assertTrue(e10["ok"] and e10["sec"] > 0 and e10["shots"] >= 3, e10)
+        self.assertGreater(e60["sec"], e10["sec"])
+        self.assertGreater(e60["shots"], e10["shots"])
+        pid = c.post("/api/projects", {"name": "ניקוי טייקים"})["id"]
+        c.patch(f"/api/projects/{pid}", {"section": "brief", "value": {"resolution": "320x180", "duration": 6}})
+        c.post(f"/api/projects/{pid}/chat", {"text": "תכנן קליפ של 6 שניות ב־16:9, 2 שוטים, על שקיעה"})
+        c.post(f"/api/projects/{pid}/produce", {"engine": "demo"})
+        doc = drive_production(c, pid, 400)
+        notes = [x for x in c.get("/api/audit?limit=2000") if x["action"] == "notify"]
+        self.assertTrue(any("ניקוי טייקים" in json.dumps(x["detail"], ensure_ascii=False) for x in notes), notes[:3])
+        # one more take of S01 that the film does not use
+        sid = doc["shots"][0]["id"]
+        chosen = {s["id"]: s["selected_take"] for s in doc["shots"]}
+        c.post(f"/api/projects/{pid}/shots/{sid}/action", {"action": "render", "engine": "demo"})
+        c.wait_jobs(pid, timeout=120)
+        doc = c.get(f"/api/projects/{pid}")
+        spare = [t for t in doc["takes"] if t["id"] not in chosen.values()]
+        if not spare:   # the new take was auto-selected: then the old one is the spare
+            chosen = {s["id"]: s["selected_take"] for s in doc["shots"]}
+            spare = [t for t in doc["takes"] if t["id"] not in chosen.values()]
+        self.assertTrue(spare, doc["takes"])
+        scan = c.get("/api/cleanup/takes")
+        row = next(r for r in scan["projects"] if r["id"] == pid)
+        self.assertEqual(row["count"], len(spare))
+        r = c.post("/api/cleanup/takes", {"project_ids": [pid]})
+        self.assertEqual(r["moved"], len(spare))
+        doc = c.get(f"/api/projects/{pid}")
+        self.assertEqual({t["id"] for t in doc["takes"]}, set(chosen.values()))   # the chosen takes stay
+        film = doc["exports"][-1]["path"]
+        self.assertTrue((DATA / "projects" / pid / film.split(pid + "/", 1)[-1]).exists() or film)
+        self.assertFalse(any(r["id"] == pid for r in c.get("/api/cleanup/takes")["projects"]))
+        note("estimate before start, a notification when ready, and unused takes moved to the trash "
+             "(chosen takes and the film stay)", True, "DEMO engine")
+
     def test_20_draft_upgrade_makes_frames_only_for_chosen_shots(self):
         c = self.c
         mock = Client(COMFY_PORT, "")

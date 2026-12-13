@@ -58,6 +58,7 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
     "allowed_folders": [],
     # the user's own "AI studio" (ai-video-agent), shown inside this studio and started when that screen opens
     "ai_studio": {"enabled": True, "script": "", "python": "", "port": 8770},
+    "notifications": {"enabled": True},  # a Mac notification when a production is ready or stopped
     "video_engine": "auto",  # "auto" (what is connected) | "" (ask) | "comfyui" | "mlx" | "demo"
 }
 

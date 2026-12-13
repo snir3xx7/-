@@ -748,6 +748,58 @@ def _rates(engine: str) -> Dict[str, Any]:
     return out
 
 
+def guess_engine() -> str:
+    """What "auto" would pick right now, without changing anything (the estimate on the create screen)."""
+    from . import comfy, comfylaunch, ltx_adapter, mlx_adapter
+    eng = config.load_settings().get("video_engine") or "auto"
+    if eng != "auto":
+        return eng
+    vids = [w for w in db.q("SELECT data FROM workflows") if (db.jload(w["data"], {}).get("video") or {})
+            or "prompt" in (db.jload(w["data"], {}).get("mapping") or {})]
+    if vids and (comfy.test_connection().get("ok") or comfylaunch.can_launch()):
+        return "comfyui"
+    if ltx_adapter.test_connection().get("ok"):
+        return "ltx"
+    if mlx_adapter.test_connection().get("ok"):
+        return "mlx"
+    return ""
+
+
+def estimate(duration: float, draft: bool = False, song: bool = False) -> Dict[str, Any]:
+    """Before pressing "produce": about how long a run would take on this computer, from the times measured here.
+    The shot count is a guess (the planner decides it); a song adds listening to the words."""
+    from . import ltx_adapter
+    engine = guess_engine()
+    if not engine:
+        return {"ok": False, "he": "אין מנוע וידאו מחובר — אי אפשר להעריך זמן"}
+    duration = max(3.0, min(float(duration or 10), 1800.0))
+    shots = max(3, round(duration / 3.5))
+    look_on = (config.load_settings().get("automation") or {}).get("lookbook", True) is not False
+
+    def total(eng, frames):
+        r = _rates(eng)
+        parts = [("plan", 1), ("look_image", (2 + (shots if frames else 0)) if look_on and eng != "footage" else 0),
+                 ("render_take", shots), ("qc_take", shots), ("render_preview", 1), ("render_film", 1)]
+        sec, measured = (120.0 if song else 0.0), True
+        for kind, n in parts:
+            v, m = (GUESS["plan"], False) if kind == "plan" else r[kind]
+            sec += v * n
+            measured = measured and (m or n == 0 or kind == "plan")
+        return round(sec), measured, round(r["render_take"][0])
+
+    can_draft = engine not in ("ltx", "demo", "footage") and ltx_adapter.test_connection().get("ok")
+    full, measured, per = total(engine, True)
+    out = {"ok": True, "engine": engine, "engine_label": ENGINES.get(engine, {}).get("label", engine), "shots": shots,
+           "sec": full, "measured": measured, "per_shot": per, "draft_sec": None}
+    if can_draft:
+        dsec, dmeas, dper = total("ltx", False)
+        out["draft_sec"] = dsec
+        out["draft_per_shot"] = dper
+        if draft:
+            out.update({"sec": dsec, "measured": dmeas, "per_shot": dper, "engine_label": ENGINES["ltx"]["label"]})
+    return out
+
+
 def eta(pid: str, doc: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     doc = doc or projects.get(pid)
     prod = doc.get("production") or {}
@@ -1246,7 +1298,8 @@ def _advance(pid: str) -> None:
             _set_step(d, "delivered", "done", "MP4 נבדק ומוכן")
             d["production"]["stage"] = "delivered"
             d["production"]["active"] = False
-        projects.mutate(pid, mut, "סרט מוגמר נמסר", "agent:delivery")
+        done = projects.mutate(pid, mut, "סרט מוגמר נמסר", "agent:delivery")
+        _notify_done(done)
 
 
 def _mark(pid, key, status, detail):
@@ -1264,7 +1317,22 @@ def _halt(pid, why):
         _set_step(d, stg, "failed", why)
         d["production"]["active"] = False
         d["production"]["halted"] = why
-    projects.mutate(pid, mut, "ההפקה נעצרה: " + why[:60], "producer")
+    d = projects.mutate(pid, mut, "ההפקה נעצרה: " + why[:60], "producer")
+    try:
+        from . import notify
+        if not d["production"].get("cancelled"):
+            notify.production_stopped(d.get("name") or "הפקה", why[:140])
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def _notify_done(d):
+    try:
+        from . import notify
+        prod = d.get("production") or {}
+        notify.production_done(d.get("name") or "הפקה", time.time() - float(prod.get("started") or time.time()))
+    except Exception:  # noqa: BLE001 — a notification never changes the production
+        pass
 
 
 def upgrade(pid: str, shot_ids: List[str]) -> Dict[str, Any]:

@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from "react";
 import { api } from "../api";
-import { run } from "../ui";
+import { run, toast } from "../ui";
 import UpdatePanel from "./UpdatePanel";
 
 // The chat model in plain sight (it used to be only under "advanced → connections"): one click tests it and uses it.
@@ -50,6 +50,41 @@ function ModelPicker({ s, onSaved }: { s: any; onSaved: () => void }) {
   );
 }
 
+const gb = (b: number) => b >= 1e9 ? `${(b / 1e9).toFixed(1)}GB` : `${Math.max(1, Math.round(b / 1e6))}MB`;
+
+// Takes no shot uses: see how much room they take, and move them to the Trash on request
+function DiskCleanup() {
+  const [r, setR] = useState<any>(null);
+  const [busy, setBusy] = useState(false);
+  const check = async () => { setBusy(true); try { setR(await api.get("/api/cleanup/takes")); } finally { setBusy(false); } };
+  const clean = async () => {
+    if (!r?.count) return;
+    if (!confirm(`להעביר ${r.count} טייקים שלא נבחרו (${gb(r.bytes)}) ל${r.trash}?\n` +
+      "הסרטים, הטייקים שנבחרו והקבצים שהעלית לא נוגעים בהם. אפשר להחזיר מהפח עד שמרוקנים אותו.")) return;
+    setBusy(true);
+    try {
+      const x: any = await run(api.post("/api/cleanup/takes", {}));
+      if (x) { toast(`הועברו לפח ${x.moved} קבצים · התפנו ${gb(x.bytes)}`); setR(await api.get("/api/cleanup/takes")); }
+    } finally { setBusy(false); }
+  };
+  return (
+    <div className="panel">
+      <h3>🧹 מקום בדיסק</h3>
+      <p className="muted">כל שוט מצולם כמה פעמים, ורק טייק אחד נכנס לסרט. אפשר לפנות את השאר.</p>
+      <div className="row">
+        <button onClick={check} disabled={busy}>{busy && !r ? "בודק…" : "בדוק כמה מקום אפשר לפנות"}</button>
+        {r && r.count > 0 && <button className="primary" onClick={clean} disabled={busy}>🗑 העבר לפח {r.count} טייקים ({gb(r.bytes)})</button>}
+      </div>
+      {r && r.count === 0 && <p>✓ אין טייקים מיותרים — הכול בשימוש.</p>}
+      {r && r.count > 0 && (
+        <ul className="muted">
+          {r.projects.slice(0, 8).map((p: any) => <li key={p.id}>{p.name}: {p.count} טייקים · {gb(p.bytes)}</li>)}
+        </ul>
+      )}
+    </div>
+  );
+}
+
 export default function Settings() {
   const [s, setS] = useState<any>(null);
   const [sess, setSess] = useState<any>(null);
@@ -74,6 +109,15 @@ export default function Settings() {
       <h2>הגדרות</h2>
       <UpdatePanel />
       <ModelPicker s={s} onSaved={() => api.get("/api/settings").then(setS)} />
+      <div className="panel">
+        <h3>🔔 הודעות</h3>
+        <label className="row">
+          <input type="checkbox" checked={s.notifications?.enabled !== false}
+            onChange={(e) => save({ notifications: { enabled: e.target.checked } })} />
+          הודעה של המחשב כשהפקה מוכנה או נעצרת (גם כשהדפדפן סגור)
+        </label>
+      </div>
+      <DiskCleanup />
       <div className="panel">
         <h3>מצב אישורים ברירת מחדל</h3>
         {[

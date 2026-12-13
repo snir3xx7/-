@@ -26,6 +26,49 @@ FFMPEG8 = """Filters:
 
 
 class Units(unittest.TestCase):
+    def test_ai_studio_gallery_is_read_only_and_stays_in_its_folder(self):
+        import os, tempfile, time
+        from backend import security
+        home = Path(tempfile.mkdtemp())
+        out = home / "ai-video-agent" / "output"
+        (out / "sub").mkdir(parents=True)
+        (out / "a.png").write_bytes(b"x" * 10)
+        time.sleep(0.02)
+        (out / "sub" / "b.mp4").write_bytes(b"y" * 10)
+        (out / "notes.txt").write_text("x")
+        (out / ".hidden.png").write_bytes(b"x")
+        (out / "empty.png").write_bytes(b"")
+        secret = home / "secret.png"
+        secret.write_bytes(b"s" * 10)
+        os.symlink(secret, out / "link.png")
+        old = os.environ.get("HOME")
+        os.environ["HOME"] = str(home)
+        try:
+            with mock.patch.object(aistudio, "script", return_value=None):
+                g = aistudio.gallery()
+                self.assertEqual([x["name"] for x in g["items"]], ["sub/b.mp4", "a.png"])  # newest first
+                self.assertEqual(aistudio.gallery_file("sub/b.mp4").read_bytes(), b"y" * 10)
+                for bad in ("../secret.png", "link.png", "notes.txt", "/etc/passwd", "sub/../../secret.png"):
+                    with self.assertRaises(security.PathError, msg=bad):
+                        aistudio.gallery_file(bad)
+        finally:
+            os.environ["HOME"] = old
+
+    def test_notification_text_stays_an_argument(self):
+        from backend import notify
+        with mock.patch.object(notify.sys, "platform", "darwin"), \
+                mock.patch.object(notify.os.path, "exists", return_value=True), \
+                mock.patch.object(notify, "enabled", return_value=True), \
+                mock.patch.dict(notify.os.environ, {"STUDIO_NO_NOTIFY": ""}), \
+                mock.patch.object(notify.subprocess, "run") as run, \
+                mock.patch.object(notify.security, "audit"):
+            notify.production_done('קליפ" & do shell script "rm -rf ~', 3700)
+            args = run.call_args[0][0]
+            self.assertEqual(args[0], "/usr/bin/osascript")
+            self.assertEqual(args[1:7], ["-e", notify.SCRIPT[0], "-e", notify.SCRIPT[1], "-e", notify.SCRIPT[2]])
+            self.assertIn('do shell script', args[-1])      # the name is only text inside an argument
+            self.assertIn("1 ש׳", args[-1])
+
     def test_takes_turns_with_the_ai_studio(self):
         import json, os, tempfile, threading, time
         from backend import coord

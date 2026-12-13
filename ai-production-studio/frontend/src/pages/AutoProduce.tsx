@@ -1,8 +1,8 @@
-import React, { useRef, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { api } from "../api";
 import { run, toast } from "../ui";
 import { setCurrentPid } from "./Home";
-import { ProductionsList } from "./Productions";
+import { ProductionsList, dur as hm } from "./Productions";
 
 // One box → finished film. The idea (and any attached files) goes to the producer as the same "produce from
 // scratch" command the chat understands, so the run follows the studio's own rules — nothing is bypassed.
@@ -33,6 +33,50 @@ const kindOf = (f: File) =>
 
 type Att = { file: File; kind: string; role: string };
 
+// The AI studio's own creations, to attach one here (read-only: a picked file is copied into the project)
+function AiGallery({ onPick, onClose }: { onPick: (f: File) => void; onClose: () => void }) {
+  const [g, setG] = useState<any>(null);
+  const [getting, setGetting] = useState("");
+  useEffect(() => { api.get("/api/aistudio/gallery?limit=120").then(setG).catch((e) => setG({ ok: false, he: String(e), items: [] })); }, []);
+  const src = (n: string) => `/api/aistudio/gallery/file?name=${encodeURIComponent(n)}`;
+  const pick = async (it: any) => {
+    setGetting(it.name);
+    try {
+      const r = await fetch(src(it.name), { credentials: "same-origin" });
+      if (!r.ok) throw new Error("הקובץ לא נפתח");
+      const b = await r.blob();
+      onPick(new File([b], it.name.split("/").pop(), { type: b.type || (it.kind === "video" ? "video/mp4" : "image/png") }));
+      onClose();
+    } catch (e: any) {
+      toast(e?.message || String(e), "err");
+    } finally {
+      setGetting("");
+    }
+  };
+  return (
+    <div className="ai-gallery">
+      <div className="row">
+        <b>🎨 היצירות שלך מהסטודיו AI</b>
+        <span className="spacer" />
+        <button className="small ghost" onClick={onClose}>✕ סגור</button>
+      </div>
+      {!g && <div className="muted">טוען…</div>}
+      {g && !g.ok && <div className="muted">{g.he}</div>}
+      {g?.ok && !g.items.length && <div className="muted">אין עדיין תמונות או סרטונים בסטודיו AI.</div>}
+      <div className="ai-grid">
+        {g?.items?.map((it: any) => (
+          <button key={it.name} className="ai-item" disabled={!!getting} onClick={() => pick(it)} title={it.name}>
+            {it.kind === "image" ? <img src={src(it.name)} alt="" loading="lazy" />
+              : <video src={src(it.name)} preload="metadata" muted />}
+            <span className="cap">{getting === it.name ? "מצרף…" : (it.kind === "video" ? "🎥 " : "") + new Date(it.mtime * 1000).toLocaleDateString("he-IL", { day: "numeric", month: "short" })}</span>
+          </button>
+        ))}
+      </div>
+      {g?.total > g?.items?.length && <div className="muted small-t">מוצגות {g.items.length} האחרונות מתוך {g.total}</div>}
+    </div>
+  );
+}
+
 export default function AutoProduce({ projects, onChanged }: { projects: any[]; onChanged: () => void }) {
   const [idea, setIdea] = useState("");
   const [dur, setDur] = useState(10);
@@ -61,10 +105,13 @@ export default function AutoProduce({ projects, onChanged }: { projects: any[]; 
   };
   const [busy, setBusy] = useState("");
   const [over, setOver] = useState(false);
+  const [songSec, setSongSec] = useState(0);
+  const [est, setEst] = useState<any>(null);
   const [listKey, setListKey] = useState(0);
   const fileIn = useRef<HTMLInputElement>(null);
 
-  const add = (files: FileList | null) => {
+  const [showGallery, setShowGallery] = useState(false);
+  const add = (files: FileList | File[] | null) => {
     const next = [...atts];
     for (const f of Array.from(files || [])) {
       const k = kindOf(f);
@@ -78,6 +125,28 @@ export default function AutoProduce({ projects, onChanged }: { projects: any[]; 
     setAtts(next);
   };
   const hasSong = atts.some((a) => a.kind === "audio");
+  // the song's length, read by the browser from the file itself (nothing is uploaded for this)
+  const songFile = atts.find((a) => a.kind === "audio")?.file;
+  useEffect(() => {
+    setSongSec(0);
+    if (!songFile) return;
+    const url = URL.createObjectURL(songFile);
+    const au = new Audio();
+    au.preload = "metadata";
+    au.onloadedmetadata = () => { if (isFinite(au.duration)) setSongSec(au.duration); URL.revokeObjectURL(url); };
+    au.onerror = () => URL.revokeObjectURL(url);
+    au.src = url;
+  }, [songFile]);
+  // about how long it would take, from the times measured on this computer
+  const length = hasSong ? songSec : dur;
+  useEffect(() => {
+    if (!length) { setEst(null); return; }
+    const t = setTimeout(() => {
+      api.get(`/api/estimate?duration=${Math.round(length)}&draft=${draft ? 1 : 0}&song=${hasSong ? 1 : 0}`)
+        .then(setEst).catch(() => setEst(null));
+    }, 400);
+    return () => clearTimeout(t);
+  }, [length, draft, hasSong]);
   const hasFootage = atts.some((a) => a.kind === "video" && a.role === "footage");
   const hasRef = atts.some((a) => a.kind === "video" && a.role === "reference");
 
@@ -185,6 +254,12 @@ export default function AutoProduce({ projects, onChanged }: { projects: any[]; 
             }}
           />
         </div>
+        <div className="row" style={{ justifyContent: "center" }}>
+          <button className="small ghost" onClick={() => setShowGallery(!showGallery)} disabled={!!busy}>
+            🎨 או לבחור מהיצירות שלך בסטודיו AI
+          </button>
+        </div>
+        {showGallery && <AiGallery onPick={(f) => add([f])} onClose={() => setShowGallery(false)} />}
         {atts.length > 0 && (
           <div className="att-list">
             {atts.map((a, i) => (
@@ -250,6 +325,18 @@ export default function AutoProduce({ projects, onChanged }: { projects: any[]; 
             <span className="hint"> · מומלץ לשיר שלם: חוסך שעות</span>
           </span>
         </label>
+        {est?.ok && (
+          <div className="estimate">
+            ⏱️ זמן משוער: <b>{hm(est.sec)}</b>
+            <span className="hint">
+              {" "}· {hasSong && songSec ? `שיר של ${hm(songSec)}, ` : ""}בערך {est.shots} שוטים × {hm(est.per_shot)} לשוט
+              {!est.measured && " · הערכה ראשונית, תתדייק אחרי ההפקות הראשונות"}
+            </span>
+            {!draft && est.draft_sec && est.draft_sec < est.sec * 0.8 && (
+              <span className="hint"> · ⚡ במצב טיוטה: בערך <b>{hm(est.draft_sec)}</b></span>
+            )}
+          </div>
+        )}
         <button className="go" onClick={start} disabled={!!busy || (!idea.trim() && !atts.length)}>
           {busy || "🎬 תפיק — מההתחלה ועד קובץ מוגמר"}
         </button>
