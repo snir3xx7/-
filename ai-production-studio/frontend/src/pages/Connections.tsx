@@ -1,3 +1,4 @@
+import CloudPanel from "./CloudPanel";
 import React, { useEffect, useState } from "react";
 import { api } from "../api";
 import { Badge, Blocker, run, toast } from "../ui";
@@ -356,17 +357,7 @@ export default function Connections() {
           <button onClick={() => test("llm")}>בדיקת חיבור</button> {tests.llm && <span>{tests.llm.available ? "✓ זמין" : tests.llm.reason_he}</span>}
           <p className="muted">מנוי Claude Code אינו נותן API לאפליקציה. המודל כאן הוא מה שרץ אצלך מקומית.</p>
         </div>
-        <div className="panel">
-          <h3>מסלול ענן (כבוי כברירת מחדל)</h3>
-          <p>כשכבוי — שום מדיה או טקסט לא יוצאים מהמחשב, ואין מעבר אוטומטי לענן אם מודל מקומי לא זמין.</p>
-          <label className="row">
-            <input type="checkbox" checked={!!s.cloud.enabled} onChange={(e) => {
-              if (e.target.checked && !confirm("הפעלת מסלול ענן: טקסט הבקשות וחלקי הפרויקט שנשלחים לסוכנים ייצאו מהמחשב לכתובת שתגדיר, ועלולה להיות עלות לפי הספק. להמשיך?")) return;
-              save({ cloud: { enabled: e.target.checked } });
-            }} />
-            אפשר כתובת מודל לא מקומית
-          </label>
-        </div>
+        <CloudPanel />
       </div>
       <WorkflowPanel />
     </div>

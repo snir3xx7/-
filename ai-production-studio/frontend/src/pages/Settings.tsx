@@ -2,6 +2,7 @@ import React, { useEffect, useState } from "react";
 import { api } from "../api";
 import { run, toast } from "../ui";
 import UpdatePanel from "./UpdatePanel";
+import CloudPanel from "./CloudPanel";
 
 // The chat model in plain sight (it used to be only under "advanced → connections"): one click tests it and uses it.
 function ModelPicker({ s, onSaved }: { s: any; onSaved: () => void }) {
@@ -304,6 +305,7 @@ export default function Settings() {
           <li>כל פעולת כלי נרשמת ביומן (בלי מפתחות).</li>
         </ul>
       </div>}
+      {sec === "privacy" && <CloudPanel />}
     </div>
   );
 }

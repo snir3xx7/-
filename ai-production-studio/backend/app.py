@@ -18,7 +18,7 @@ from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTextResponse, RedirectResponse, Response
 from pydantic import BaseModel
 
-from . import (aistudio, approvals, bridge, builtin_wf, comfy, comfylaunch, config, db, editor, exports, jobs, llm, lookbook, ltx_adapter, media, mlx_adapter, moments, reference, updater, enhance, lyrics,
+from . import (aistudio, approvals, bridge, builtin_wf, cloud, comfy, comfylaunch, config, db, editor, exports, jobs, llm, lookbook, ltx_adapter, media, mlx_adapter, moments, reference, updater, enhance, lyrics,
                orchestrator, pipeline, planner, projects, security, skills, speech, syscheck, tools, turbomlx)
 
 app = FastAPI(title="אולפן הפקה AI", docs_url=None, redoc_url=None, openapi_url=None)
@@ -168,6 +168,15 @@ def patch_settings(body: Dict[str, Any]):
         err(400, "הגדרות לא מוכרות: " + ", ".join(bad))
     if "approval_mode" in body and body["approval_mode"] not in ("milestones", "concept_test_roughcut", "auto"):
         err(400, "מצב אישור לא חוקי")
+    if "cloud" in body:
+        c = body["cloud"] if isinstance(body["cloud"], dict) else {}
+        # switching on needs the consent screen (/api/cloud/enable); here only off, or the model per company
+        if set(c) - {"enabled", "providers"} or c.get("enabled") is True:
+            err(400, "את מסלול הענן מפעילים רק דרך מסך ההסכמה")
+        for prov, v in (c.get("providers") or {}).items():
+            if prov not in cloud.PROVIDERS or set(v or {}) - {"model"} or \
+                    (v.get("model") and not cloud.MODEL_RE.fullmatch(str(v["model"]))):
+                err(400, "מודל ענן לא חוקי")
     if "ai_studio" in body:
         a = body["ai_studio"] if isinstance(body["ai_studio"], dict) else {}
         # only on/off from the screen; the script and its python are found by the studio, never typed in
@@ -284,6 +293,51 @@ def llm_probe(body: ProbeIn):
     config.save_settings({"llm": patch})
     r["applied_he"] = applied
     return r
+
+
+# ---------------------------------------------------------------- optional cloud brains (ChatGPT / Grok)
+
+@app.get("/api/cloud/status")
+def cloud_status():
+    agents = [{"id": a["id"], "name": a["name"], "model": a.get("model")} for a in orchestrator.list_agents()
+              if cloud.agent_provider(a)]
+    return {**cloud.status(), "agents": agents}
+
+
+class CloudEnableIn(BaseModel):
+    enabled: bool
+    consent: bool = False
+
+
+@app.post("/api/cloud/enable")
+def cloud_enable(body: CloudEnableIn):
+    if body.enabled and not body.consent:
+        err(400, "צריך לסמן שאתה מסכים שטקסט יישלח לחברה החיצונית")
+    config.save_settings({"cloud": {"enabled": body.enabled, "consent_at": db.now() if body.enabled else ""}})
+    security.audit("user", "cloud.enable", "on" if body.enabled else "off")
+    return cloud_status()
+
+
+class CloudKeyIn(BaseModel):
+    provider: str
+    key: str = ""
+
+
+@app.post("/api/cloud/key")
+def cloud_key(body: CloudKeyIn):
+    try:
+        cloud.set_key(body.provider, body.key)
+    except cloud.CloudError as e:
+        err(400, str(e))
+    return cloud_status()
+
+
+@app.post("/api/cloud/test/{provider}")
+def cloud_test(provider: str):
+    try:
+        return cloud.test(provider)
+    except cloud.CloudError as e:
+        return {"ok": False, "reason_he": str(e)}
 
 
 @app.post("/api/connections/test/{name}")

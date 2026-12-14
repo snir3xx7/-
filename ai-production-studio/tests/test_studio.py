@@ -1125,6 +1125,34 @@ class StudioTests(unittest.TestCase):
         c.post(f"/api/projects/{pid}/shots/S03/action", {"action": "lock"})
         c.post(f"/api/projects/{pid}/shots/S03/blockout", {"scene": scene}, expect=409)  # a locked shot stays
 
+    def test_24_cloud_brains_need_consent_and_keep_the_key(self):
+        c = self.c
+        c.patch("/api/settings", {"cloud": {"enabled": True}}, expect=400)       # never switched on silently
+        c.post("/api/cloud/enable", {"enabled": True}, expect=400)               # consent box not ticked
+        c.post("/api/cloud/key", {"provider": "openai", "key": "short"}, expect=400)
+        c.post("/api/cloud/key", {"provider": "evil", "key": "k" * 30}, expect=400)
+        st = c.post("/api/cloud/enable", {"enabled": True, "consent": True})
+        self.assertTrue(st["enabled"] and st["consent_at"])
+        key = "sk-test-" + "z" * 30
+        st = c.post("/api/cloud/key", {"provider": "xai", "key": key})
+        self.assertEqual((st["providers"]["xai"]["has_key"], st["providers"]["xai"]["ready"]), (True, False))
+        self.assertNotIn(key, json.dumps(c.get("/api/cloud/status")) + json.dumps(c.get("/api/settings")))
+        c.patch("/api/settings", {"cloud": {"providers": {"xai": {"model": "grok; rm -rf"}}}}, expect=400)
+        c.patch("/api/agents/writer", {"model": "cloud:other"}, expect=400)
+        c.patch("/api/agents/writer", {"model": "cloud:xai"})
+        self.assertEqual([a["id"] for a in c.get("/api/cloud/status")["agents"]], ["writer"])
+        # no model chosen yet: the agent still plans, locally, and nothing is sent out
+        pid = c.post("/api/projects", {"name": "ענן"})["id"]
+        r = c.post(f"/api/projects/{pid}/plan", {"text": "קליפ קצר על ים בשקיעה, 3 שוטים"})
+        self.assertTrue(r["ok"], r)
+        audit = json.dumps(c.get("/api/audit?limit=200"), ensure_ascii=False)
+        self.assertNotIn("cloud.chat", audit)
+        self.assertNotIn(key, audit)
+        c.post("/api/cloud/enable", {"enabled": False})
+        c.patch("/api/agents/writer", {"model": "local-llm"})
+        self.assertFalse(c.get("/api/cloud/status")["enabled"])
+        REPORT["cloud"] = {"consent_required": True, "key_hidden": True, "plan_ok": r["ok"], "summary": r["summary"]}
+
     def test_23_sketch_approval_and_guide_video(self):
         import uuid
         c = self.c

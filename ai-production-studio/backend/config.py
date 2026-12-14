@@ -38,7 +38,10 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
         "qc_vision_model": "",  # free the chat model's memory (Ollama) before a local image/video render
         "timeout_s": 120,
     },
-    "cloud": {"enabled": False, "provider": "", "base_url": "", "model": "", "note": "כבוי כברירת מחדל"},
+    # optional ChatGPT / Grok for chosen agents: text only, needs consent + the user's own key (kept apart, 0600)
+    "cloud": {"enabled": False, "consent_at": "", "timeout_s": 120,
+              "providers": {"openai": {"model": ""}, "xai": {"model": ""}},
+              "provider": "", "base_url": "", "model": "", "note": "כבוי כברירת מחדל"},
     "mlx": {"python": "", "command": "", "model": "", "label": "", "steps": 9},
     "ltx": {"command": "", "model": "", "gemma": "", "mode": "distilled", "low_ram": False,
             "max_pixels": 393216, "timeout_s": 3600, "ic_lora": "", "guide_strength": 0.9},

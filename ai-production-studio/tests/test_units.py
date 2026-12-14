@@ -98,6 +98,95 @@ class Units(unittest.TestCase):
             r = blockout.change(doc, shot, "רכב שמסתובבים סביבו")
         self.assertEqual((r["source"], r["scene"]["camera"]["lens"], r["scene"]["objects"][0]["kind"]), ("model", 200, "car"))
 
+    def test_cloud_agents_send_text_only_after_consent_and_fall_back_locally(self):
+        import json as _j, os, threading
+        from http.server import BaseHTTPRequestHandler, HTTPServer
+        from pydantic import BaseModel
+        from backend import cloud, config, llm
+        seen = []
+
+        class H(BaseHTTPRequestHandler):
+            def log_message(self, *a):
+                pass
+
+            def _send(self, code, obj):
+                b = _j.dumps(obj).encode()
+                self.send_response(code)
+                self.send_header("Content-Length", str(len(b)))
+                self.end_headers()
+                self.wfile.write(b)
+
+            def do_GET(self):
+                seen.append(("GET", self.path, self.headers.get("Authorization"), None))
+                self._send(200, {"data": [{"id": "gpt-test"}, {"id": "gpt-image-x"}, {"id": "other"}]})
+
+            def do_POST(self):
+                body = _j.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                seen.append(("POST", self.path, self.headers.get("Authorization"), body))
+                if self.headers.get("Authorization") == "Bearer " + "b" * 30:
+                    return self._send(401, {"error": "bad"})
+                self._send(200, {"choices": [{"message": {"content": '{"title": "שלום"}'}}]})
+        srv = HTTPServer(("127.0.0.1", 0), H)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        t = Path(tempfile.mkdtemp())
+        old = (config.DATA_DIR, config.SETTINGS_PATH)
+        config.DATA_DIR, config.SETTINGS_PATH = t, t / "c.json"
+        audits = []
+        try:
+            with mock.patch.dict(cloud.PROVIDERS["openai"], {"base_url": f"http://127.0.0.1:{srv.server_port}/v1"}), \
+                    mock.patch.object(cloud.security, "audit", side_effect=lambda *a, **k: audits.append(a)):
+                self.assertEqual(cloud.ready("openai"), "מסלול הענן כבוי")
+                with self.assertRaises(cloud.CloudError):
+                    cloud.test("openai")  # nothing is sent while the route is off
+                self.assertEqual(seen, [])
+                config.save_settings({"cloud": {"enabled": True, "consent_at": "2026-12-14T10:00"}})
+                key = "a" * 30
+                cloud.set_key("openai", key)
+                self.assertEqual(os.stat(t / "cloud_keys.json").st_mode & 0o777, 0o600)
+                st = cloud.status()["providers"]["openai"]
+                self.assertNotIn(key, _j.dumps(cloud.status()))
+                self.assertEqual((st["has_key"], st["key_hint"], st["ready"]), (True, "…aaaa", False))
+                self.assertEqual(cloud.test("openai")["models"], ["gpt-test"])
+                config.save_settings({"cloud": {"providers": {"openai": {"model": "gpt-test"}}}})
+                self.assertIsNone(cloud.ready("openai"))
+
+                class Out(BaseModel):
+                    title: str
+                agent = {"id": "writer", "name": "תסריטאי", "mission": "m", "model": "cloud:openai",
+                         "budget": {"calls": 2, "seconds": 60}}
+                with mock.patch.object(orchestrator, "_task_update"), \
+                        mock.patch.object(llm, "chat_json", return_value={"title": "מקומי"}) as local, \
+                        mock.patch.object(llm, "status", return_value={"available": True}):
+                    o = orchestrator._call_agent(dict(agent), Out, "write", {"brief": {"idea": "רוכב בלילה"}}, "t")
+                    self.assertEqual(o.title, "שלום")
+                    local.assert_not_called()
+                    post = [x for x in seen if x[0] == "POST"][-1]
+                    self.assertEqual((post[1], post[2], post[3]["model"]), ("/v1/chat/completions", "Bearer " + key, "gpt-test"))
+                    self.assertIn("רוכב בלילה", post[3]["messages"][1]["content"])
+                    self.assertTrue(all(isinstance(m["content"], str) for m in post[3]["messages"]))  # text only
+                    log = _j.dumps(audits, ensure_ascii=False)
+                    self.assertNotIn("רוכב בלילה", log)
+                    self.assertNotIn(key, log)
+                    # the key stops working: the agent goes on with the local model and says why
+                    cloud.set_key("openai", "b" * 30)
+                    a2 = dict(agent)
+                    o = orchestrator._call_agent(a2, Out, "write", {"brief": {}}, "t")
+                    self.assertEqual(o.title, "מקומי")
+                    self.assertIn("המפתח נדחה", a2["_used"])
+                    # switched off: the cloud agent works locally without sending anything
+                    n = len(seen)
+                    config.save_settings({"cloud": {"enabled": False, "consent_at": ""}})
+                    a3 = dict(agent)
+                    self.assertEqual(orchestrator._call_agent(a3, Out, "write", {}, "t").title, "מקומי")
+                    self.assertEqual(len(seen), n)
+                with self.assertRaises(ValueError):
+                    orchestrator.save_agent(None, {"name": "x", "mission": "", "model": "cloud:evil"})
+                self.assertIsNone(cloud.agent_provider({"model": "cloud:evil"}))
+        finally:
+            srv.shutdown()
+            srv.server_close()
+            config.DATA_DIR, config.SETTINGS_PATH = old
+
     def test_ltx_follows_the_sketch_only_with_the_guide_file(self):
         from backend import ltx_adapter
         calls = []
