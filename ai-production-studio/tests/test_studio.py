@@ -1151,7 +1151,7 @@ class StudioTests(unittest.TestCase):
         c.post("/api/cloud/enable", {"enabled": False})
         c.patch("/api/agents/writer", {"model": "local-llm"})
         self.assertFalse(c.get("/api/cloud/status")["enabled"])
-        REPORT["cloud"] = {"consent_required": True, "key_hidden": True, "plan_ok": r["ok"], "summary": r["summary"]}
+        REPORT.append({"test": "cloud", "ok": r["ok"], "detail": r["summary"]})
 
     def test_23_sketch_approval_and_guide_video(self):
         import uuid
