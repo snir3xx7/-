@@ -177,3 +177,53 @@ def change(doc: Dict[str, Any], shot: Dict[str, Any], text: str) -> Dict[str, An
         pass
     done = change_by_rules(scene, text)
     return {"scene": sanitize(scene), "source": "rules", "understood": done}
+
+
+# ---------------------------------------------------------------- guide video (depth) for the video engine
+
+GUIDE_MAX_BYTES = 80 * 1024 * 1024
+
+
+def scene_key(scene: Dict[str, Any]) -> str:
+    """Fingerprint of a sketch: a guide video made from an older sketch is not used."""
+    import hashlib
+    return hashlib.sha1(json.dumps(sanitize(scene), sort_keys=True).encode()).hexdigest()[:16]
+
+
+def save_guide(pid: str, sid: str, raw: "Path", scene: Dict[str, Any], duration: float) -> Dict[str, Any]:
+    """The browser drew the sketch as a depth video (near = light, far = dark). Re-encode it with ffmpeg into a
+    plain mp4 the video engine can read, inside the project's own blockout folder."""
+    from pathlib import Path as _P
+
+    from . import projects, security, tools
+    out_dir = projects.project_dir(pid) / "blockout"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    if not re.fullmatch(r"[A-Za-z0-9_-]{1,40}", sid):
+        raise ValueError("מזהה שוט לא תקין")
+    out = security.safe_join(out_dir, f"{sid}-guide.mp4")
+    tmp = security.safe_join(out_dir, f".{sid}-guide.tmp.mp4")
+    dur = max(0.5, min(60.0, float(duration)))
+    args = [tools.ffmpeg(), "-y", "-v", "error", "-i", str(raw), "-an", "-t", f"{dur:.3f}", "-r", "24",
+            "-vf", "scale=trunc(iw/2)*2:trunc(ih/2)*2,format=yuv420p", "-c:v", "libx264", "-preset", "veryfast",
+            "-crf", "18", str(tmp)]
+    rc, so, se = tools.run(args, timeout=120, actor="blockout")
+    if rc != 0 or not tmp.exists() or tmp.stat().st_size == 0:
+        tmp.unlink(missing_ok=True)
+        raise ValueError("לא הצלחתי לקרוא את סרטון הסקיצה: " + (se or so)[-200:])
+    tmp.replace(out)
+    rel = str(_P("blockout") / out.name)
+    return {"path": rel, "key": scene_key(scene), "made": __import__("time").time(), "duration": dur}
+
+
+def guide_for(pid: str, doc: Dict[str, Any], shot: Dict[str, Any]) -> Optional["Path"]:
+    """The shot's guide video, only if it was made from the sketch as it is now."""
+    from . import projects, security
+    b = shot.get("blockout") or {}
+    g = b.get("guide") or {}
+    if not (g.get("path") and b.get("scene")) or g.get("key") != scene_key(scene_of(doc, shot)):
+        return None
+    try:
+        p = security.safe_join(projects.project_dir(pid), g["path"])
+    except security.PathError:
+        return None
+    return p if p.is_file() and not p.is_symlink() else None

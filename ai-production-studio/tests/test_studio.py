@@ -1125,6 +1125,53 @@ class StudioTests(unittest.TestCase):
         c.post(f"/api/projects/{pid}/shots/S03/action", {"action": "lock"})
         c.post(f"/api/projects/{pid}/shots/S03/blockout", {"scene": scene}, expect=409)  # a locked shot stays
 
+    def test_23_sketch_approval_and_guide_video(self):
+        import uuid
+        c = self.c
+        c.patch("/api/settings", {"video_engine": "demo"})
+        pid = c.post("/api/projects", {"name": "סקיצה לאישור"})["id"]
+        c.patch(f"/api/projects/{pid}", {"section": "brief", "value": {"resolution": "320x180"}})
+        c.post(f"/api/projects/{pid}/chat", {"text": "תפיק לי מאפס 8 שניות ב־16:9 על רוכב אופניים בעיר עם סקיצה לאישור"})
+        ap = wait_until(lambda: next((a for a in c.get(f"/api/approvals?project_id={pid}&status=pending")
+                                      if a["kind"] == "blockout"), None), 120, what="sketch approval")
+        doc = c.get(f"/api/projects/{pid}")
+        self.assertEqual(doc["production"]["stage"], "concept")
+        self.assertFalse(doc["takes"])                                   # nothing rendered before the sketch is approved
+        card = next(p for p in c.get("/api/productions") if p["id"] == pid)
+        self.assertTrue(card["sketch_wait"])
+        self.assertNotIn("סקיצה", doc["brief"]["concept"])               # the option is not part of the idea
+        sid = doc["shots"][0]["id"]
+        b = c.get(f"/api/projects/{pid}/blockout")["shots"][0]
+        # a guide video needs a saved sketch first
+        vid = WORK / "guide_in.mp4"
+        ffmpeg("-f", "lavfi", "-i", "color=c=gray:s=256x144:d=2:r=24", "-pix_fmt", "yuv420p", str(vid))
+
+        def send(path, expect=None):
+            bd = uuid.uuid4().hex
+            body = (f"--{bd}\r\nContent-Disposition: form-data; name=\"duration\"\r\n\r\n3\r\n"
+                    f"--{bd}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"g.webm\"\r\n"
+                    "Content-Type: video/webm\r\n\r\n").encode() + path.read_bytes() + f"\r\n--{bd}--\r\n".encode()
+            return c.req("POST", f"/api/projects/{pid}/shots/{sid}/blockout/guide", body,
+                         headers={"Content-Type": f"multipart/form-data; boundary={bd}"}, expect=expect)
+        send(vid, expect=400)
+        c.post(f"/api/projects/{pid}/shots/{sid}/blockout", {"scene": b["scene"]})
+        g = send(vid)["guide"]
+        self.assertTrue(g["path"].startswith("blockout/") and (DATA / "projects" / pid / g["path"]).is_file())
+        self.assertTrue(c.get(f"/api/projects/{pid}/blockout")["shots"][0]["guide"])
+        bad = WORK / "not_video.webm"
+        bad.write_bytes(b"not a video at all")
+        send(bad, expect=400)
+        changed = dict(b["scene"], camera=dict(b["scene"]["camera"], height=3.3))
+        c.post(f"/api/projects/{pid}/shots/{sid}/blockout", {"scene": changed})
+        self.assertFalse(c.get(f"/api/projects/{pid}/blockout")["shots"][0]["guide"])   # an old guide is not used
+        st = c.get("/api/blockout/guide-status")
+        self.assertFalse(st["ok"])                                       # no LTX here: camera goes in words only
+        c.post(f"/api/approvals/{ap['id']}/decide", {"approve": True, "note": ""})
+        doc = drive_production(c, pid, 400)
+        self.assertTrue(doc["takes"])
+        note("sketch for approval before any render; a guide video only for the sketch as it is now", True,
+             "DEMO engine")
+
     def test_21_estimate_notify_and_cleanup(self):
         c = self.c
         c.patch("/api/settings", {"video_engine": "demo"})

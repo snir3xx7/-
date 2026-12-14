@@ -85,6 +85,7 @@ export default function AutoProduce({ projects, onChanged }: { projects: any[]; 
   const [atts, setAtts] = useState<Att[]>([]);
   const [caps, setCaps] = useState(false);
   const [draft, setDraft] = useState(false);
+  const [sketch, setSketch] = useState(() => localStorage.getItem("auto_sketch") === "1");
   const [mine, setMine] = useState("");      // the user's own wording, before "improve"
   const [added, setAdded] = useState<string[]>([]);
   const [improving, setImproving] = useState(false);
@@ -177,7 +178,7 @@ export default function AutoProduce({ projects, onChanged }: { projects: any[]; 
       }
       setBusy("שולח למפיק…");
       const len = hasSong ? "קליפ באורך השיר" : `קליפ של ${dur} שניות`;
-      const cmd = `תפיק לי מאפס ${len} ב־${aspect}${text ? ` על ${text}` : ""}${hasFootage ? " מהחומר שהעליתי" : ""}${hasRef ? " בסגנון של סרטון ההשראה" : ""}${caps ? " עם כתוביות מילה־מילה" : ""}${draft ? " במצב טיוטה" : ""}`;
+      const cmd = `תפיק לי מאפס ${len} ב־${aspect}${text ? ` על ${text}` : ""}${hasFootage ? " מהחומר שהעליתי" : ""}${hasRef ? " בסגנון של סרטון ההשראה" : ""}${caps ? " עם כתוביות מילה־מילה" : ""}${draft ? " במצב טיוטה" : ""}${sketch && !hasFootage ? " עם סקיצה לאישור" : ""}`;
       // planning runs inside this request and can take minutes; progress shows in the list below by itself
       api
         .post(`/api/projects/${p}/chat`, { text: cmd, asset_ids: ids })
@@ -323,6 +324,14 @@ export default function AutoProduce({ projects, onChanged }: { projects: any[]; 
           <span>
             ⚡ טיוטה מהירה קודם — כל הסרט במנוע המהיר, ואז תסמן את השוטים שאהבת והם ייוצרו באיכות גבוהה
             <span className="hint"> · מומלץ לשיר שלם: חוסך שעות</span>
+          </span>
+        </label>
+        <label className="row caps-opt">
+          <input type="checkbox" checked={sketch} disabled={!!busy}
+            onChange={(e) => { setSketch(e.target.checked); localStorage.setItem("auto_sketch", e.target.checked ? "1" : "0"); }} />
+          <span>
+            🧊 תראה לי סקיצה אפורה לפני הרינדור — מצלמה, מיקום ותזמון של כל שוט, לתיקון ואישור
+            <span className="hint"> · תיקון בסקיצה לא עולה זמן רינדור</span>
           </span>
         </label>
         {est?.ok && (

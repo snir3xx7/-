@@ -8,11 +8,13 @@ import shutil
 import signal
 import sys
 import threading
+import tempfile
 import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
+from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTextResponse, RedirectResponse, Response
 from pydantic import BaseModel
 
@@ -169,8 +171,8 @@ def patch_settings(body: Dict[str, Any]):
     if "ai_studio" in body:
         a = body["ai_studio"] if isinstance(body["ai_studio"], dict) else {}
         # only on/off from the screen; the script and its python are found by the studio, never typed in
-        if set(a) - {"enabled"} or not isinstance(a.get("enabled", True), bool):
-            err(400, "בסטודיו AI אפשר לשנות כאן רק הפעלה/כיבוי")
+        if set(a) - {"enabled", "autostart"} or not all(isinstance(a.get(k, True), bool) for k in ("enabled", "autostart")):
+            err(400, "בסטודיו AI אפשר לשנות כאן רק הפעלה/כיבוי והפעלה אוטומטית")
     if "mlx" in body and body["mlx"].get("command"):
         envs = syscheck.mlx_envs()
         allowed = {os.path.join(e["bin"], c) for e in envs for c in e["commands"]}
@@ -183,6 +185,10 @@ def patch_settings(body: Dict[str, Any]):
         for k in ("model", "gemma"):
             if lx.get(k) and not ltx_adapter.valid_weights_dir(lx[k]):
                 err(400, f"תיקיית {k} של LTX לא תקינה (חסר config.json)")
+        if lx.get("ic_lora") and not ltx_adapter.valid_lora(lx["ic_lora"]):
+            err(400, "קובץ ה־IC-LoRA חייב להיות נתיב מלא לקובץ ‎.safetensors שקיים")
+        if "guide_strength" in lx:
+            lx["guide_strength"] = max(0.1, min(1.0, float(lx["guide_strength"] or 0.9)))
         if "mode" in lx and lx["mode"] not in ltx_adapter.MODES:
             err(400, "מצב LTX לא חוקי")
     if "tools" in body:
@@ -1465,8 +1471,15 @@ def blockout_get(pid: str):
         sc = blockout.scene_of(doc, s)
         out.append({"id": s["id"], "n": s.get("n"), "duration": s.get("duration") or 3, "action": s.get("action"),
                     "locked": bool(s.get("locked")), "scene": sc, "saved": b.get("saved"),
-                    "source": b.get("source") or "template", "camera_words": blockout.camera_words(sc)})
+                    "source": b.get("source") or "template", "camera_words": blockout.camera_words(sc),
+                    "guide": blockout.guide_for(pid, doc, s) is not None})
     return {"aspect": (doc.get("brief") or {}).get("aspect") or "16:9", "shots": out}
+
+
+@app.get("/api/blockout/guide-status")
+def blockout_guide_status():
+    """Whether renders can follow the sketch video (LTX + the IC-LoRA guide file), or only its camera words."""
+    return ltx_adapter.guide_status()
 
 
 class BlockoutBody(BaseModel):
@@ -1478,7 +1491,10 @@ def _store_blockout(pid: str, sid: str, scene: Dict[str, Any], source: str, labe
         s = projects.find(d, "shots", sid)
         if s.get("locked"):
             raise projects.Conflict(f"{sid} נעול")
+        old = s.get("blockout") or {}
         s["blockout"] = {"scene": scene, "saved": db.now(), "source": source}
+        if old.get("guide"):  # still used only while it matches this sketch (see blockout.guide_for)
+            s["blockout"]["guide"] = old["guide"]
         s["camera_move"] = scene["camera"]["move"]  # the sketch decides the camera
     return projects.mutate(pid, mut, label, "user")
 
@@ -1501,6 +1517,40 @@ def blockout_reset(pid: str, sid: str):
             return False
     projects.mutate(pid, mut, f"סקיצה {sid}: חזרה לברירת מחדל", "user")
     return {"ok": True}
+
+
+@app.post("/api/projects/{pid}/shots/{sid}/blockout/guide")
+async def blockout_guide(pid: str, sid: str, file: UploadFile = File(...), duration: float = Form(...)):
+    """The sketch drawn as a depth video in the browser, to guide the video engine's camera and movement."""
+    from . import blockout
+    doc = projects.get(pid)
+    shot = projects.find(doc, "shots", sid)
+    if not (shot.get("blockout") or {}).get("scene"):
+        raise ValueError("שמור קודם את הסקיצה של השוט")
+    tmpdir = Path(tempfile.mkdtemp(prefix="guide-", dir=str(config.DATA_DIR)))
+    raw = tmpdir / "in.webm"
+    total = 0
+    try:
+        with open(raw, "wb") as f:
+            while True:
+                chunk = await file.read(1024 * 1024)
+                if not chunk:
+                    break
+                total += len(chunk)
+                if total > blockout.GUIDE_MAX_BYTES:
+                    err(413, "סרטון הסקיצה גדול מדי")
+                f.write(chunk)
+        g = await run_in_threadpool(blockout.save_guide, pid, sid, raw, blockout.scene_of(doc, shot), duration)
+    finally:
+        shutil.rmtree(tmpdir, ignore_errors=True)
+
+    def mut(d):
+        s = projects.find(d, "shots", sid)
+        if (s.get("blockout") or {}).get("scene"):
+            s["blockout"]["guide"] = g
+    projects.mutate(pid, mut, f"סרטון מדריך לסקיצה {sid}", "user")
+    security.audit("user", "blockout.guide", pid, {"shot": sid, "bytes": total})
+    return {"ok": True, "guide": g}
 
 
 class BlockoutChange(BaseModel):
@@ -1582,6 +1632,8 @@ def productions(archived: int = 0):
                                                for i, s in enumerate(shots[:30])]},
             "captions": (doc.get("brief") or {}).get("word_captions"),
             "draft": _draft_card(doc, prod),
+            "sketch_wait": bool(prod.get("active") and prod.get("stage") == "concept"
+                                and approvals.status_of(p["id"], "blockout") == "pending"),
         })
     out.sort(key=lambda x: (not x["active"], -(x["updated"] or 0)))
     return out
@@ -1923,7 +1975,17 @@ def startup() -> str:
         if (d.get("production") or {}).get("active"):
             threading.Thread(target=pipeline.advance, args=(p["id"],), daemon=True).start()
     security.audit("system", "server.start", f"127.0.0.1:{config.PORT}")
+    ai = config.load_settings().get("ai_studio") or {}
+    if ai.get("autostart") and ai.get("enabled", True) and not os.environ.get("STUDIO_NO_AISTUDIO"):
+        # the user turned on "open the AI studio with the studio" in Settings: only its own script, as on the screen
+        threading.Thread(target=_autostart_aistudio, daemon=True).start()
     return TOKEN
+
+
+def _autostart_aistudio() -> None:
+    r = aistudio.start(config.LOGS_DIR)
+    security.audit("system", "aistudio.autostart", r.get("url") or "", {"ok": r.get("ok"), "started": r.get("started")},
+                   ok=bool(r.get("ok")))
 
 
 def main() -> None:

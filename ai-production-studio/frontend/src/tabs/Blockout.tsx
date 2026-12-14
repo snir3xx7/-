@@ -65,7 +65,8 @@ export function cameraAt(scene: any, p: number) {
 }
 
 /** Draw one frame of a shot. Simple painter's algorithm: no textures, no lights beyond flat shading. */
-export function drawFrame(ctx: CanvasRenderingContext2D, W: number, H: number, scene: any, p: number, label?: string) {
+/** depth = draw a depth map instead (near = light, far = dark): the guide video the video engine follows. */
+export function drawFrame(ctx: CanvasRenderingContext2D, W: number, H: number, scene: any, p: number, label?: string, depth = false) {
   const cam = cameraAt(scene, p);
   const f = norm(sub(cam.target, cam.pos));
   const up: V = Math.abs(f[1]) > 0.98 ? [0, 0, 1] : [0, 1, 0];
@@ -86,13 +87,24 @@ export function drawFrame(ctx: CanvasRenderingContext2D, W: number, H: number, s
   const hc = toCam([cam.pos[0] + hd[0] * 1000, cam.pos[1], cam.pos[2] + hd[2] * 1000]);
   let horizon = hc[2] > 1 ? H / 2 - (hc[1] * fpx) / hc[2] : f[1] < 0 ? -H : 2 * H;
   horizon = Math.max(-H, Math.min(2 * H, horizon));
-  const sky = ctx.createLinearGradient(0, horizon - H, 0, horizon);
-  sky.addColorStop(0, "#5b6170");
-  sky.addColorStop(1, "#9ea3ad");
-  ctx.fillStyle = sky;
-  ctx.fillRect(-W, -H, 3 * W, 3 * H);
-  ctx.fillStyle = "#6f7279";
-  ctx.fillRect(-W, horizon, 3 * W, 3 * H);
+  const grey = (z: number) => { const g = Math.round(255 * Math.max(0.06, Math.min(1, 1 - (z - 0.5) / 25))); return `rgb(${g},${g},${g})`; };
+  if (depth) {
+    ctx.fillStyle = "#000";
+    ctx.fillRect(-W, -H, 3 * W, 3 * H);
+    const gr = ctx.createLinearGradient(0, Math.max(horizon, -H), 0, H);
+    gr.addColorStop(0, "#000");
+    gr.addColorStop(1, grey(Math.max(0.5, cam.pos[1] / Math.max(0.05, -f[1] + 0.25))));
+    ctx.fillStyle = gr;
+    ctx.fillRect(-W, horizon, 3 * W, 3 * H);
+  } else {
+    const sky = ctx.createLinearGradient(0, horizon - H, 0, horizon);
+    sky.addColorStop(0, "#5b6170");
+    sky.addColorStop(1, "#9ea3ad");
+    ctx.fillStyle = sky;
+    ctx.fillRect(-W, -H, 3 * W, 3 * H);
+    ctx.fillStyle = "#6f7279";
+    ctx.fillRect(-W, horizon, 3 * W, 3 * H);
+  }
   // grid every 2 m
   ctx.strokeStyle = "rgba(255,255,255,0.13)";
   ctx.lineWidth = 1;
@@ -107,7 +119,7 @@ export function drawFrame(ctx: CanvasRenderingContext2D, W: number, H: number, s
     const [x1, y1] = proj(A), [x2, y2] = proj(B);
     ctx.beginPath(); ctx.moveTo(x1, y1); ctx.lineTo(x2, y2); ctx.stroke();
   };
-  for (let k = -40; k <= 40; k += 2) {
+  for (let k = -40; k <= 40 && !depth; k += 2) {
     seg([k, 0, -40], [k, 0, 40]);
     seg([-40, 0, k], [40, 0, k]);
   }
@@ -129,16 +141,19 @@ export function drawFrame(ctx: CanvasRenderingContext2D, W: number, H: number, s
       if (dot(n, sub(cam.pos, mid)) <= 0) continue; // facing away
       const k = 0.55 + 0.45 * Math.max(0, dot(n, LIGHT));
       const pts = cc.map(proj);
+      const zc = toCam(mid)[2];
       items.push({
-        z: toCam(mid)[2],
+        z: zc,
         draw: () => {
           ctx.beginPath();
           pts.forEach(([x, y], i) => (i ? ctx.lineTo(x, y) : ctx.moveTo(x, y)));
           ctx.closePath();
-          ctx.fillStyle = shade(color, k);
+          ctx.fillStyle = depth ? grey(zc) : shade(color, k);
           ctx.fill();
-          ctx.strokeStyle = "rgba(0,0,0,0.25)";
-          ctx.stroke();
+          if (!depth) {
+            ctx.strokeStyle = "rgba(0,0,0,0.25)";
+            ctx.stroke();
+          }
         },
       });
     }
@@ -152,7 +167,7 @@ export function drawFrame(ctx: CanvasRenderingContext2D, W: number, H: number, s
       const a = (i / 10) * Math.PI * 2, rr = o.kind === "car" ? 1.6 : o.kind === "prop" ? 0.7 : 0.35;
       return toCam([at.x + Math.cos(a) * rr, 0.01, at.z + Math.sin(a) * rr]);
     });
-    if (sh.every((c) => c[2] > NEAR)) {
+    if (!depth && sh.every((c) => c[2] > NEAR)) {
       const pts = sh.map(proj);
       items.push({ z: 1e6, draw: () => { ctx.beginPath(); pts.forEach(([x, y], i) => (i ? ctx.lineTo(x, y) : ctx.moveTo(x, y))); ctx.fillStyle = "rgba(0,0,0,0.25)"; ctx.fill(); } });
     }
@@ -171,6 +186,12 @@ export function drawFrame(ctx: CanvasRenderingContext2D, W: number, H: number, s
         z: (a[2] + b[2]) / 2,
         draw: () => {
           ctx.lineCap = "round";
+          if (depth) {
+            ctx.strokeStyle = grey((a[2] + b[2]) / 2);
+            ctx.lineWidth = w;
+            ctx.beginPath(); ctx.moveTo(x1, y1); ctx.lineTo(x2, y2); ctx.stroke();
+            return;
+          }
           ctx.strokeStyle = "rgba(0,0,0,0.35)";
           ctx.lineWidth = w + 2;
           ctx.beginPath(); ctx.moveTo(x1, y1); ctx.lineTo(x2, y2); ctx.stroke();
@@ -206,6 +227,49 @@ export function drawFrame(ctx: CanvasRenderingContext2D, W: number, H: number, s
     ctx.textAlign = "left";
     ctx.fillText(label, 14, 24);
   }
+}
+
+/** Record one shot's sketch as a depth video, in real time (the length of the shot plus the take's spare second). */
+export async function recordGuide(scene: any, duration: number, aspect: string): Promise<Blob> {
+  const R = ratio(aspect);
+  const W = Math.round((R >= 1 ? 512 : 512 * R) / 2) * 2, H = Math.round((R >= 1 ? 512 / R : 512) / 2) * 2;
+  const c = document.createElement("canvas");
+  c.width = W;
+  c.height = H;
+  const ctx = c.getContext("2d")!;
+  const stream = (c as any).captureStream(24) as MediaStream;
+  const mime = ["video/webm;codecs=vp9", "video/webm;codecs=vp8", "video/webm"].find((m) => (window as any).MediaRecorder?.isTypeSupported(m));
+  if (!mime) throw new Error("הדפדפן לא יודע להקליט וידאו");
+  const rec = new MediaRecorder(stream, { mimeType: mime, videoBitsPerSecond: 3_000_000 });
+  const chunks: Blob[] = [];
+  rec.ondataavailable = (e) => e.data.size && chunks.push(e.data);
+  const stopped = new Promise((r) => (rec.onstop = r));
+  const total = duration + 1; // the take has a spare second; the edit starts it up to 0.4 s in
+  const at = (t: number) => Math.max(0, Math.min(1, (t - 0.4) / duration));
+  drawFrame(ctx, W, H, scene, 0, undefined, true);
+  rec.start(250);
+  const t0 = performance.now();
+  await new Promise<void>((done) => {
+    const tick = () => {
+      const t = (performance.now() - t0) / 1000;
+      drawFrame(ctx, W, H, scene, at(t), undefined, true);
+      if (t < total + 0.1) setTimeout(tick, 1000 / 30); else done();
+    };
+    tick();
+  });
+  rec.stop();
+  await stopped;
+  stream.getTracks().forEach((t) => t.stop());
+  return new Blob(chunks, { type: "video/webm" });
+}
+
+export async function uploadGuide(pid: string, sid: string, blob: Blob, duration: number) {
+  const fd = new FormData();
+  fd.append("file", blob, `${sid}.webm`);
+  fd.append("duration", String(duration + 1));
+  const r = await fetch(`/api/projects/${pid}/shots/${sid}/blockout/guide`, { method: "POST", body: fd, credentials: "same-origin" });
+  if (!r.ok) throw new Error((await r.json().catch(() => ({})))?.error || `שגיאה ${r.status}`);
+  return r.json();
 }
 
 function ratio(aspect: string) {
@@ -287,10 +351,19 @@ export default function BlockoutTab({ pid, doc }: TabProps) {
   const [all, setAll] = useState(true);
   const [words, setWords] = useState("");
   const [busy, setBusy] = useState(false);
+  const [depthView, setDepthView] = useState(false);
+  const [gstat, setGstat] = useState<any>(null);
+  const [pending, setPending] = useState<any>(null);
+  const [progress, setProgress] = useState("");
   const canvas = useRef<HTMLCanvasElement>(null);
   const clock = useRef({ t: 0, last: 0 });
   const load = () => api.get(`/api/projects/${pid}/blockout`).then((d) => { setData(d); setSel((s) => s || d.shots[0]?.id || ""); });
   useEffect(() => { load(); }, [pid, doc._version]);
+  useEffect(() => { api.get("/api/blockout/guide-status").then(setGstat).catch(() => setGstat({ ok: false })); }, []);
+  useEffect(() => {
+    api.get(`/api/approvals?project_id=${pid}&status=pending`)
+      .then((l: any[]) => setPending((l || []).find((a) => a.kind === "blockout") || null)).catch(() => {});
+  }, [pid, doc._version]);
 
   const shots: any[] = useMemo(() => (data?.shots || []).map((s: any) => ({ ...s, scene: drafts[s.id] || s.scene })), [data, drafts]);
   const cur = shots.find((s) => s.id === sel);
@@ -313,8 +386,11 @@ export default function BlockoutTab({ pid, doc }: TabProps) {
     if (!ctx || !shots.length) return;
     const { s, p } = locate(clock.current.t);
     if (!s) return;
-    drawFrame(ctx, W, H, s.scene, p, `${s.id} · ${MOVE_HE[s.scene.camera.move] || s.scene.camera.move} · ${(p * s.duration).toFixed(1)}/${s.duration}s`);
+    drawFrame(ctx, W, H, s.scene, p, `${s.id} · ${MOVE_HE[s.scene.camera.move] || s.scene.camera.move} · ${(p * s.duration).toFixed(1)}/${s.duration}s`, depthView);
   };
+  const paintRef = useRef(paint);
+  paintRef.current = paint;   // a delayed redraw always uses the latest sketch and view
+  const repaint = () => requestAnimationFrame(() => paintRef.current());
   useEffect(() => {
     if (!playing) { paint(); return; }
     let id = 0;
@@ -336,16 +412,53 @@ export default function BlockoutTab({ pid, doc }: TabProps) {
   if (!shots.length) return <Empty>אין שוטים עדיין. אחרי שיש לוח שוטים, כאן רואים סקיצה אפורה של כל שוט.</Empty>;
 
   const startOf = (id: string) => { let acc = 0; for (const s of shots) { if (s.id === id) return acc; acc += s.duration; } return 0; };
-  const pick = (id: string) => { setSel(id); clock.current.t = all ? startOf(id) : 0; setTimeout(paint, 0); };
+  const pick = (id: string) => { setSel(id); clock.current.t = all ? startOf(id) : 0; repaint(); };
   const scene = cur?.scene;
   const dirty = cur && !!drafts[cur.id];
-  const setScene = (sc: any) => { if (cur) { setDrafts({ ...drafts, [cur.id]: sc }); setTimeout(paint, 0); } };
+  const setScene = (sc: any) => { if (cur) { setDrafts({ ...drafts, [cur.id]: sc }); repaint(); } };
   const setCam = (k: string, v: any) => setScene({ ...scene, camera: { ...scene.camera, [k]: v } });
   const setObj = (i: number, k: string, v: any) => setScene({ ...scene, objects: scene.objects.map((o: any, j: number) => (j === i ? { ...o, [k]: v } : o)) });
+  // the depth video that guides the video engine (only when LTX can use it: otherwise the camera goes in words)
+  const makeGuides = async (list: any[]) => {
+    for (let i = 0; i < list.length; i++) {
+      const s = list[i];
+      setProgress(`מכין סרטון מדריך ${i + 1}/${list.length} (${s.id})…`);
+      const blob = await recordGuide(s.scene, s.duration, data.aspect);
+      await uploadGuide(pid, s.id, blob, s.duration);
+    }
+    setProgress("");
+  };
   const save = async () => {
     if (!cur) return;
     const r = await run(api.post(`/api/projects/${pid}/shots/${cur.id}/blockout`, { scene }), "הסקיצה נשמרה. המצלמה שלה תיכתב בפרומפט של השוט.");
-    if (r) { const d = { ...drafts }; delete d[cur.id]; setDrafts(d); load(); }
+    if (r) {
+      const d = { ...drafts }; delete d[cur.id]; setDrafts(d);
+      if (gstat?.ok) await run(makeGuides([{ ...cur, scene: r.scene }]), "סרטון המדריך מוכן");
+      load();
+    }
+  };
+  const approveAll = async () => {
+    if (!pending) return;
+    if (Object.keys(drafts).length && !confirm("יש שינויים שלא נשמרו. לאשר בלי אותם?")) return;
+    setBusy(true);
+    try {
+      for (const s of data.shots) {
+        if (!s.saved && !s.locked) await api.post(`/api/projects/${pid}/shots/${s.id}/blockout`, { scene: s.scene });
+      }
+      if (gstat?.ok) {
+        const fresh = await api.get(`/api/projects/${pid}/blockout`);
+        await makeGuides(fresh.shots.filter((s: any) => !s.guide && !s.locked));
+      }
+      await api.post(`/api/approvals/${pending.id}/decide`, { approve: true, note: "הסקיצה אושרה במסך הסקיצה" });
+      setPending(null);
+      toast("הסקיצה אושרה. ההפקה ממשיכה לרינדור.");
+      load();
+    } catch (e: any) {
+      toast(e?.message || String(e), "err");
+    } finally {
+      setBusy(false);
+      setProgress("");
+    }
   };
   const reset = async () => {
     if (!cur) return;
@@ -368,6 +481,12 @@ export default function BlockoutTab({ pid, doc }: TabProps) {
 
   return (
     <div className="blockout">
+      {pending && (
+        <div className="bo-approve">
+          <span>⏸ <b>ההפקה מחכה לאישור הסקיצה.</b> צפה בשוטים, תקן מה שצריך ואשר. שוטים שלא שינית ייכנסו כמו שהם.</span>
+          <button className="primary" disabled={busy} onClick={approveAll}>{busy ? progress || "מאשר…" : "✅ אשר סקיצה והתחל לרנדר"}</button>
+        </div>
+      )}
       <div className="note">
         <b>סקיצה אפורה.</b> כאן מביימים את המצלמה לפני שמרנדרים משהו: אנשים הם קפסולות מפוספסות, רכבים וחפצים הם קוביות.
         כל שינוי כאן חינם ומיידי. כששומרים, תנועת המצלמה והמיקום שלה נכתבים בפרומפט של השוט.
@@ -377,21 +496,31 @@ export default function BlockoutTab({ pid, doc }: TabProps) {
           <canvas ref={canvas} width={W} height={H} className="bo-canvas" style={{ aspectRatio: `${W} / ${H}` }} />
           <div className="row" style={{ marginTop: 6 }}>
             <button className="primary" onClick={() => setPlaying(!playing)}>{playing ? "⏸ עצור" : "▶ נגן"}</button>
-            <button onClick={() => { clock.current.t = 0; if (all && shots[0]) setSel(shots[0].id); setTimeout(paint, 0); }}>⏮ מההתחלה</button>
+            <button onClick={() => { clock.current.t = 0; if (all && shots[0]) setSel(shots[0].id); repaint(); }}>⏮ מההתחלה</button>
             <label className="row" style={{ gap: 4 }}>
               <input type="checkbox" checked={all} onChange={(e) => { setAll(e.target.checked); clock.current.t = e.target.checked ? startOf(sel) : 0; }} />
               כל הסרט ברצף (עם קאטים)
+            </label>
+            <label className="row" style={{ gap: 4 }} title="כך נראה סרטון המדריך שהמנוע מקבל: קרוב = בהיר, רחוק = כהה">
+              <input type="checkbox" checked={depthView} onChange={(e) => { setDepthView(e.target.checked); repaint(); }} />
+              תצוגת עומק
             </label>
           </div>
           <div className="bo-strip" role="list">
             {shots.map((s) => (
               <button key={s.id} role="listitem" className={`bo-seg ${s.id === sel ? "on" : ""}`} style={{ flexGrow: s.duration }} onClick={() => pick(s.id)}
                 title={`${s.id}: ${s.action || ""}`}>
-                {s.id}{drafts[s.id] ? " •" : s.saved ? " ✓" : ""}
+                {s.id}{drafts[s.id] ? " •" : s.saved ? " ✓" : ""}{s.guide ? " 🎞" : ""}
               </button>
             ))}
           </div>
-          <div className="muted" style={{ fontSize: 12 }}>✓ = סקיצה שמורה · • = שינוי שעוד לא נשמר</div>
+          <div className="muted" style={{ fontSize: 12 }}>✓ = סקיצה שמורה · • = שינוי שעוד לא נשמר · 🎞 = יש סרטון מדריך</div>
+          {progress && <div className="note">{progress}</div>}
+          <div className="muted" style={{ fontSize: 12, marginTop: 6 }}>
+            {gstat?.ok
+              ? "🎞 מנוע LTX יקבל את הסקיצה כסרטון מדריך (עומק) ויעתיק ממנה מצלמה ותזמון."
+              : `ℹ️ המצלמה מהסקיצה נכתבת בפרומפט במילים. ${gstat?.why ? "סרטון מדריך לא זמין: " + gstat.why + "." : ""}`}
+          </div>
         </div>
         {cur && scene && (
           <div className="panel bo-side">

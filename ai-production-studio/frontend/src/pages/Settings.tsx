@@ -85,18 +85,53 @@ function DiskCleanup() {
   );
 }
 
+// The sketch as a guide video for LTX: needs one extra file (IC-LoRA Union Control). Nothing is downloaded from here.
+function GuidePanel({ s, save }: { s: any; save: (p: any) => Promise<void> }) {
+  const [g, setG] = useState<any>(null);
+  const load = () => api.get("/api/blockout/guide-status").then(setG).catch(() => setG({ ok: false }));
+  useEffect(() => { load(); }, [s.ltx?.ic_lora]);
+  return (
+    <div className="panel">
+      <h3>🧊 סקיצה אפורה כמדריך ל־LTX</h3>
+      <p>{g ? (g.ok ? "✓ פעיל: LTX מקבל את הסקיצה כסרטון עומק ומעתיק ממנה מצלמה, מיקום ותזמון." : `לא פעיל — ${g.why}. בינתיים המצלמה מהסקיצה נכתבת בפרומפט במילים.`) : "בודק…"}</p>
+      <label className="row" style={{ flexWrap: "wrap" }}>
+        קובץ IC-LoRA:
+        <input dir="ltr" style={{ width: 380 }} defaultValue={s.ltx?.ic_lora || ""} placeholder="ריק = נמצא לבד במטמון של Hugging Face"
+          onBlur={(e) => e.target.value.trim() !== (s.ltx?.ic_lora || "") && save({ ltx: { ic_lora: e.target.value.trim() } })} />
+      </label>
+      <label className="row">
+        כמה חזק לעקוב אחרי הסקיצה:
+        <input type="range" min={0.3} max={1} step={0.05} defaultValue={s.ltx?.guide_strength ?? 0.9}
+          onMouseUp={(e) => save({ ltx: { guide_strength: Number((e.target as HTMLInputElement).value) } })}
+          onKeyUp={(e) => save({ ltx: { guide_strength: Number((e.target as HTMLInputElement).value) } })} />
+        <b className="ltr">{s.ltx?.guide_strength ?? 0.9}</b>
+      </label>
+      <p className="muted" style={{ fontSize: 12 }}>
+        הקובץ הנדרש: Lightricks/LTX-2.3-22b-IC-LoRA-Union-Control (בערך 654MB, רישיון LTX-2 Community). האולפן לא מוריד אותו בעצמו —
+        רק אחרי אישור מפורש שלך.
+      </p>
+    </div>
+  );
+}
+
+const SECTIONS: [string, string][] = [
+  ["general", "⭐ כללי"], ["auto", "🤖 אוטומציה"], ["engines", "🎬 מנועים"], ["disk", "💾 דיסק וקבצים"], ["privacy", "🔒 פרטיות"],
+];
+
 export default function Settings() {
   const [s, setS] = useState<any>(null);
   const [sess, setSess] = useState<any>(null);
   const [folder, setFolder] = useState("");
   const [cl, setCl] = useState<any>(null);
+  const [sec, setSec] = useState(() => localStorage.getItem("settings_sec") || "general");
+  const go = (k: string) => { setSec(k); localStorage.setItem("settings_sec", k); };
   const loadCl = () => api.get("/api/comfyui/launcher").then(setCl).catch(() => {});
   useEffect(() => {
     api.get("/api/settings").then(setS);
     api.get("/api/session").then(setSess);
     loadCl();
   }, []);
-  const save = async (patch: any) => {
+  const save = async (patch: any): Promise<void> => {
     const r = await run(api.patch("/api/settings", patch), "נשמר");
     if (r) {
       setS(r);
@@ -107,6 +142,10 @@ export default function Settings() {
   return (
     <div className="col" style={{ maxWidth: 900 }}>
       <h2>הגדרות</h2>
+      <nav className="tabs settings-tabs" aria-label="קבוצות הגדרות">
+        {SECTIONS.map(([k, l]) => <button key={k} className={sec === k ? "on" : ""} onClick={() => go(k)}>{l}</button>)}
+      </nav>
+      {sec === "general" && <>
       <UpdatePanel />
       <ModelPicker s={s} onSaved={() => api.get("/api/settings").then(setS)} />
       <div className="panel">
@@ -117,7 +156,23 @@ export default function Settings() {
           הודעה של המחשב כשהפקה מוכנה או נעצרת (גם כשהדפדפן סגור)
         </label>
       </div>
-      <DiskCleanup />
+      <div className="panel">
+        <h3>🎨 הסטודיו AI בתוך האולפן</h3>
+        <label className="row">
+          <input type="checkbox" checked={!!s.ai_studio?.autostart} disabled={s.ai_studio?.enabled === false}
+            onChange={(e) => save({ ai_studio: { autostart: e.target.checked } })} />
+          לפתוח את הסטודיו AI יחד עם האולפן (גם כשלא נכנסים למסך שלו)
+        </label>
+        <label className="row">
+          <input type="checkbox" checked={s.ai_studio?.enabled !== false}
+            onChange={(e) => save({ ai_studio: { enabled: e.target.checked } })} />
+          להפעיל את הסטודיו AI (ai-video-agent) אוטומטית כשפותחים את המסך ״🎨 סטודיו AI״
+        </label>
+        <p className="muted" style={{ fontSize: 12 }}>״כבה שרת״ מכבה גם אותו. השניים מתחלפים בתורות על הזיכרון, כך שלא ירנדרו באותו זמן.</p>
+      </div>
+      </>}
+      {sec === "disk" && <DiskCleanup />}
+      {sec === "auto" && <>
       <div className="panel">
         <h3>מצב אישורים ברירת מחדל</h3>
         {[
@@ -182,14 +237,9 @@ export default function Settings() {
           </select>
         </div>
       </div>
-      <div className="panel">
-        <h3>🎨 הסטודיו AI בתוך האולפן</h3>
-        <label className="row">
-          <input type="checkbox" checked={s.ai_studio?.enabled !== false}
-            onChange={(e) => save({ ai_studio: { enabled: e.target.checked } })} />
-          להפעיל את הסטודיו AI (ai-video-agent) אוטומטית כשפותחים את המסך ״🎨 סטודיו AI״
-        </label>
-      </div>
+      </>}
+      {sec === "engines" && <>
+      <GuidePanel s={s} save={save} />
       <div className="panel">
         <h3>ComfyUI ברקע — בלי חלון Terminal</h3>
         <label className="row">
@@ -223,7 +273,8 @@ export default function Settings() {
           <input type="number" min={1} max={10} defaultValue={s.queue.max_attempts} onBlur={(e) => save({ queue: { max_attempts: Number(e.target.value) } })} />
         </div>
       </div>
-      <div className="panel">
+      </>}
+      {sec === "disk" && <div className="panel">
         <h3>קבצים</h3>
         <div className="field">
           <label>גודל העלאה מרבי (MB)</label>
@@ -243,8 +294,8 @@ export default function Settings() {
             <span className="muted">רק תיקיות שבחרת במפורש. תיקיית הבית כולה לא מתקבלת.</span>
           </div>
         </div>
-      </div>
-      <div className="panel">
+      </div>}
+      {sec === "privacy" && <div className="panel">
         <h3>אבטחה ופרטיות</h3>
         <ul>
           <li>השרת מאזין רק ל־127.0.0.1 — לא נגיש מהרשת.</li>
@@ -252,7 +303,7 @@ export default function Settings() {
           <li>אין טלמטריה, אין העלאת מדיה, אין shell חופשי או sudo. רק כלים מאושרים עם ארגומנטים מובנים.</li>
           <li>כל פעולת כלי נרשמת ביומן (בלי מפתחות).</li>
         </ul>
-      </div>
+      </div>}
     </div>
   );
 }

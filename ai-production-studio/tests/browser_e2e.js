@@ -377,6 +377,15 @@ async function chat(page, text, expect) {
     ok("grey blockout: a drawn sketch per shot, camera saved into the shot",
       segs === 5 && painted > 6 && bo.shots[0].camera_move === "Orbit" && !!bo.shots[0].blockout, `${segs} shots, ${painted} colours`);
 
+    // --- settings in groups: the sketch-guide panel sits under engines; the AI studio can open with the studio
+    await page.goto(`http://127.0.0.1:${PORT}/#/settings`);
+    await page.getByRole("button", { name: "🎬 מנועים" }).click();
+    const guideOk = await page.getByText("סקיצה אפורה כמדריך ל־LTX").isVisible();
+    await page.getByRole("button", { name: "⭐ כללי" }).click();
+    const autoOk = await page.getByText("לפתוח את הסטודיו AI יחד עם האולפן").isVisible();
+    const hidden = !(await page.getByText("ComfyUI ברקע — בלי חלון Terminal").isVisible().catch(() => false));
+    ok("settings split into groups (guide panel under engines, AI studio autostart under general)", guideOk && autoOk && hidden);
+
     // --- system action needs approval: the Finder button asks first, and we decline
     await page.goto(`http://127.0.0.1:${PORT}/#/p/${pid2}/production`);
     page.removeAllListeners("dialog");

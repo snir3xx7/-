@@ -83,6 +83,11 @@ def h_render_take(job, ctx):
     handles = 1.0
     take_dur = round(shot["duration"] + handles, 3)
     prompt = (shot.get("prompt") or {}).get("main") or planner.build_prompt(doc, shot)["main"]
+    if (shot.get("blockout") or {}).get("scene"):   # the camera the user directed in the grey sketch
+        from . import blockout
+        cam = blockout.camera_words(blockout.scene_of(doc, shot))
+        if cam not in prompt:
+            prompt = prompt.rstrip() + f" Camera: {cam}."
     takes_dir = projects.assets_dir(pid, "takes")
     tid = db.new_id("t_")
     settings: Dict[str, Any] = {"engine": engine, "duration": take_dur, "width": spec["width"],
@@ -182,8 +187,13 @@ def h_render_take(job, ctx):
                 image = projects.asset_path(pid, asset)
                 settings["image_ref_used"] = ref["id"]
         out = takes_dir / f"{shot['id']}_{tid}.mp4"
+        from . import blockout
+        guide = blockout.guide_for(pid, doc, shot)
+        if guide is not None and ltx_adapter.guide_status()["ok"]:
+            settings["guide_used"] = True   # camera and movement from the approved grey sketch
         ltx_adapter.generate(prompt, out, seed=seed, width=spec["width"], height=spec["height"], duration=take_dur,
-                             fps=spec["fps"], image=image, log=ctx.log, cancel=ctx.cancelled, job_id=job["id"])
+                             fps=spec["fps"], image=image, log=ctx.log, cancel=ctx.cancelled, job_id=job["id"],
+                             guide=guide)
         files = [out]
         origin = "ltx"
         settings.update({"seed": seed, "model": "LTX-2.3 (" + (ltx_adapter.configured().get("mode") or "distilled") + ")"})
@@ -665,7 +675,7 @@ def start(pid: str, engine: str, opts: Dict[str, Any]) -> Dict[str, Any]:
         raise ValueError("לא הועלה חומר וידאו")
 
     def mut(d):
-        approvals.reset(pid, ["concept", "budget", "takes_review", "roughcut", "missing_take"])
+        approvals.reset(pid, ["blockout", "concept", "budget", "takes_review", "roughcut", "missing_take"])
         d["production"] = {"active": True, "engine": engine, "stage": "plan", "started": db.now(),
                            "options": opts, "steps": [{"key": k, "label": l, "status": "pending"} for k, l in STEPS],
                            "notes": [], "engine_label": ENGINES[engine]["label"],
@@ -1055,6 +1065,17 @@ def _advance(pid: str) -> None:
     if stage == "look":
         return _look_stage(pid, doc, prod, mode, engine, goto)
     if stage == "concept":
+        if (prod.get("options") or {}).get("sketch") and engine != "footage":
+            # the user asked to see the grey sketch first: camera and placement are fixed before any render
+            st = approvals.status_of(pid, "blockout")
+            if st != "approved":
+                if st == "rejected":
+                    return _halt(pid, "הסקיצה נדחתה — תקן בטאב ״סקיצה אפורה״ ולחץ ״המשך״")
+                approvals.create(pid, "blockout", "אישור סקיצה אפורה",
+                                 f"{len(doc['shots'])} שוטים כסקיצה אפורה: מצלמה, מיקום ותזמון לפני כל רינדור. "
+                                 "אפשר לצפות ולתקן בטאב ״סקיצה אפורה״ ואז לאשר שם.", {"shots": len(doc["shots"])})
+                _mark(pid, "concept", "waiting", "ממתין לאישור הסקיצה האפורה")
+                return
         if _needs(mode, "concept"):
             st = approvals.status_of(pid, "concept")
             if st != "approved":

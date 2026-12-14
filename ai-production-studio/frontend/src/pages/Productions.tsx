@@ -126,6 +126,12 @@ export function ProductionCard({ p, onChange, onClose }: { p: any; onChange: () 
               {!p.eta.measured && <span className="muted"> (הערכה ראשונית — תתדייק אחרי השוט הראשון)</span>}
             </div>
           )}
+          {p.sketch_wait && (
+            <div className="sketch-wait">
+              🧊 הסקיצה האפורה מוכנה. צפה בה, תקן אם צריך ואשר כדי להתחיל לרנדר.
+              <button className="primary" onClick={() => (location.hash = `#/p/${p.id}/blockout`)}>פתח סקיצה לאישור</button>
+            </div>
+          )}
           {p.halted && <div className="blocker">⚠️ {p.halted}</div>}
         </>
       )}

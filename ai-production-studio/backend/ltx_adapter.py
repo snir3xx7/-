@@ -22,6 +22,14 @@ def _snapshot(repo_dir: str) -> str:
     return str(Path(snaps[-1]).parent) if snaps else ""
 
 
+GUIDE_REPO = "models--Lightricks--LTX-2.3-22b-IC-LoRA-Union-Control"
+
+
+def _lora_in_cache() -> str:
+    files = sorted(glob.glob(str(HF_HUB / GUIDE_REPO / "snapshots" / "*" / "*.safetensors")))
+    return files[-1] if files else ""
+
+
 def discover() -> Dict[str, str]:
     """Find the CLI and cached weights in their usual places (read-only)."""
     return {
@@ -29,6 +37,35 @@ def discover() -> Dict[str, str]:
         "model": _snapshot("models--dgrauet--ltx-2.3-mlx-q4"),
         "gemma": _snapshot("models--mlx-community--gemma-3-12b-it-4bit"),
     }
+
+
+def valid_lora(p: str) -> bool:
+    return bool(p) and os.path.isabs(p) and p.endswith(".safetensors") and os.path.isfile(p)
+
+
+_ic_cache: Dict[str, bool] = {}
+
+
+def guide_status() -> Dict[str, Any]:
+    """Can a render follow the grey sketch? Needs the IC-LoRA Union Control file (depth / edges / pose guide)
+    and an ltx-2-mlx that has the ic-lora command. Nothing is downloaded or installed here."""
+    s = configured()
+    if not test_connection().get("ok"):
+        return {"ok": False, "why": "LTX לא מחובר"}
+    lora = s.get("ic_lora") or _lora_in_cache()
+    if not valid_lora(lora):
+        return {"ok": False, "why": "חסר קובץ ה־IC-LoRA (Union Control) של LTX-2.3 — בלעדיו המצלמה מתוארת רק במילים",
+                "missing": "ic_lora"}
+    cmd = s["command"]
+    if cmd not in _ic_cache:
+        try:
+            rc, _o, _e = tools.run([cmd, "ic-lora", "--help"], timeout=60, actor="ltx")
+            _ic_cache[cmd] = rc == 0
+        except tools.ToolError:
+            _ic_cache[cmd] = False
+    if not _ic_cache[cmd]:
+        return {"ok": False, "why": "הגרסה המותקנת של ltx-2-mlx לא כוללת את הפקודה ic-lora"}
+    return {"ok": True, "lora": lora, "strength": float(s.get("guide_strength") or 0.9)}
 
 
 def configured() -> Dict[str, Any]:
@@ -89,16 +126,26 @@ def frames_for(duration: float, fps: int) -> int:
 
 
 def generate(prompt: str, out: Path, *, seed: Optional[int], width: int, height: int, duration: float, fps: int,
-             image: Optional[Path], log: Callable[[str], None], cancel: Callable[[], bool], job_id: str) -> Path:
+             image: Optional[Path], log: Callable[[str], None], cancel: Callable[[], bool], job_id: str,
+             guide: Optional[Path] = None) -> Path:
     s = configured()
     t = test_connection()
     if not t["ok"]:
         raise tools.ToolError(t["error"], t.get("kind", "not_configured"))
     w, h = render_size(width, height, int(s.get("max_pixels") or 768 * 512))
     mode = s.get("mode") if s.get("mode") in MODES else "distilled"
-    args: List[str] = [s["command"], "generate", "--prompt", prompt, f"--{mode}",
-                       "-W", str(w), "-H", str(h), "-f", str(frames_for(duration, fps)), "--frame-rate", str(int(fps)),
-                       "--model", s["model"], "--gemma", s["gemma"], "-o", str(out)]
+    common = ["--prompt", prompt, "-W", str(w), "-H", str(h), "-f", str(frames_for(duration, fps)),
+              "--frame-rate", str(int(fps)), "--model", s["model"], "--gemma", s["gemma"], "-o", str(out)]
+    g = guide_status() if guide is not None else {"ok": False}
+    if g["ok"]:
+        # the grey sketch (a depth video) guides camera and movement; the prompt gives the look
+        args: List[str] = [s["command"], "ic-lora", *common, "--lora", g["lora"], "1.0",
+                           "--video-conditioning", str(guide), f"{g['strength']:.2f}"]
+        log(f"LTX עם סרטון מדריך מהסקיצה (חוזק {g['strength']:.2f})")
+    else:
+        if guide is not None:
+            log("סרטון הסקיצה לא בשימוש: " + g.get("why", ""))
+        args = [s["command"], "generate", *common[:2], f"--{mode}", *common[2:]]
     if seed is not None:
         args += ["--seed", str(int(seed))]
     if image is not None:

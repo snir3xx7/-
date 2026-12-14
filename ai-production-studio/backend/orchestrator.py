@@ -1147,7 +1147,7 @@ def _auto_produce(pid: str, doc: Dict[str, Any], text: str, req: Dict[str, Any],
         return ((why_not + "\n\n" if why_not else "") +
                 "כדי להפיק מאפס צריך מנוע שיוצר את התמונה. בחר אחד כאן, או הגדר אותו פעם אחת בהגדרות ← ״אוטומציה מלאה״.")
     idea = re.sub(r"^(?:תפיק|הפק|תייצר|צור|תיצור)\s+(?:לי\s+)?(?:מאפס\s+)?", "", text).strip()
-    idea = re.sub(r"\s*(?:עם כתוביות מילה־מילה|בסגנון של סרטון ההשראה|במצב טיוטה)", "", idea).strip()
+    idea = re.sub(r"\s*(?:עם כתוביות מילה־מילה|בסגנון של סרטון ההשראה|במצב טיוטה|עם סקיצה לאישור)", "", idea).strip()
     # draft first: the whole film with the fast engine, then only the shots the user liked in high quality
     popts: Dict[str, Any] = {}
     draft_note = ""
@@ -1160,6 +1160,9 @@ def _auto_produce(pid: str, doc: Dict[str, Any], text: str, req: Dict[str, Any],
             engine = "ltx"
         else:
             draft_note = "מצב טיוטה לא זמין: המנוע המהיר (LTX) לא מחובר — מפיק ישר באיכות הגבוהה."
+
+    if re.search(r"סקיצה", text) and engine != "footage":
+        popts["sketch"] = True   # stop after planning to show the grey sketch for approval
 
     def mut(d):
         if req.get("duration"):
@@ -1196,6 +1199,8 @@ def _auto_produce(pid: str, doc: Dict[str, Any], text: str, req: Dict[str, Any],
              (f" מצב טיוטה: קודם כל הסרט במנוע המהיר; אחר כך תסמן את השוטים שאהבת והם ייוצרו ב"
               f"{pipeline.ENGINES[popts['quality_engine']]['label']}." if popts.get("draft") else
               (" " + draft_note if draft_note else "")),
+             ("לפני הרינדור אעצור ואראה לך סקיצה אפורה של כל השוטים לאישור (טאב ״סקיצה אפורה״)."
+              if popts.get("sketch") else ""),
              "השלבים: תכנון ולוח שוטים" + (" לפי מבנה השיר" if has_music else "")
              + (f" (עם {refs} תמונות רפרנס)" if refs else "")
              + " → טייק מבחן ומדידה → כל השוטים + בקרת איכות לכל טייק (טייק שנפסל נוצר מחדש) → עריכה → מיקס → "
@@ -1211,7 +1216,10 @@ def _auto_produce(pid: str, doc: Dict[str, Any], text: str, req: Dict[str, Any],
     else:
         lines.append("האישור הקבוע לאוטומציה כבוי, אז אעצור לאישורים לפי מצב האישורים של הפרויקט. "
                      "להפעלה: הגדרות ← ״אוטומציה מלאה״.")
+    if popts.get("sketch") and auto.get("enabled"):
+        lines.append("חריג אחד, כי ביקשת: אעצור פעם אחת לאישור הסקיצה האפורה לפני הרינדור.")
     lines.append("אעדכן כאן בכל שלב. אפשר לשאול בכל רגע ״מה המצב?״.")
+    lines = [x for x in lines if x]
     meta["agents"] = ["screenwriter", "film_editor", "qc"]
     meta["actions"].append({"kind": "tab", "tab": "production", "label": "פתח טאב הפקה"})
     return "\n".join(lines)

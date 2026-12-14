@@ -3,6 +3,7 @@
 Run:  .venv/bin/python -m unittest tests.test_units -v
 """
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -96,6 +97,36 @@ class Units(unittest.TestCase):
                                                                                    "objects": [{"kind": "car"}]}}):
             r = blockout.change(doc, shot, "רכב שמסתובבים סביבו")
         self.assertEqual((r["source"], r["scene"]["camera"]["lens"], r["scene"]["objects"][0]["kind"]), ("model", 200, "car"))
+
+    def test_ltx_follows_the_sketch_only_with_the_guide_file(self):
+        from backend import ltx_adapter
+        calls = []
+
+        def fake_run(args, **kw):
+            calls.append(args)
+            Path(args[args.index("-o") + 1]).write_bytes(b"x")
+            return 0, "", ""
+        base = {"command": "/x/ltx-2-mlx", "model": "/m", "gemma": "/g", "mode": "distilled", "max_pixels": 393216}
+        out = Path(tempfile.mkdtemp()) / "o.mp4"
+        guide = out.parent / "g.mp4"
+        with mock.patch.object(ltx_adapter, "configured", return_value=base), \
+                mock.patch.object(ltx_adapter, "test_connection", return_value={"ok": True}), \
+                mock.patch.object(ltx_adapter.tools, "run", side_effect=fake_run):
+            with mock.patch.object(ltx_adapter, "guide_status", return_value={"ok": True, "lora": "/l.safetensors", "strength": 0.9}):
+                ltx_adapter.generate("a cyclist", out, seed=1, width=1920, height=1080, duration=4, fps=24, image=None,
+                                     log=lambda m: None, cancel=lambda: False, job_id="j", guide=guide)
+            with mock.patch.object(ltx_adapter, "guide_status", return_value={"ok": False, "why": "no file"}):
+                ltx_adapter.generate("a cyclist", out, seed=1, width=1920, height=1080, duration=4, fps=24, image=None,
+                                     log=lambda m: None, cancel=lambda: False, job_id="j", guide=guide)
+        a, b = calls
+        self.assertEqual(a[1], "ic-lora")
+        self.assertEqual(a[a.index("--lora") + 1:a.index("--lora") + 3], ["/l.safetensors", "1.0"])
+        self.assertEqual(a[a.index("--video-conditioning") + 1:a.index("--video-conditioning") + 3], [str(guide), "0.90"])
+        self.assertNotIn("--distilled", a)
+        self.assertEqual((b[1], "--distilled" in b, "--video-conditioning" in b), ("generate", True, False))
+        self.assertEqual(b[b.index("--prompt") + 1], "a cyclist")
+        self.assertFalse(ltx_adapter.valid_lora("relative.safetensors"))
+        self.assertFalse(ltx_adapter.valid_lora("/etc/passwd"))
 
     def test_takes_turns_with_the_ai_studio(self):
         import json, os, tempfile, threading, time

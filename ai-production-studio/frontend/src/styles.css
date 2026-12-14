@@ -317,3 +317,8 @@ option { background: #0e1322; color: var(--text); }
 .bo-top { width: 100%; max-width: 260px; aspect-ratio: 1; background: #3d4048; border-radius: 8px; touch-action: none; display: block; }
 .bo-obj { gap: 4px; margin: 4px 0; }
 .bo-obj input[type="color"] { width: 28px; height: 26px; padding: 0; border: 0; background: none; }
+.sketch-wait { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin: 8px 0; padding: 10px 12px;
+  border-radius: 10px; background: rgba(90, 160, 255, 0.12); border: 1px solid rgba(90, 160, 255, 0.35); }
+.bo-approve { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin-bottom: 10px; padding: 10px 12px;
+  border-radius: 10px; background: rgba(245, 185, 66, 0.12); border: 1px solid rgba(245, 185, 66, 0.4); }
+.settings-tabs { margin-bottom: 4px; }

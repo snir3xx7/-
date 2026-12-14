@@ -41,7 +41,7 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
     "cloud": {"enabled": False, "provider": "", "base_url": "", "model": "", "note": "כבוי כברירת מחדל"},
     "mlx": {"python": "", "command": "", "model": "", "label": "", "steps": 9},
     "ltx": {"command": "", "model": "", "gemma": "", "mode": "distilled", "low_ram": False,
-            "max_pixels": 393216, "timeout_s": 3600},
+            "max_pixels": 393216, "timeout_s": 3600, "ic_lora": "", "guide_strength": 0.9},
     "tools": {"ffmpeg": "", "ffprobe": ""},
     # transcription for talking shorts: an already-installed Python with faster-whisper / mlx-whisper + a model on disk
     "speech": {"python": "", "engine": "", "model": "", "label": "", "language": "he"},
@@ -57,7 +57,7 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
     "uploads": {"max_mb": 4096},
     "allowed_folders": [],
     # the user's own "AI studio" (ai-video-agent), shown inside this studio and started when that screen opens
-    "ai_studio": {"enabled": True, "script": "", "python": "", "port": 8770},
+    "ai_studio": {"enabled": True, "script": "", "python": "", "port": 8770, "autostart": False},
     "notifications": {"enabled": True},  # a Mac notification when a production is ready or stopped
     "video_engine": "auto",  # "auto" (what is connected) | "" (ask) | "comfyui" | "mlx" | "demo"
 }
