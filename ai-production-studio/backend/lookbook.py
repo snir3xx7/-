@@ -11,7 +11,7 @@ import re
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
-from . import comfy, comfylaunch, config, db, jobs, llm, media, mlx_adapter, planner, projects, security, tools
+from . import loras, comfy, comfylaunch, config, db, jobs, llm, media, mlx_adapter, planner, projects, security, tools
 
 KINDS = ("character", "location", "prop", "frame")
 KIND_HE = {"character": "דמות", "location": "לוקיישן", "prop": "אביזר", "frame": "פריים לשוט"}
@@ -290,6 +290,18 @@ def _tag(k: int, style: str) -> str:
     return f"<image{k}>" if style == "tag" else f"Picture {k}"
 
 
+def _look_loras(doc: Dict[str, Any], it: Dict[str, Any], family: str, ctx, settings: Dict[str, Any]):
+    text = " ".join(str(it.get(k) or "") for k in ("name", "description", "prompt_en"))
+    if it.get("kind") == "frame":
+        shot = next((x for x in doc.get("shots", []) if x["id"] == it.get("ref")), {})
+        names = [c.get("name", "") for c in doc.get("characters") or [] if c.get("id") in (shot.get("character_ids") or [])]
+        text += " " + " ".join(str(shot.get(k) or "") for k in ("title", "action", "action_en")) + " " + " ".join(names)
+    ent = loras.for_shot(doc, text, family)
+    if ent:
+        settings["loras"] = [{"id": e["id"], "name": e["name"], "strength": e["strength"]} for e in ent]
+    return ent
+
+
 def prompt_for(doc: Dict[str, Any], it: Dict[str, Any], refs: Optional[List[Dict[str, Any]]] = None,
                style: str = "picture") -> str:
     refs = refs or []
@@ -485,8 +497,10 @@ def h_look_image(job, ctx):
         main = _demo_card(out_dir / f"{stem}_DEMO.png", it, w, h)
         origin = "demo"
     elif engine == "mlx":
+        lent = _look_loras(doc, it, mlx_adapter.family(), ctx, settings)
+        prompt = loras.add_triggers(prompt, lent)
         main = mlx_adapter.generate(prompt, out_dir / f"{stem}.png", seed=seed, width=w, height=h, log=ctx.log,
-                                    cancel=ctx.cancelled, job_id=job["id"])
+                                    cancel=ctx.cancelled, job_id=job["id"], loras=lent)
         origin = "mlx-still"
         settings["model"] = mlx_adapter.configured().get("model")
     elif engine == "comfyui":
@@ -496,6 +510,8 @@ def h_look_image(job, ctx):
         if not _is_image_workflow(wf):
             raise tools.ToolError("ה־workflow שנבחר אינו workflow של תמונה", "bad_input")
         mapping = wf.get("mapping") or {}
+        lent = _look_loras(doc, it, loras.comfy_family(wf.get("api") or {}), ctx, settings)
+        prompt = loras.add_triggers(prompt, lent)
         values: Dict[str, Any] = {"prompt": prompt, "seed": seed, "width": w, "height": h,
                                   "negative": "text, watermark, logo, deformed, extra limbs, blurry"}
         if it["kind"] == "frame":
@@ -520,6 +536,8 @@ def h_look_image(job, ctx):
         if not job.get("external_id"):
             ready = comfy.apply_mapping(wf["api"], mapping, values, prune_unset=True)
             v = comfy.validate(ready)
+            if v["ok"] and lent:
+                ready = loras.comfy_apply(ready, lent, ctx.log)
             if not v["ok"]:
                 raise comfy.ComfyError(f"אימות נכשל: {v}", "missing_node" if v["missing_nodes"] else "missing_model")
             prompt_id = comfy.submit(ready, comfy.new_client_id())

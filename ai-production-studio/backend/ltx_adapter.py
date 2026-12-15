@@ -127,7 +127,7 @@ def frames_for(duration: float, fps: int) -> int:
 
 def generate(prompt: str, out: Path, *, seed: Optional[int], width: int, height: int, duration: float, fps: int,
              image: Optional[Path], log: Callable[[str], None], cancel: Callable[[], bool], job_id: str,
-             guide: Optional[Path] = None) -> Path:
+             guide: Optional[Path] = None, loras: Optional[List[Dict[str, Any]]] = None) -> Path:
     s = configured()
     t = test_connection()
     if not t["ok"]:
@@ -142,10 +142,20 @@ def generate(prompt: str, out: Path, *, seed: Optional[int], width: int, height:
         args: List[str] = [s["command"], "ic-lora", *common, "--lora", g["lora"], "1.0",
                            "--video-conditioning", str(guide), f"{g['strength']:.2f}"]
         log(f"LTX עם סרטון מדריך מהסקיצה (חוזק {g['strength']:.2f})")
+        if loras:
+            log("LoRA לא הופעל בשוט הזה: סרטון המדריך של הסקיצה כבר משתמש בחריץ ה־LoRA")
     else:
         if guide is not None:
             log("סרטון הסקיצה לא בשימוש: " + g.get("why", ""))
         args = [s["command"], "generate", *common[:2], f"--{mode}", *common[2:]]
+        if loras:
+            from . import loras as _lo
+            if _lo.ltx_supports(s["command"]):
+                for x in loras:
+                    args += ["--lora", x["path"], f"{float(x['strength']):.2f}"]
+                log("LoRA: " + ", ".join(f"{x['name']} ({x['strength']})" for x in loras))
+            else:
+                log("LoRA לא הופעל: גרסת ltx-2-mlx הזו לא מציעה --lora ב־generate")
     if seed is not None:
         args += ["--seed", str(int(seed))]
     if image is not None:

@@ -1,0 +1,137 @@
+import React, { useEffect, useState } from "react";
+import { api } from "../api";
+import { run } from "../ui";
+
+// LoRA library: files already on the computer, called by the words of the request.
+const mb = (n: number) => (n >= 1024 ** 3 ? (n / 1024 ** 3).toFixed(1) + "GB" : Math.round(n / 1024 ** 2) + "MB");
+
+function LoraForm({ init, families, onSaved, onCancel }: any) {
+  const [f, setF] = useState<any>({ strength: 0.8, trigger: "", note: "", always: false, ...init,
+    keywords: Array.isArray(init.keywords) ? init.keywords.join(", ") : init.keywords || "" });
+  const set = (k: string, v: any) => setF({ ...f, [k]: v });
+  const save = async () => {
+    const body = { name: f.name, family: f.family, keywords: f.keywords, trigger: f.trigger, strength: Number(f.strength), note: f.note, always: f.always, path: f.path };
+    const r = init.id ? await run(api.patch(`/api/loras/${init.id}`, body), "נשמר") : await run(api.post("/api/loras", body), "נוסף לספרייה");
+    if (r) onSaved();
+  };
+  return (
+    <div className="panel lora-form">
+      <div className="muted" dir="ltr" style={{ wordBreak: "break-all" }}>{f.path}</div>
+      <div className="lora-grid">
+        <label>שם<input value={f.name || ""} onChange={(e) => set("name", e.target.value)} /></label>
+        <label>נועד למודל
+          <select value={f.family || ""} onChange={(e) => set("family", e.target.value)}>
+            <option value="">— בחר —</option>
+            {Object.entries(families).map(([k, v]: any) => <option key={k} value={k}>{v}</option>)}
+          </select>
+        </label>
+        <label className="wide">מילים שמפעילות אותו (מופרדות בפסיק)
+          <input value={f.keywords} placeholder="למשל: אנימה, ציור יפני" onChange={(e) => set("keywords", e.target.value)} />
+        </label>
+        <label>מילת הפעלה לפרומפט (רשות)
+          <input dir="ltr" value={f.trigger} placeholder="e.g. ghibli style" onChange={(e) => set("trigger", e.target.value)} />
+        </label>
+        <label>חוזק: {Number(f.strength).toFixed(2)}
+          <input type="range" min={0.1} max={1.5} step={0.05} value={f.strength} onChange={(e) => set("strength", e.target.value)} />
+        </label>
+        <label className="wide">על מה הוא (עוזר למודל המקומי לבחור כשאין מילה מדויקת)
+          <input value={f.note} onChange={(e) => set("note", e.target.value)} />
+        </label>
+        <label className="row wide"><input type="checkbox" checked={!!f.always} onChange={(e) => set("always", e.target.checked)} /> תמיד להפעיל (בכל הפקה, במנוע שמתאים לו)</label>
+      </div>
+      <div className="row">
+        <button className="primary" disabled={!f.family} onClick={save}>{init.id ? "שמור" : "הוסף לספרייה"}</button>
+        <button onClick={onCancel}>ביטול</button>
+      </div>
+    </div>
+  );
+}
+
+export default function LoraPanel() {
+  const [st, setSt] = useState<any>(null);
+  const [files, setFiles] = useState<any[] | null>(null);
+  const [form, setForm] = useState<any>(null);
+  const [tryText, setTryText] = useState("");
+  const [tryRes, setTryRes] = useState<any[] | null>(null);
+  const load = async () => setSt(await api.get("/api/loras"));
+  useEffect(() => {
+    load().catch(() => {});
+  }, []);
+  if (!st) return null;
+  const scan = async () => {
+    const r: any = await run(api.get("/api/loras/candidates"));
+    if (r) setFiles(r.files);
+  };
+  const toggle = async (x: any) => {
+    await run(api.patch(`/api/loras/${x.id}`, { enabled: !x.enabled }));
+    load();
+  };
+  const remove = async (x: any) => {
+    if (!confirm(`להוציא את «${x.name}» מהספרייה? הקובץ עצמו נשאר במחשב.`)) return;
+    await run(api.post(`/api/loras/${x.id}/remove`));
+    load();
+  };
+  const tryIt = async () => {
+    const r: any = await run(api.post("/api/loras/try", { text: tryText }));
+    if (r) setTryRes(r.chosen);
+  };
+  return (
+    <div className="col">
+      <div className="panel">
+        <h3>🧩 ספריית LoRA</h3>
+        <p className="muted">
+          LoRA הוא קובץ קטן שמלמד את המנוע דמות, סגנון או מראה. מוסיפים כאן קבצים שכבר נמצאים במחשב, ונותנים לכל אחד מילים.
+          כשתכתוב בקשה עם אחת המילים (למשל ״תפיק לי קליפ <b>אנימה</b>…״), הסוכן יפעיל אותו לבד. ״בלי לורה״ בבקשה — מכבה.
+          כל מנוע מקבל רק LoRA שנועד למודל שלו.
+        </p>
+        {st.items.length === 0 && <div className="muted">הספרייה ריקה.</div>}
+        {st.items.length > 0 && (
+          <table className="lora-table">
+            <thead><tr><th>שם</th><th>מודל</th><th>מילים</th><th>חוזק</th><th></th></tr></thead>
+            <tbody>
+              {st.items.map((x: any) => (
+                <tr key={x.id} style={{ opacity: x.enabled ? 1 : 0.5 }}>
+                  <td><b>{x.name}</b>{x.always && <span className="muted"> · תמיד</span>}{x.trigger && <div className="muted" dir="ltr">{x.trigger}</div>}</td>
+                  <td>{st.families[x.family]}</td>
+                  <td>{x.keywords.join(", ") || <span className="muted">—</span>}</td>
+                  <td>{x.strength}</td>
+                  <td className="row small">
+                    <button onClick={() => setForm(x)}>ערוך</button>
+                    <button onClick={() => toggle(x)}>{x.enabled ? "השבת" : "הפעל"}</button>
+                    <button className="danger" onClick={() => remove(x)}>הוצא</button>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
+        <div className="row" style={{ marginTop: 10 }}>
+          <button className="primary" onClick={scan}>➕ הוסף LoRA מהמחשב</button>
+        </div>
+        {form && <LoraForm key={form.id || form.path} init={form} families={st.families} onCancel={() => setForm(null)} onSaved={() => { setForm(null); setFiles(null); load(); }} />}
+        {files && !form && (
+          <div className="panel">
+            <div className="muted">מחפש רק בתיקיות האלה: {st.roots.length ? st.roots.map((r: string) => <span key={r} dir="ltr" className="mono"> {r} </span>) : "אין — חבר את ComfyUI או אשר תיקייה בלשונית ״דיסק וקבצים״"}</div>
+            {files.length === 0 && <div>לא נמצאו קובצי LoRA. שים את הקובץ בתיקיית ה־loras של ComfyUI, או בתיקייה שאישרת, ולחץ שוב.</div>}
+            {files.map((c) => (
+              <div key={c.path} className="row lora-cand">
+                <span className="grow" dir="ltr">{c.name} <span className="muted">· {mb(c.size)}{c.family ? " · " + st.families[c.family] : ""}</span></span>
+                {c.added ? <span className="muted">כבר בספרייה</span> : <button onClick={() => setForm({ path: c.path, name: c.name.replace(/\.safetensors$/i, ""), family: c.family })}>הוסף</button>}
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+      {st.items.length > 0 && (
+        <div className="panel">
+          <h4 style={{ marginTop: 0 }}>נסה: איזה LoRA ייבחר לבקשה?</h4>
+          <div className="row">
+            <input className="grow" value={tryText} placeholder="למשל: תפיק לי קליפ אנימה על חתול בגשם" onChange={(e) => setTryText(e.target.value)} />
+            <button disabled={!tryText.trim()} onClick={tryIt}>בדוק</button>
+          </div>
+          {tryRes && (tryRes.length ? <ul>{tryRes.map((c) => <li key={c.id}><b>{c.name}</b> — {c.why}</li>)}</ul> : <div className="muted">אף LoRA לא ייבחר לבקשה הזו.</div>)}
+        </div>
+      )}
+    </div>
+  );
+}

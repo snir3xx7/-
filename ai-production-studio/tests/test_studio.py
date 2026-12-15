@@ -1153,6 +1153,39 @@ class StudioTests(unittest.TestCase):
         self.assertFalse(c.get("/api/cloud/status")["enabled"])
         REPORT.append({"test": "cloud", "ok": r["ok"], "detail": r["summary"]})
 
+    def test_25_lora_library_and_automatic_choice(self):
+        c = self.c
+        folder = WORK / "my-loras"
+        folder.mkdir(exist_ok=True)
+        f = folder / "anime_style_flux.safetensors"
+        f.write_bytes(b"x" * 64)
+        c.post("/api/loras", {"path": str(f), "family": "flux1"}, expect=400)   # folder not approved yet
+        c.patch("/api/settings", {"allowed_folders": [str(folder)]})
+        cand = c.get("/api/loras/candidates")["files"]
+        self.assertIn(str(f), [x["path"] for x in cand])
+        c.post("/api/loras", {"path": "/etc/passwd", "family": "flux1"}, expect=400)
+        a = c.post("/api/loras", {"path": str(f), "family": "flux1", "keywords": "אנימה", "trigger": "anime style"})
+        self.assertEqual([x["name"] for x in c.post("/api/loras/try", {"text": "קליפ אנימה על חתול"})["chosen"]],
+                         ["anime_style_flux"])
+        c.patch("/api/settings", {"video_engine": "demo"})
+        pid = c.post("/api/projects", {"name": "לורה"})["id"]
+        c.patch(f"/api/projects/{pid}", {"section": "brief", "value": {"resolution": "320x180"}})
+        r = c.post(f"/api/projects/{pid}/chat", {"text": "תפיק לי מאפס 6 שניות ב־16:9 קליפ אנימה על חתול בגשם"})
+        self.assertIn("LoRA: anime_style_flux", r["text"])
+        doc = c.get(f"/api/projects/{pid}")
+        self.assertEqual([x["id"] for x in doc["loras"]["chosen"]], [a["id"]])
+        self.assertNotIn("לורה", doc["brief"]["concept"])
+        c.post(f"/api/projects/{pid}/produce/cancel")
+        pid2 = c.post("/api/projects", {"name": "בלי לורה"})["id"]
+        r = c.post(f"/api/projects/{pid2}/chat", {"text": "תפיק לי מאפס 6 שניות קליפ אנימה בלי לורה"})
+        self.assertIn("בלי LoRA", r["text"])
+        self.assertFalse(c.get(f"/api/projects/{pid2}")["loras"]["auto"])
+        c.post(f"/api/projects/{pid2}/produce/cancel")
+        c.post(f"/api/loras/{a['id']}/remove")
+        self.assertTrue(f.exists())
+        c.patch("/api/settings", {"allowed_folders": []})
+        note("lora", True, "library + auto choice")
+
     def test_23_sketch_approval_and_guide_video(self):
         import uuid
         c = self.c

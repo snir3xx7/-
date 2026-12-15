@@ -39,6 +39,20 @@ def _spec(doc, shot) -> Dict[str, Any]:
     return {"duration": shot["duration"], "width": w, "height": h, "fps": int(doc["brief"].get("fps") or 24)}
 
 
+
+def _shot_loras(doc: Dict[str, Any], shot: Dict[str, Any], family: str, ctx, settings: Dict[str, Any]):
+    """The LoRAs chosen for the production plus those this shot's words call, for this engine's model."""
+    from . import loras
+    names = [c.get("name", "") for c in doc.get("characters") or [] if c.get("id") in (shot.get("character_ids") or [])]
+    text = " ".join(str(shot.get(k) or "") for k in ("title", "action", "action_en", "notes")) + " " + " ".join(names)
+    ent = loras.for_shot(doc, text, family)
+    skipped = loras.skipped_for(doc, family)
+    if skipped:
+        ctx.log("LoRA שלא מתאים למנוע הזה ולכן לא בשימוש: " + ", ".join(skipped))
+    if ent:
+        settings["loras"] = [{"id": e["id"], "name": e["name"], "strength": e["strength"]} for e in ent]
+    return ent
+
 def _video_plan(vid: Dict[str, Any], take_dur: float, w: int, h: int) -> Dict[str, Any]:
     """Size a take for a model with its own limits (e.g. Wan 2.2: 16 fps, 4n+1 frames, up to 81, ~480p).
     Same aspect as the delivery, at most max_pixels, sides a multiple of 16. A shot longer than the model can make
@@ -115,6 +129,9 @@ def h_render_take(job, ctx):
         workflow_id = wf_row["id"]
         mapping = wf.get("mapping") or {}
         seed = seed if seed is not None else comfy.random_seed()
+        from . import loras as _lo
+        lora_ent = _shot_loras(doc, shot, _lo.comfy_family(wf.get("api") or {}), ctx, settings)
+        prompt = _lo.add_triggers(prompt, lora_ent)
         values: Dict[str, Any] = {"prompt": prompt, "seed": seed, "width": spec["width"], "height": spec["height"],
                                   "negative": (shot.get("prompt") or {}).get("negative")}
         vid = wf.get("video") or {}
@@ -155,6 +172,11 @@ def h_render_take(job, ctx):
                 kind = "missing_node" if v["missing_nodes"] else "missing_model"
                 raise comfy.ComfyError(f"אימות נכשל: {v}", kind)
             wf_ready = comfy.apply_mapping(wf["api"], mapping, values)
+            if lora_ent:
+                before = wf_ready
+                wf_ready = _lo.comfy_apply(wf_ready, lora_ent, ctx.log)
+                if wf_ready is not before:
+                    ctx.log("LoRA: " + ", ".join(f"{e['name']} ({e['strength']})" for e in lora_ent))
             prompt_id = comfy.submit(wf_ready, comfy.new_client_id())
             ctx.set_external(prompt_id)
             ctx.log(f"נשלח ל־ComfyUI: prompt_id={prompt_id}")
@@ -191,16 +213,22 @@ def h_render_take(job, ctx):
         guide = blockout.guide_for(pid, doc, shot)
         if guide is not None and ltx_adapter.guide_status()["ok"]:
             settings["guide_used"] = True   # camera and movement from the approved grey sketch
+        from . import loras as _lo
+        lora_ent = _shot_loras(doc, shot, "ltx", ctx, settings)
+        prompt = _lo.add_triggers(prompt, lora_ent)
         ltx_adapter.generate(prompt, out, seed=seed, width=spec["width"], height=spec["height"], duration=take_dur,
                              fps=spec["fps"], image=image, log=ctx.log, cancel=ctx.cancelled, job_id=job["id"],
-                             guide=guide)
+                             guide=guide, loras=lora_ent)
         files = [out]
         origin = "ltx"
         settings.update({"seed": seed, "model": "LTX-2.3 (" + (ltx_adapter.configured().get("mode") or "distilled") + ")"})
     elif engine == "mlx":
         out = projects.assets_dir(pid, "stills") / f"{shot['id']}_{tid}.png"
+        from . import loras as _lo
+        lora_ent = _shot_loras(doc, shot, mlx_adapter.family(), ctx, settings)
+        prompt = _lo.add_triggers(prompt, lora_ent)
         mlx_adapter.generate(prompt, out, seed=seed, width=spec["width"], height=spec["height"], log=ctx.log,
-                             cancel=ctx.cancelled, job_id=job["id"])
+                             cancel=ctx.cancelled, job_id=job["id"], loras=lora_ent)
         files = [out]
         origin = "mlx-still"
         settings["model"] = mlx_adapter.configured().get("model")

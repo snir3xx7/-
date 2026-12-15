@@ -98,6 +98,87 @@ class Units(unittest.TestCase):
             r = blockout.change(doc, shot, "רכב שמסתובבים סביבו")
         self.assertEqual((r["source"], r["scene"]["camera"]["lens"], r["scene"]["objects"][0]["kind"]), ("model", 200, "car"))
 
+    def test_lora_library_is_picked_by_words_and_wired_per_engine(self):
+        import os
+        from backend import config, loras, mlx_adapter
+        t = Path(tempfile.mkdtemp())
+        comfy_dir = t / "ComfyUI"
+        ldir = comfy_dir / "models" / "loras" / "styles"
+        ldir.mkdir(parents=True)
+        (comfy_dir / "main.py").write_text("")
+        anime = ldir / "anime_flux.safetensors"
+        anime.write_bytes(b"x" * 100)
+        dana = ldir / "dana_wan22.safetensors"
+        dana.write_bytes(b"y" * 100)
+        outside = t / "elsewhere"
+        outside.mkdir()
+        (outside / "x.safetensors").write_bytes(b"z")
+        os.symlink(outside / "x.safetensors", ldir / "sneaky.safetensors")  # a link out of the folder
+        old = (config.DATA_DIR, config.SETTINGS_PATH)
+        config.DATA_DIR, config.SETTINGS_PATH = t / "data", t / "data" / "c.json"
+        config.DATA_DIR.mkdir()
+        try:
+            config.save_settings({"comfyui": {"dir": str(comfy_dir)}, "allowed_folders": []})
+            names = {c["name"]: c for c in loras.candidates()}
+            self.assertEqual(names["anime_flux.safetensors"]["family"], "flux1")
+            self.assertEqual(names["dana_wan22.safetensors"]["family"], "wan")
+            with self.assertRaises(loras.LoraError):
+                loras.add({"path": str(ldir / "sneaky.safetensors"), "family": "flux1"})
+            with self.assertRaises(loras.LoraError):
+                loras.add({"path": str(outside / "x.safetensors"), "family": "flux1"})
+            with self.assertRaises(loras.LoraError):
+                loras.add({"path": str(anime)})  # which model it is for must be chosen
+            a = loras.add({"path": str(anime), "family": "flux1", "keywords": "אנימה, ציור יפני",
+                           "trigger": "anime style", "strength": 5})
+            self.assertEqual(a["strength"], 2.0)
+            d = loras.add({"path": str(dana), "family": "wan", "keywords": ["דנה"]})
+            with self.assertRaises(loras.LoraError):
+                loras.add({"path": str(anime), "family": "flux1"})  # already in the library
+            self.assertEqual([c["name"] for c in loras.pick("תפיק לי קליפ אַנִימֶה על חתול")], ["anime_flux"])
+            self.assertEqual(loras.pick("קליפ אנימה בלי לורה"), [])
+            self.assertEqual(loras.pick("קליפ על הים"), [])
+            doc = {"loras": loras.choose_for_production({}, "תפיק קליפ אנימה", False)}
+            self.assertEqual([x["id"] for x in loras.for_shot(doc, "שוט רחב", "flux1")], [a["id"]])
+            self.assertEqual(loras.for_shot(doc, "שוט רחב", "wan"), [])          # made for another model
+            self.assertEqual([x["id"] for x in loras.for_shot(doc, "דנה רצה", "wan")], [d["id"]])  # this shot's words
+            self.assertEqual(loras.for_shot({"loras": {"auto": False, "chosen": []}}, "דנה", "wan"), [])
+            self.assertIn("נועד ל", loras.skipped_for(doc, "wan")[0])
+            self.assertEqual(loras.add_triggers("a cat", [a]), "anime style, a cat")
+            # ComfyUI: a LoRA node between the model loader and what used it
+            wf = {"1": {"class_type": "UNETLoader", "inputs": {"unet_name": "flux1-dev.safetensors"}},
+                  "2": {"class_type": "KSampler", "inputs": {"model": ["1", 0], "seed": 1}},
+                  "3": {"class_type": "VAELoader", "inputs": {"vae_name": "ae.safetensors"}}}
+            self.assertEqual(loras.comfy_family(wf), "flux1")
+            out = loras.comfy_apply(wf, [a], lambda m: None)
+            new = [k for k, n in out.items() if n["class_type"] == "LoraLoaderModelOnly"]
+            self.assertEqual(len(new), 1)
+            self.assertEqual(out[new[0]]["inputs"], {"model": ["1", 0], "lora_name": "styles/anime_flux.safetensors",
+                                                    "strength_model": 2.0})
+            self.assertEqual(out["2"]["inputs"]["model"], [new[0], 0])
+            self.assertEqual(wf["2"]["inputs"]["model"], ["1", 0])  # the saved workflow is not changed
+            # MLX: only when the command offers the option
+            calls = []
+
+            def fake_run(args, **kw):
+                calls.append(args)
+                Path(args[args.index("--output") + 1]).write_bytes(b"x")
+                return 0, "", ""
+            png = t / "o.png"
+            with mock.patch.object(mlx_adapter, "configured", return_value={"command": "/x/mflux-generate", "model": "dev"}), \
+                    mock.patch.object(mlx_adapter.tools, "run", side_effect=fake_run):
+                for flags in (["--prompt", "--output", "--lora-paths", "--lora-scales"], ["--prompt", "--output"]):
+                    with mock.patch.object(mlx_adapter, "help_flags", return_value=flags):
+                        mlx_adapter.generate("a cat", png, seed=1, width=512, height=512, log=lambda m: None,
+                                             cancel=lambda: False, job_id="j", loras=[a])
+            self.assertEqual(calls[0][calls[0].index("--lora-paths") + 1], str(anime))
+            self.assertEqual(calls[0][calls[0].index("--lora-scales") + 1], "2.00")
+            self.assertNotIn("--lora-paths", calls[1])
+            loras.remove(a["id"])
+            self.assertTrue(anime.exists())  # removing from the library never deletes the file
+            self.assertEqual([x["id"] for x in loras.library()], [d["id"]])
+        finally:
+            config.DATA_DIR, config.SETTINGS_PATH = old
+
     def test_cloud_agents_send_text_only_after_consent_and_fall_back_locally(self):
         import json as _j, os, threading
         from http.server import BaseHTTPRequestHandler, HTTPServer

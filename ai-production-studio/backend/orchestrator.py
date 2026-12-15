@@ -17,7 +17,7 @@ from typing import Annotated, Any, Dict, List, Optional, Tuple
 
 from pydantic import BaseModel, BeforeValidator, Field, ValidationError
 
-from . import approvals, cloud, config, db, editor, jobs, llm, lookbook, planner, producer, projects, security, skills
+from . import approvals, cloud, loras, config, db, editor, jobs, llm, lookbook, planner, producer, projects, security, skills
 
 MAX_DEPTH = 3
 MAX_TASKS = 40
@@ -1167,6 +1167,8 @@ def _auto_produce(pid: str, doc: Dict[str, Any], text: str, req: Dict[str, Any],
                 "כדי להפיק מאפס צריך מנוע שיוצר את התמונה. בחר אחד כאן, או הגדר אותו פעם אחת בהגדרות ← ״אוטומציה מלאה״.")
     idea = re.sub(r"^(?:תפיק|הפק|תייצר|צור|תיצור)\s+(?:לי\s+)?(?:מאפס\s+)?", "", text).strip()
     idea = re.sub(r"\s*(?:עם כתוביות מילה־מילה|בסגנון של סרטון ההשראה|במצב טיוטה|עם סקיצה לאישור)", "", idea).strip()
+    idea = loras.OFF_RE.sub("", idea).strip()
+    lora_choice = loras.choose_for_production(doc, text, llm.status().get("available", False))
     # draft first: the whole film with the fast engine, then only the shots the user liked in high quality
     popts: Dict[str, Any] = {}
     draft_note = ""
@@ -1200,6 +1202,7 @@ def _auto_produce(pid: str, doc: Dict[str, Any], text: str, req: Dict[str, Any],
             d["approval_mode"] = "auto"
         if re.search(r"כתוביות", text):
             d["brief"]["word_captions"] = True
+        d["loras"] = lora_choice
     projects.mutate(pid, mut, "בריף מהפקודה להפקה אוטומטית", "producer")
     has_music = bool((doc.get("music") or {}).get("asset_id"))
     if doc["shots"] and not has_music:
@@ -1220,6 +1223,9 @@ def _auto_produce(pid: str, doc: Dict[str, Any], text: str, req: Dict[str, Any],
               (" " + draft_note if draft_note else "")),
              ("לפני הרינדור אעצור ואראה לך סקיצה אפורה של כל השוטים לאישור (טאב ״סקיצה אפורה״)."
               if popts.get("sketch") else ""),
+             ("🧩 LoRA: " + ", ".join(f"{c['name']} ({c['why']})" for c in lora_choice["chosen"])
+              + ". שוטים שמזכירים LoRA נוסף יקבלו גם אותו." if lora_choice["chosen"] else
+              ("🧩 בלי LoRA, כפי שביקשת." if not lora_choice["auto"] else "")),
              "השלבים: תכנון ולוח שוטים" + (" לפי מבנה השיר" if has_music else "")
              + (f" (עם {refs} תמונות רפרנס)" if refs else "")
              + " → טייק מבחן ומדידה → כל השוטים + בקרת איכות לכל טייק (טייק שנפסל נוצר מחדש) → עריכה → מיקס → "

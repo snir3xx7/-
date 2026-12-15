@@ -18,7 +18,7 @@ from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTextResponse, RedirectResponse, Response
 from pydantic import BaseModel
 
-from . import (aistudio, approvals, bridge, builtin_wf, cloud, comfy, comfylaunch, config, db, editor, exports, jobs, llm, lookbook, ltx_adapter, media, mlx_adapter, moments, reference, updater, enhance, lyrics,
+from . import (aistudio, approvals, bridge, builtin_wf, cloud, loras, comfy, comfylaunch, config, db, editor, exports, jobs, llm, lookbook, ltx_adapter, media, mlx_adapter, moments, reference, updater, enhance, lyrics,
                orchestrator, pipeline, planner, projects, security, skills, speech, syscheck, tools, turbomlx)
 
 app = FastAPI(title="אולפן הפקה AI", docs_url=None, redoc_url=None, openapi_url=None)
@@ -293,6 +293,49 @@ def llm_probe(body: ProbeIn):
     config.save_settings({"llm": patch})
     r["applied_he"] = applied
     return r
+
+
+# ---------------------------------------------------------------- LoRA library
+
+@app.get("/api/loras")
+def loras_list():
+    return loras.status()
+
+
+@app.get("/api/loras/candidates")
+def loras_candidates():
+    return {"files": loras.candidates(), "roots": [str(r) for r in loras.roots()]}
+
+
+@app.post("/api/loras")
+def loras_add(body: Dict[str, Any]):
+    try:
+        return loras.add(body)
+    except loras.LoraError as e:
+        err(400, str(e))
+
+
+@app.patch("/api/loras/{lid}")
+def loras_update(lid: str, body: Dict[str, Any]):
+    try:
+        return loras.update(lid, body)
+    except loras.LoraError as e:
+        err(400, str(e))
+
+
+@app.post("/api/loras/{lid}/remove")
+def loras_remove(lid: str):
+    loras.remove(lid)
+    return loras.status()
+
+
+class LoraTryIn(BaseModel):
+    text: str
+
+
+@app.post("/api/loras/try")
+def loras_try(body: LoraTryIn):
+    return {"chosen": loras.pick(body.text[:2000], llm.status().get("available", False))}
 
 
 # ---------------------------------------------------------------- optional cloud brains (ChatGPT / Grok)

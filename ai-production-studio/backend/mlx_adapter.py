@@ -48,8 +48,15 @@ def test_connection() -> Dict[str, Any]:
             "note_he": "מנוע תמונות בלבד (סטילס/רפרנסים/סטוריבורד). לא מנוע וידאו."}
 
 
+def family() -> str:
+    from . import loras
+    s = configured()
+    return loras.family_of(" ".join(str(s.get(k) or "") for k in ("model", "label", "command")))
+
+
 def generate(prompt: str, out: Path, *, seed: Optional[int], width: int, height: int,
-             log: Callable[[str], None], cancel: Callable[[], bool], job_id: str) -> Path:
+             log: Callable[[str], None], cancel: Callable[[], bool], job_id: str,
+             loras: Optional[List[Dict[str, Any]]] = None) -> Path:
     s = configured()
     cmd = s.get("command") or ""
     if not cmd:
@@ -67,6 +74,14 @@ def generate(prompt: str, out: Path, *, seed: Optional[int], width: int, height:
         args += ["--height", str(int(height // 16 * 16))]
     if "--steps" in flags and s.get("steps"):
         args += ["--steps", str(int(s["steps"]))]
+    if loras:
+        if "--lora-paths" in flags:
+            args += ["--lora-paths", *[x["path"] for x in loras]]
+            if "--lora-scales" in flags:
+                args += ["--lora-scales", *[f"{float(x['strength']):.2f}" for x in loras]]
+            log("LoRA: " + ", ".join(f"{x['name']} ({x['strength']})" for x in loras))
+        else:
+            log("LoRA לא הופעל: פקודת ה־MLX הזו לא מציעה --lora-paths")
     args += ["--output", str(out)]
     rc, so, se = tools.run(args, job_id=job_id, timeout=3600, log=log, cancel_check=cancel, actor="mlx")
     if rc != 0 or not out.exists():

@@ -322,3 +322,9 @@ option { background: #0e1322; color: var(--text); }
 .bo-approve { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin-bottom: 10px; padding: 10px 12px;
   border-radius: 10px; background: rgba(245, 185, 66, 0.12); border: 1px solid rgba(245, 185, 66, 0.4); }
 .settings-tabs { margin-bottom: 4px; }
+
+.lora-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px 14px; margin: 10px 0; }
+.lora-grid label { display: flex; flex-direction: column; gap: 4px; }
+.lora-grid label.wide { grid-column: 1 / -1; }
+.lora-grid label.row { flex-direction: row; align-items: center; }
+.lora-cand { padding: 6px 0; border-bottom: 1px solid rgba(255,255,255,.06); }
