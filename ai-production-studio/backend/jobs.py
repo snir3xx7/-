@@ -239,11 +239,21 @@ class Worker:
         turn = j["heavy"] and j["type"] in MEMORY_HEAVY and (j.get("params") or {}).get("engine") not in ("demo", None)
         if turn:
             from . import coord
-            coord.wait_turn(ctx.log, ctx.cancelled)   # the user's AI studio renders: take turns
+            w0 = time.time()
+            # the user's AI studio renders: take turns, and say so on the timeline while waiting
+            waited = coord.wait_turn(ctx.log, ctx.cancelled, on_wait=lambda b: ctx.set_partial(
+                {"turn_wait": {"start": w0, "what": str(b.get("what") or "")[:80]}}))
+            if waited > 5:
+                tw = (db.jload((db.q1("SELECT result FROM jobs WHERE id=?", (jid,)) or {}).get("result"), {}) or {}) \
+                    .get("turn_wait") or {}
+                ctx.set_partial({"turn_wait": {"start": w0, "end": time.time(), "what": tw.get("what", "")}})
             coord.mark(j.get("title") or j["type"])
             try:
                 from . import llm
                 llm.free_memory(ctx.log)
+                if (j.get("params") or {}).get("engine") != "h3":
+                    from . import h3_adapter   # H3 holds ~26GB while loaded: out before another big model
+                    h3_adapter.unload(ctx.log)
             except Exception:  # noqa: BLE001 — freeing memory is a courtesy; the job runs either way
                 pass
         try:

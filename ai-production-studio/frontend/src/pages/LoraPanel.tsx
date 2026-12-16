@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from "react";
 import { api } from "../api";
-import { run } from "../ui";
+import { run, toast } from "../ui";
 
 // LoRA library: files already on the computer, called by the words of the request.
 const mb = (n: number) => (n >= 1024 ** 3 ? (n / 1024 ** 3).toFixed(1) + "GB" : Math.round(n / 1024 ** 2) + "MB");
@@ -53,6 +53,25 @@ export default function LoraPanel() {
   const [form, setForm] = useState<any>(null);
   const [tryText, setTryText] = useState("");
   const [tryRes, setTryRes] = useState<any[] | null>(null);
+  const [up, setUp] = useState<any>(null);      // a file whose model could not be found: the user picks it
+  const [upBusy, setUpBusy] = useState(false);
+  const upload = async (file?: File) => {
+    if (!file) return;
+    const fd = new FormData();
+    fd.append("file", file);
+    setUpBusy(true);
+    try {
+      const r: any = await run(api.post("/api/loras/upload", fd));
+      if (r?.ok) { toast("🧩 " + r.he); load(); }
+      else if (r?.needs_family) setUp(r);
+    } finally {
+      setUpBusy(false);
+    }
+  };
+  const finish = async (family: string) => {
+    const r: any = await run(api.post("/api/loras/upload/finish", { tmp: up.tmp, filename: up.filename, family }));
+    if (r?.ok) { toast("🧩 " + r.he); setUp(null); load(); }
+  };
   const load = async () => setSt(await api.get("/api/loras"));
   useEffect(() => {
     load().catch(() => {});
@@ -106,8 +125,23 @@ export default function LoraPanel() {
           </table>
         )}
         <div className="row" style={{ marginTop: 10 }}>
-          <button className="primary" onClick={scan}>➕ הוסף LoRA מהמחשב</button>
+          <label className={`button primary ${upBusy ? "disabled" : ""}`} style={{ cursor: "pointer" }}>
+            {upBusy ? "מעלה ובודק…" : "⬆️ העלה קובץ LoRA"}
+            <input type="file" accept=".safetensors" style={{ display: "none" }} disabled={upBusy}
+                   onChange={(e) => { upload(e.target.files?.[0]); e.target.value = ""; }} />
+          </label>
+          <button onClick={scan}>➕ הוסף LoRA שכבר במחשב</button>
+          <span className="muted small-t">בהעלאה האולפן קורא את הקובץ, מזהה לאיזה מודל הוא נועד ומה מילת ההפעלה, ומוסיף אותו לבד.</span>
         </div>
+        {up && (
+          <div className="panel">
+            <b>{up.filename}</b>: לא זיהיתי לאיזה מודל הקובץ נועד. בחר:
+            <div className="row">
+              {Object.entries(st.families).map(([k, v]: any) => <button key={k} onClick={() => finish(k)}>{v}</button>)}
+              <button className="ghost" onClick={() => setUp(null)}>ביטול</button>
+            </div>
+          </div>
+        )}
         {form && <LoraForm key={form.id || form.path} init={form} families={st.families} onCancel={() => setForm(null)} onSaved={() => { setForm(null); setFiles(null); load(); }} />}
         {files && !form && (
           <div className="panel">

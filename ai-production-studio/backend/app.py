@@ -18,7 +18,7 @@ from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTextResponse, RedirectResponse, Response
 from pydantic import BaseModel
 
-from . import (activity, aistudio, approvals, bridge, builtin_wf, cloud, loras, comfy, comfylaunch, config, db, editor, exports, jobs, llm, lookbook, ltx_adapter, media, mlx_adapter, moments, reference, updater, enhance, lyrics,
+from . import (activity, aistudio, approvals, bridge, builtin_wf, cloud, loras, comfy, comfylaunch, config, db, editor, exports, jobs, h3_adapter, llm, lookbook, ltx_adapter, media, mlx_adapter, moments, reference, updater, enhance, lyrics,
                orchestrator, pipeline, planner, projects, security, skills, speech, syscheck, tools, turbomlx)
 
 app = FastAPI(title="אולפן הפקה AI", docs_url=None, redoc_url=None, openapi_url=None)
@@ -145,6 +145,7 @@ def _quiet(fn) -> None:
 
 # when the studio stops, the ComfyUI it started stops too (frees its memory)
 atexit.register(comfylaunch.stop_ours)
+atexit.register(h3_adapter.stop_ours)
 
 
 @app.get("/api/system/check")
@@ -157,7 +158,7 @@ def get_settings():
     return config.load_settings()
 
 
-ALLOWED_SETTINGS = {"comfyui", "llm", "cloud", "mlx", "ltx", "tools", "queue", "approval_mode", "uploads", "allowed_folders",
+ALLOWED_SETTINGS = {"comfyui", "llm", "cloud", "mlx", "ltx", "h3", "tools", "queue", "approval_mode", "uploads", "allowed_folders",
                     "video_engine", "automation", "ai_studio", "notifications"}
 
 
@@ -187,6 +188,17 @@ def patch_settings(body: Dict[str, Any]):
         allowed = {os.path.join(e["bin"], c) for e in envs for c in e["commands"]}
         if body["mlx"]["command"] not in allowed:
             err(400, "אפשר לבחור רק פקודת MLX שנמצאה בבדיקת המערכת")
+    if "h3" in body:
+        hx = body["h3"]
+        if hx.get("url") and not h3_adapter.valid_url(hx["url"]):
+            err(400, "כתובת שרת H3 חייבת להיות במחשב הזה: http://127.0.0.1:PORT")
+        if hx.get("command") and not h3_adapter.valid_command(hx["command"]):
+            err(400, "פקודת H3 חייבת להיות קובץ הפעלה בשם mlx-serve")
+        if hx.get("model_dir") and not h3_adapter.valid_model_dir(hx["model_dir"]):
+            err(400, "תיקיית מודל H3 לא תקינה (חסרים config.json או transformer.safetensors)")
+        for k, lo, hi in (("steps", 4, 60), ("max_pixels", 65536, 1310720), ("timeout_s", 300, 14400)):
+            if k in hx:
+                hx[k] = max(lo, min(hi, int(hx[k] or lo)))
     if "ltx" in body:
         lx = body["ltx"]
         if lx.get("command") and not ltx_adapter.valid_command(lx["command"]):
@@ -233,7 +245,7 @@ def patch_settings(body: Dict[str, Any]):
         for f in body["allowed_folders"]:
             if not os.path.isabs(f) or not os.path.isdir(f) or os.path.realpath(f) in ("/", str(Path.home())):
                 err(400, f"תיקייה לא מתאימה: {f}")
-    if "video_engine" in body and body["video_engine"] not in ("", "auto", "demo", "comfyui", "ltx", "mlx", "footage"):
+    if "video_engine" in body and body["video_engine"] not in ("", "auto", "demo", "comfyui", "ltx", "h3", "mlx", "footage"):
         err(400, "מנוע לא מוכר")
     if "automation" in body:
         au = body["automation"]
@@ -430,6 +442,8 @@ def test_connection(name: str):
         return mlx_adapter.test_connection()
     if name == "ltx":
         return ltx_adapter.test_connection()
+    if name == "h3":
+        return h3_adapter.test_connection()
     if name == "llm":
         return llm.status()
     if name == "llm_probe":
@@ -652,11 +666,86 @@ def restore(pid: str, v: int):
 REF_ROLES = {"object", "character", "lighting", "style", "location", "color", "composition", "motion"}
 
 
+async def _lora_upload(file: UploadFile, keywords: str = "", name: str = "", family: str = "",
+                       pid: Optional[str] = None) -> Dict[str, Any]:
+    """A LoRA file: stored without running anything in it, its model found from the file, put where that
+    model's engine reads LoRAs, added to the library; uploaded inside a project, it is used in its productions."""
+    fname = security.sanitize_filename(file.filename or "lora.safetensors")
+    if os.path.splitext(fname)[1].lower() != ".safetensors":
+        err(415, "LoRA מתקבל רק כקובץ ‎.safetensors‎ (קובץ ‎.ckpt/.pt‎ יכול להריץ קוד ולכן לא מתקבל)")
+    inc = loras.uploads_dir() / ".incoming"
+    inc.mkdir(parents=True, exist_ok=True)
+    tmp = inc / (db.new_id("up_") + ".safetensors")
+    total = 0
+    fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o644)
+    try:
+        with os.fdopen(fd, "wb") as f:
+            while True:
+                chunk = await file.read(1024 * 1024)
+                if not chunk:
+                    break
+                total += len(chunk)
+                if total > loras.MAX_UPLOAD:
+                    raise OverflowError
+                f.write(chunk)
+    except OverflowError:
+        tmp.unlink(missing_ok=True)
+        err(413, "קובץ LoRA גדול מ־3GB — כנראה מודל שלם ולא LoRA")
+    try:
+        res = loras.place_upload(tmp, fname, keywords, name, family)
+    except loras.LoraError as e:
+        tmp.unlink(missing_ok=True)
+        err(422, str(e))
+    if not res["ok"]:
+        res["filename"] = fname
+        return res
+    rec = res["item"]
+    res["he"] = loras.describe(rec, res["info"])
+    if pid:
+        projects.mutate(pid, lambda d: d.setdefault("lora_uploads", []).append(rec["id"]),
+                        f"LoRA הועלה: {rec['name']}", "user")
+        orchestrator.add_message(pid, "assistant", res["he"], {"kind": "lora", "agents": ["visual"]})
+    return res
+
+
+@app.post("/api/loras/upload")
+async def loras_upload(file: UploadFile = File(...), keywords: str = Form(""), name: str = Form(""),
+                       family: str = Form(""), pid: str = Form("")):
+    if pid:
+        projects.get(pid)
+    return await _lora_upload(file, keywords, name, family, pid or None)
+
+
+@app.post("/api/loras/upload/finish")
+def loras_upload_finish(body: Dict[str, Any]):
+    """The model chosen by the user for a file whose model could not be found."""
+    tmp_name = str(body.get("tmp") or "")
+    if not re.fullmatch(r"up_[\w]+\.safetensors", tmp_name):
+        err(400, "קובץ לא מוכר")
+    tmp = loras.uploads_dir() / ".incoming" / tmp_name
+    if not tmp.is_file():
+        err(404, "הקובץ כבר לא ממתין — העלה אותו שוב")
+    try:
+        res = loras.place_upload(tmp, security.sanitize_filename(str(body.get("filename") or "lora.safetensors")),
+                                 body.get("keywords") or "", str(body.get("name") or ""), str(body.get("family") or ""))
+    except loras.LoraError as e:
+        err(422, str(e))
+    if res.get("ok"):
+        res["he"] = loras.describe(res["item"], res["info"])
+        pid = str(body.get("pid") or "")
+        if pid:
+            projects.mutate(pid, lambda d: d.setdefault("lora_uploads", []).append(res["item"]["id"]),
+                            f"LoRA הועלה: {res['item']['name']}", "user")
+    return res
+
+
 @app.post("/api/projects/{pid}/upload")
 async def upload(pid: str, file: UploadFile = File(...), role: str = Form("auto")):
     projects.get(pid)
     name = security.sanitize_filename(file.filename or "file")
     ext = os.path.splitext(name)[1].lower()
+    if ext == ".safetensors":
+        return {"lora": await _lora_upload(file, pid=pid)}
     kind = security.kind_for_ext(ext)
     if not kind:
         err(415, f"סוג קובץ לא נתמך: {ext or 'ללא סיומת'}")
@@ -745,6 +834,18 @@ async def upload(pid: str, file: UploadFile = File(...), role: str = Form("auto"
     aid = created.get("id")
     security.audit("user", "upload", name, {"bytes": total, "kind": kind})
     return {"asset_id": aid, "kind": kind, "meta": meta, "project": doc}
+
+
+@app.post("/api/connections/h3/autodetect")
+def h3_autodetect():
+    """Fill the H3 settings from the mlx-serve binary and the model pack found in their usual places."""
+    found = h3_adapter.discover()
+    missing = [k for k, v in found.items() if not v]
+    if missing:
+        return {"ok": False, "found": found, "error": "לא נמצאו: " + ", ".join(missing)}
+    config.save_settings({"h3": found})
+    security.audit("user", "settings.update", "h3", {"autodetect": True})
+    return {"found": found, **h3_adapter.test_connection()}
 
 
 @app.post("/api/connections/ltx/autodetect")
@@ -975,15 +1076,17 @@ def shot_action(pid: str, sid: str, body: ShotAction):
         if eng == "auto":
             eng = orchestrator._pick_engine(doc)[0]
         if eng not in pipeline.ENGINES:
-            err(400, "בחר מנוע: demo / footage / comfyui / ltx / mlx")
+            err(400, "בחר מנוע: demo / footage / comfyui / ltx / h3 / mlx")
         if eng == "comfyui" and not (comfy.test_connection()["ok"] or comfylaunch.can_launch()):
             err(503, "ComfyUI לא זמין")
         if eng == "ltx" and not ltx_adapter.test_connection()["ok"]:
             err(503, "LTX לא מחובר")
+        if eng == "h3" and not h3_adapter.test_connection()["ok"]:
+            err(503, "MiniMax H3 לא מחובר")
         jid = jobs.enqueue(pid, "render_take", f"טייק {sid} ({eng})",
                            {"shot_id": sid, "engine": eng, "seed": body.seed, "workflow_id": doc.get("workflow_id"),
                             **{k: v for k, v in body.params.items() if k in ("fail_times",)}},
-                           heavy=eng in ("comfyui", "mlx", "ltx", "demo"))
+                           heavy=eng in ("comfyui", "mlx", "ltx", "h3", "demo"))
         return {"job_id": jid}
     if a == "alternatives":
         def mut(d):
@@ -995,7 +1098,7 @@ def shot_action(pid: str, sid: str, body: ShotAction):
             s.setdefault("alternatives", []).append({"created": db.now(), "variants": alts[: max(2, body.count + 1)]})
         return projects.mutate(pid, mut, f"חלופות ל־{sid}", "user")
     if a == "ab_test":
-        if body.engine not in ("comfyui", "mlx", "ltx"):
+        if body.engine not in ("comfyui", "mlx", "ltx", "h3"):
             err(400, "מבחן A/B אפשרי רק עם מנוע רנדר אמיתי שתומך ב־Seed קבוע (ComfyUI ממופה, LTX או MLX)")
         seed = body.seed or 1234
         var = body.ab_variable or "prompt_variant"

@@ -307,6 +307,39 @@ export default function Connections() {
           <p className="muted">זיכרון: המודל תופס כ־32GB. אל תריץ במקביל ל־Turbo MLX או לרנדר כבד ב־ComfyUI.</p>
         </div>
         <div className="panel">
+          <h3>MiniMax H3 (וידאו עם סאונד, MLX-Serve)</h3>
+          <p className="muted">
+            מנוע וידאו מקומי של MiniMax H3 דרך MLX-Serve. וידאו וסאונד נוצרים יחד, מתמונת פתיחה או מטקסט, עם LoRA
+            שנועד ל־H3. השרת רץ רק במחשב הזה (127.0.0.1) והאולפן מפעיל אותו לבד כשצריך.
+          </p>
+          <table>
+            <tbody>
+              <tr><td>שרת</td><td className="mono ltr">{s.h3?.url || "—"}</td></tr>
+              <tr><td>mlx-serve</td><td className="mono ltr">{s.h3?.command || "—"}</td></tr>
+              <tr><td>מודל</td><td className="mono ltr">{s.h3?.model_dir || "—"}</td></tr>
+            </tbody>
+          </table>
+          <div className="row">
+            <button onClick={async () => {
+              const r: any = await api.post("/api/connections/h3/autodetect");
+              setTests({ ...tests, h3: r });
+              setS(await api.get("/api/settings"));
+            }}>חבר אוטומטית</button>
+            <label><input type="checkbox" checked={s.h3?.turbo !== false} onChange={(e) => save({ h3: { turbo: e.target.checked, steps: e.target.checked ? 8 : 30 } })} /> Turbo (8 צעדים, מהיר פי 3–4)</label>
+            <label><input type="checkbox" checked={s.h3?.autostart !== false} onChange={(e) => save({ h3: { autostart: e.target.checked } })} /> להפעיל את השרת אוטומטית</label>
+            <label>גודל{" "}
+              <select aria-label="גודל H3" value={String(s.h3?.max_pixels || 522240)} onChange={(e) => save({ h3: { max_pixels: Number(e.target.value) } })}>
+                <option value="262144">קטן ומהיר (~512p)</option>
+                <option value="522240">רגיל (960×544)</option>
+                <option value="1032192">גבוה (1344×768, איטי מאוד)</option>
+              </select>
+            </label>
+          </div>
+          <button onClick={() => test("h3")}>בדיקת חיבור (לא מרנדר)</button>{" "}
+          {tests.h3 && <span>{tests.h3.ok ? "✓ " + tests.h3.note_he + (tests.h3.turbo ? " · Turbo זמין" : "") : tests.h3.error}</span>}
+          <p className="muted">זיכרון: כ־26GB בזמן רינדור. האולפן משחרר אותו לפני מודל כבד אחר. רישיון המודל: MiniMax H3.</p>
+        </div>
+        <div className="panel">
           <h3>מודל שיחה מקומי</h3>
           {chk.llm.length === 0 && <Blocker title="לא נמצא שרת מודל מקומי">נבדקו Ollama (11434) ו־LM Studio (1234). בלי מודל — האולפן עובד במצב ידני/תבניות ומסמן זאת.</Blocker>}
           {chk.llm.map((l: any) => (

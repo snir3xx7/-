@@ -1,5 +1,5 @@
 import React, { useState } from "react";
-import { api, dataUrl, fmt, when } from "../api";
+import { api, dataUrl, fmt, verdictHe, when } from "../api";
 import { ProduceDialog } from "../Chat";
 import type { TabProps } from "../pages/Project";
 import { Badge, Empty, run, usePoll } from "../ui";
@@ -16,7 +16,7 @@ export function Approvals({ pid, onDone }: { pid?: string; onDone?: () => void }
           <b>{a.title}</b>
           <div>{a.detail}</div>
           {a.payload?.preview && <video src={dataUrl(a.payload.preview)} controls style={{ maxHeight: 300 }} />}
-          {a.payload?.test?.take_id && <div className="muted">טייק מבחן: {a.payload.test.take_id} · {a.payload.test.seconds} ש׳ רנדר · בקרה: {a.payload.test.verdict}</div>}
+          {a.payload?.test?.take_id && <div className="muted">טייק מבחן: {a.payload.test.take_id} · {a.payload.test.seconds} ש׳ רנדר · בקרה: {verdictHe(a.payload.test.verdict)}</div>}
           <div className="row">
             <button className="primary" onClick={async () => { await run(api.post(`/api/approvals/${a.id}/decide`, { approve: true }), "אושר"); reload(); onDone?.(); }}>{a.kind === "missing_take" ? "אשר ידנית את הטייקים האלה" : "אשר"}</button>
             <button className="danger" onClick={async () => { await run(api.post(`/api/approvals/${a.id}/decide`, { approve: false }), "נדחה"); reload(); onDone?.(); }}>{a.kind === "missing_take" ? "דחה ועצור" : "דחה"}</button>
@@ -143,7 +143,7 @@ export function ProductionTab({ pid, doc, reload }: TabProps) {
       {pr.test && (
         <div className="panel">
           <h3>טייק מבחן</h3>
-          <div>זמן רנדר: {pr.test.seconds} ש׳ · גודל: {(pr.test.bytes / 1e6).toFixed(1)}MB · בקרה: {pr.test.verdict}</div>
+          <div>זמן רנדר: {pr.test.seconds} ש׳ · גודל: {(pr.test.bytes / 1e6).toFixed(1)}MB · בקרה: {verdictHe(pr.test.verdict)}</div>
         </div>
       )}
       {d && (

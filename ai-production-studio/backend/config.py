@@ -46,6 +46,9 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
     "mlx": {"python": "", "command": "", "model": "", "label": "", "steps": 9},
     "ltx": {"command": "", "model": "", "gemma": "", "mode": "distilled", "low_ram": False,
             "max_pixels": 393216, "timeout_s": 3600, "ic_lora": "", "guide_strength": 0.9},
+    # MiniMax H3 (video + sound) through the user's own MLX-Serve, only on this computer
+    "h3": {"url": "http://127.0.0.1:11234", "command": "", "model_dir": "", "model": "", "turbo": True, "steps": 8,
+           "max_pixels": 522240, "timeout_s": 5400, "autostart": True},
     "tools": {"ffmpeg": "", "ffprobe": ""},
     # transcription for talking shorts: an already-installed Python with faster-whisper / mlx-whisper + a model on disk
     "speech": {"python": "", "engine": "", "model": "", "label": "", "language": "he"},

@@ -71,7 +71,7 @@ def sanitize_filename(name: str) -> str:
     if not dot:
         stem, ext = name, ""
     stem = SAFE_NAME.sub("_", stem).strip(" .") or "file"
-    ext = re.sub(r"[^A-Za-z0-9]", "", ext)[:8]
+    ext = re.sub(r"[^A-Za-z0-9]", "", ext)[:12]
     stem = stem[:80]
     return f"{stem}.{ext}" if ext else stem
 

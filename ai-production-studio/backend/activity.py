@@ -104,6 +104,14 @@ def timeline(pid: str) -> Dict[str, Any]:
             continue
         if not j.get("started"):
             continue
+        tw = (j.get("result") or {}).get("turn_wait") or {}
+        if tw.get("start"):
+            # the job waited for its turn while the user's AI studio rendered (memory): shown, not counted as work
+            items.append({"id": j["id"] + ":turn", "lane": lane, "title": "ממתין שהסטודיו AI יסיים"
+                          + (f" ({tw['what']})" if tw.get("what") else ""), "kind": "turn_wait",
+                          "status": "waiting" if not tw.get("end") and st == "running" else "done",
+                          "start": tw["start"], "end": tw.get("end") or (None if st == "running" else j.get("finished")),
+                          "error": "", "shot": (j.get("params") or {}).get("shot_id"), "attempt": j.get("attempts")})
         items.append({"id": j["id"], "lane": lane, "title": j.get("title") or j["type"], "kind": "job",
                       "status": st, "start": j["started"], "end": j.get("finished"),
                       "error": (j.get("error") or "")[:200], "shot": (j.get("params") or {}).get("shot_id"),
@@ -119,6 +127,9 @@ def timeline(pid: str) -> Dict[str, Any]:
     starts = [i["start"] for i in items if i.get("start")] + [s["start"] for s in stages]
     t0 = min(starts) if starts else now
     prog = progress(doc, now) if prod.get("steps") else {"percent": 0, "state": "none"}
+    turn = next((i for i in items if i["kind"] == "turn_wait" and i["status"] == "waiting"), None)
+    if turn and prog.get("state") == "running":
+        prog = {**prog, "turn_wait": {"since": turn["start"], "title": turn["title"]}}
     t1 = max([now] + [i["end"] or now for i in items])
     if prog.get("state") == "done":
         t1 = max([i["end"] or t0 for i in items] + [s["end"] or t0 for s in stages] + [t0 + 1])

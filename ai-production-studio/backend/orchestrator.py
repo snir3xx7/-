@@ -1142,6 +1142,10 @@ def _pick_engine(doc: Dict[str, Any]) -> Tuple[str, str]:
     if ltx_adapter.test_connection().get("ok"):
         return "ltx", ""
     reasons.append("LTX לא מחובר")
+    from . import h3_adapter
+    if h3_adapter.test_connection().get("ok"):
+        return "h3", ""
+    reasons.append("MiniMax H3 לא מחובר")
     if mlx_adapter.test_connection().get("ok"):
         return "mlx", ""
     reasons.append("MLX לא מחובר")
@@ -1174,6 +1178,14 @@ def _auto_produce(pid: str, doc: Dict[str, Any], text: str, req: Dict[str, Any],
     if re.search(r"מהחומר שהעליתי|מהסרטונים שלי|מהסרטונים שהעליתי|מהווידאו שלי", text) and any(
             a["type"] == "video" and a.get("origin") == "upload" for a in doc["assets"]):
         engine = "footage"
+    elif re.search(r"(?:^|[\s(])(?:H3|h3|מינימקס|MiniMax|minimax)(?:$|[\s.,)])", text):
+        from . import h3_adapter   # "עם H3": this production with MiniMax H3, when it is set up
+        t3 = h3_adapter.test_connection()
+        if t3.get("ok"):
+            engine = "h3"
+        else:
+            why_not = "ביקשת MiniMax H3, אבל הוא לא מחובר: " + t3.get("error", "")
+            engine = "" if engine == "auto" else engine
     elif engine == "auto":
         engine, why_not = _pick_engine(doc)
     if engine not in pipeline.ENGINES or (engine == "footage" and st.get("video_engine") == "footage"):
@@ -1183,6 +1195,7 @@ def _auto_produce(pid: str, doc: Dict[str, Any], text: str, req: Dict[str, Any],
         return ((why_not + "\n\n" if why_not else "") +
                 "כדי להפיק מאפס צריך מנוע שיוצר את התמונה. בחר אחד כאן, או הגדר אותו פעם אחת בהגדרות ← ״אוטומציה מלאה״.")
     idea = re.sub(r"^(?:תפיק|הפק|תייצר|צור|תיצור)\s+(?:לי\s+)?(?:מאפס\s+)?", "", text).strip()
+    idea = re.sub(r"\s*(?:עם|ב־|ב-)\s*(?:H3|h3|MiniMax H3|מינימקס)\b", "", idea).strip()
     idea = re.sub(r"\s*(?:עם כתוביות מילה־מילה|בסגנון של סרטון ההשראה|במצב טיוטה|עם סקיצה לאישור)", "", idea).strip()
     idea = loras.OFF_RE.sub("", idea).strip()
     lora_choice = loras.choose_for_production(doc, text, llm.status().get("available", False))

@@ -1,0 +1,67 @@
+"""A stand-in for MLX-Serve's video API (tests only): answers /health, /v1/models and /v1/video/generations
+with a few grey frames and a short tone, the same JSON shape as the real server. Saves each request body.
+
+Run as a server:  python mock_h3.py PORT LOGFILE
+"""
+import base64
+import json
+import math
+import struct
+import sys
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+MODEL = "ddalcu/MiniMax-H3-FL2VA-MLX-Serve-4bit"
+
+
+def make_handler(log_path):
+    class H(BaseHTTPRequestHandler):
+        def log_message(self, *a):
+            pass
+
+        def _send(self, code, obj):
+            b = json.dumps(obj).encode()
+            self.send_response(code)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(b)))
+            self.end_headers()
+            self.wfile.write(b)
+
+        def do_GET(self):
+            if self.path == "/health":
+                return self._send(200, {"status": "ok"})
+            if self.path == "/v1/models":
+                return self._send(200, {"data": [{"id": "some-chat-model"}, {"id": MODEL}]})
+            self._send(404, {"error": "not found"})
+
+        def do_POST(self):
+            body = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)) or b"{}")
+            with open(log_path, "a") as f:
+                f.write(json.dumps({"path": self.path, "body": body}) + "\n")
+            if self.path == "/v1/unload-model":
+                return self._send(200, {"ok": True})
+            if self.path != "/v1/video/generations":
+                return self._send(404, {"error": "not found"})
+            if "lora_path" in body:
+                return self._send(400, {"error": {"message": "use lora_paths"}})
+            w, h, n = 64, 32, 9   # a small answer whatever was asked
+            frames = bytearray()
+            for i in range(n):
+                frames += bytes([min(255, 40 + i * 20)]) * (w * h * 3)
+            sr, secs = 32000, n / 24
+            pcm = b"".join(struct.pack("<hh", int(8000 * math.sin(2 * math.pi * 440 * k / sr)),
+                                       int(8000 * math.sin(2 * math.pi * 440 * k / sr)))
+                           for k in range(int(sr * secs)))
+            self._send(200, {"frames": n, "height": h, "width": w, "fps": 24, "format": "rgb8",
+                             "data": base64.b64encode(bytes(frames)).decode(), "audio_sample_rate": sr,
+                             "audio_channels": 2, "audio_format": "pcm_s16le",
+                             "audio_data": base64.b64encode(pcm).decode()})
+    return H
+
+
+def serve(port, log_path):
+    srv = ThreadingHTTPServer(("127.0.0.1", port), make_handler(log_path))
+    return srv
+
+
+if __name__ == "__main__":
+    serve(int(sys.argv[1]), sys.argv[2]).serve_forever()

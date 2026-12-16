@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from "react";
-import { api, dataUrl } from "../api";
+import { api, dataUrl, verdictHe } from "../api";
 import type { TabProps } from "../pages/Project";
 import { Empty, Select, run, usePoll } from "../ui";
 
@@ -111,7 +111,7 @@ export default function TalkingTab({ pid, doc, reload }: TabProps) {
                   <tr key={i}>
                     <td>{c.name}</td>
                     {exp.verification.rounds.map((r: any) => (
-                      <td key={r.round}><span className={`badge b-${r.checks[i]?.status}`}>{r.checks[i]?.status}</span> {r.checks[i]?.detail}</td>
+                      <td key={r.round}><span className={`badge b-${r.checks[i]?.status}`}>{verdictHe(r.checks[i]?.status)}</span> {r.checks[i]?.detail}</td>
                     ))}
                   </tr>
                 ))}
@@ -121,7 +121,7 @@ export default function TalkingTab({ pid, doc, reload }: TabProps) {
           {rep.removed?.length > 0 && (
             <>
               <h4>מה הוצא ולמה</h4>
-              <ul>{rep.removed.map((x: any, i: number) => <li key={i}>״{x.text}״ ({x.start.toFixed(1)}–{x.end.toFixed(1)}) — {x.why}</li>)}</ul>
+              <ul>{rep.removed.map((x: any, i: number) => <li key={i}>״{x.text}״ (<span dir="ltr">{x.start.toFixed(1)}–{x.end.toFixed(1)}</span>) — {x.why}</li>)}</ul>
             </>
           )}
           {(rep.notes || []).map((n: string, i: number) => <div key={i} className="note">{n}</div>)}

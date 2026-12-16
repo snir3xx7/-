@@ -40,7 +40,7 @@ def busy(who: str = OTHER) -> Optional[Dict[str, Any]]:
 
 
 def wait_turn(log: Callable[[str], None], cancelled: Callable[[], bool], step: float = 10.0,
-              max_wait: float = MAX_WAIT) -> float:
+              max_wait: float = MAX_WAIT, on_wait: Optional[Callable[[Dict[str, Any]], None]] = None) -> float:
     """Wait while the AI studio renders. Returns the seconds waited."""
     t0 = time.time()
     said = False
@@ -53,6 +53,8 @@ def wait_turn(log: Callable[[str], None], cancelled: Callable[[], bool], step: f
         if not said:
             log("⏳ הסטודיו AI מרנדר עכשיו (" + str(b.get("what") or "יצירה") + ") — ממתין שיסיים כדי לא למלא את הזיכרון")
             said = True
+            if on_wait:
+                on_wait(b)
         time.sleep(step)
 
 

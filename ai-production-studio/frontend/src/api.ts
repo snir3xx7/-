@@ -52,6 +52,7 @@ export const ORIGIN_HE: Record<string, string> = {
   comfyui: "נוצר במודל (ComfyUI)",
   "mlx-still": "סטיל ממודל MLX",
   ltx: "נוצר במודל (LTX-2.3)",
+  h3: "נוצר במודל (MiniMax H3)",
   upload: "חומר שהועלה",
   still: "סטיל",
 };
@@ -78,7 +79,13 @@ export const STATUS_HE: Record<string, string> = {
   done: "הושלם",
   superseded: "הוחלף",
   info: "לידיעה",
+  pass: "עבר",
+  warn: "אזהרה",
+  fail: "נכשל",
+  skipped: "דולג",
 };
+// a verdict word from the checks ("pass" / "warn" / "fail") in Hebrew
+export const verdictHe = (v?: string | null) => (v ? STATUS_HE[v] || v : "—");
 
 export const fmt = (t?: number | null) => (t == null ? "—" : `${Number(t).toFixed(2)}`);
 export const when = (ts?: number | null) => (ts ? new Date(ts * 1000).toLocaleString("he-IL") : "—");

@@ -16,6 +16,7 @@ model family, through its own documented options:
 import json
 import os
 import re
+import shutil
 import subprocess
 import threading
 from pathlib import Path
@@ -24,11 +25,12 @@ from typing import Any, Dict, List, Optional, Tuple
 from . import config, db, security
 
 FAMILIES: Dict[str, str] = {"flux1": "FLUX.1", "flux2": "FLUX.2", "zimage": "Z-Image", "qwen": "Qwen-Image",
-                            "sdxl": "SDXL / SD", "wan": "Wan 2.x", "ltx": "LTX-2.3"}
+                            "sdxl": "SDXL / SD", "wan": "Wan 2.x", "ltx": "LTX-2.3",
+                            "h3": "MiniMax H3"}
 # order matters: the more specific names first
 _FAMILY_WORDS: List[Tuple[str, Tuple[str, ...]]] = [
     ("flux2", ("flux.2", "flux2", "flux-2", "flux_2")), ("zimage", ("z-image", "zimage", "z_image")),
-    ("qwen", ("qwen",)), ("ltx", ("ltx",)), ("wan", ("wan2", "wan_2", "wan-2", "wan")),
+    ("h3", ("minimax", "_h3", "-h3", "h3_", "h3-", " h3")), ("qwen", ("qwen",)), ("ltx", ("ltx",)), ("wan", ("wan2", "wan_2", "wan-2", "wan")),
     ("flux1", ("flux",)), ("sdxl", ("sdxl", "sd_xl", "sd1.5", "sd15", "pony", "illustrious")),
 ]
 MAX_PER_SHOT = 3
@@ -75,8 +77,14 @@ def comfy_lora_dir() -> Optional[Path]:
     return p if p and p.is_dir() else None
 
 
+def uploads_dir() -> Path:
+    return config.DATA_DIR / "loras"
+
+
 def roots() -> List[Path]:
     out: List[Path] = []
+    if uploads_dir().is_dir():
+        out.append(uploads_dir())
     c = comfy_lora_dir()
     if c:
         out.append(c)
@@ -245,8 +253,17 @@ def pick(text: str, llm_ok: bool = False) -> List[Dict[str, Any]]:
 
 
 def choose_for_production(doc: Dict[str, Any], text: str, llm_ok: bool) -> Dict[str, Any]:
+    """What the request's words call, plus every LoRA the user uploaded into this project (that is why they
+    uploaded it). Each engine later takes only those made for its own model."""
     off = bool(OFF_RE.search(text or ""))
-    return {"auto": not off, "chosen": [] if off else pick(text, llm_ok)}
+    if off:
+        return {"auto": False, "chosen": []}
+    chosen = pick(text, llm_ok)
+    by = {x["id"]: x for x in library() if x.get("enabled", True)}
+    for lid in doc.get("lora_uploads") or []:
+        if lid in by and all(c["id"] != lid for c in chosen):
+            chosen.append({"id": lid, "name": by[lid]["name"], "why": "העלית את הקובץ לפרויקט"})
+    return {"auto": True, "chosen": chosen}
 
 
 def for_shot(doc: Dict[str, Any], shot_text: str, family: str) -> List[Dict[str, Any]]:
@@ -340,6 +357,156 @@ def ltx_supports(cmd: str) -> bool:
         except Exception:  # noqa: BLE001
             _ltx_help[cmd] = False
     return _ltx_help[cmd]
+
+
+# ---------------------------------------------------------------- an uploaded file: what model it is for
+
+COMFY_FAMILIES = {"flux1", "flux2", "zimage", "qwen", "sdxl", "wan"}   # used through ComfyUI workflows
+UPLOAD_SUBDIR = "studio-uploads"
+MAX_UPLOAD = 3 * 1024 ** 3
+DEFAULT_STRENGTH = {"flux1": 0.9, "flux2": 0.9, "zimage": 0.9, "qwen": 0.9, "sdxl": 0.8, "wan": 0.8, "ltx": 0.8,
+                    "h3": 0.8}
+# typical layer names of each model family inside a LoRA file (checked in this order)
+_KEY_HINTS: List[Tuple[str, Tuple[str, ...]]] = [
+    ("ltx", ("audio_attn", "audio_ff", "audio_to_video", "video_to_audio")),
+    ("qwen", ("img_mlp", "txt_mlp", "img_mod", "txt_mod")),
+    ("zimage", ("noise_refiner", "context_refiner")),
+    ("flux1", ("double_blocks", "single_blocks", "single_transformer_blocks")),
+    ("wan", ("cross_attn.k_img", "self_attn.q", "cross_attn.q", "blocks.0.ffn")),
+    ("sdxl", ("input_blocks", "down_blocks", "lora_unet_", "lora_te")),
+]
+_GENERIC_TAGS = {"1girl", "1boy", "solo", "woman", "man", "girl", "boy", "person", "looking at viewer", "realistic",
+                 "photo", "simple background", "white background", "smile", "upper body", "portrait"}
+_NAME_NOISE = re.compile(r"^(?:v?\d+(?:\.\d+)*|lora|lyco|locon|safetensors|rank\d+|r\d+|e\d+|ep\d+|step\d+|"
+                         r"fp16|bf16|fp8|final|model|i2v|t2v|14b|5b|1\.3b|dev|schnell|xl)$", re.I)
+
+
+def read_header(path: Path) -> Tuple[Dict[str, Any], List[str]]:
+    """The safetensors header only (metadata + tensor names); the weights are never read or run."""
+    with open(path, "rb") as f:
+        head = f.read(8)
+        if len(head) != 8:
+            raise LoraError("הקובץ קצר מדי — לא קובץ ‎.safetensors‎")
+        n = int.from_bytes(head, "little")
+        if n <= 1 or n > 64 * 1024 * 1024:
+            raise LoraError("זה לא נראה כמו קובץ ‎.safetensors‎ תקין")
+        try:
+            h = json.loads(f.read(n).decode("utf-8"))
+        except (ValueError, UnicodeDecodeError):
+            raise LoraError("כותרת הקובץ לא נקראה — לא קובץ ‎.safetensors‎ תקין")
+    if not isinstance(h, dict):
+        raise LoraError("כותרת הקובץ לא תקינה")
+    meta = h.pop("__metadata__", None) or {}
+    return ({str(k): str(v)[:20000] for k, v in meta.items()} if isinstance(meta, dict) else {}), list(h.keys())
+
+
+def _top_tag(meta: Dict[str, Any]) -> str:
+    try:
+        freq = json.loads(meta.get("ss_tag_frequency") or "{}")
+    except ValueError:
+        return ""
+    counts: Dict[str, int] = {}
+    for tags in (freq.values() if isinstance(freq, dict) else []):
+        for t, c in (tags.items() if isinstance(tags, dict) else []):
+            t = str(t).strip()
+            if t and t.lower() not in _GENERIC_TAGS:
+                counts[t] = counts.get(t, 0) + int(c or 0)
+    return max(counts, key=counts.get) if counts else ""
+
+
+def inspect(path: Path, filename: str = "") -> Dict[str, Any]:
+    """Which model the LoRA was made for, its trigger word, calling words and a strength, from the file itself:
+    the training metadata first, then the layer names, then the file name. Nothing in the file is executed."""
+    meta, keys = read_header(path)
+    lora_like = any(("lora" in k.lower() or "alpha" in k.lower() or ".down" in k or "_down" in k) for k in keys[:4000])
+    if not lora_like:
+        raise LoraError("בקובץ אין שכבות LoRA — אולי זה מודל שלם ולא LoRA")
+    fam, why = "", ""
+    arch = " ".join(meta.get(k, "") for k in ("modelspec.architecture", "ss_base_model_version", "ss_sd_model_name",
+                                               "modelspec.title", "base_model", "ss_base_model"))
+    arch_l = arch.lower()
+    if arch.strip():
+        fam = family_of(arch) or ("sdxl" if re.search(r"stable-diffusion|sd_v1|sd_v2|\bsd1|\bsd2", arch_l) else "")
+        why = "לפי נתוני האימון שבקובץ" if fam else ""
+    if not fam:
+        ks = " ".join(keys[:6000])
+        fam = next((f for f, hints in _KEY_HINTS if any(h in ks for h in hints)), "")
+        if fam == "flux1" and "flux2" in (filename or "").lower().replace(".", "").replace("-", "").replace("_", ""):
+            fam = "flux2"
+        why = "לפי מבנה השכבות בקובץ" if fam else ""
+        by_name = family_of(filename)
+        if by_name and by_name != fam and (not fam or fam in ("sdxl", "wan")):
+            fam, why = by_name, "לפי שם הקובץ"
+    if not fam:
+        fam = family_of(filename)
+        why = "לפי שם הקובץ" if fam else ""
+    trig = (meta.get("modelspec.trigger_phrase") or meta.get("trigger_word") or meta.get("ss_trigger") or "").strip()
+    if not trig:
+        trig = _top_tag(meta)
+    trig = re.sub(r"[<>{}\\]", "", trig)[:120]
+    stem = Path(filename or path.name).stem
+    words = [w for w in re.split(r"[\s_\-.()\[\]]+", stem) if w and not _NAME_NOISE.match(w)
+             and family_of(w) == "" and len(w) > 1]
+    title = (meta.get("modelspec.title") or meta.get("ss_output_name") or "").strip()
+    name = (title or " ".join(words) or stem)[:80]
+    keywords = list(dict.fromkeys([w.lower() for w in words] + ([trig] if trig and len(trig) < 40 else [])))[:12]
+    return {"family": fam, "family_why": why, "family_label": FAMILIES.get(fam, ""), "trigger": trig,
+            "keywords": keywords, "name": name, "strength": DEFAULT_STRENGTH.get(fam, 0.8),
+            "rank": meta.get("ss_network_dim") or "", "trained_on": meta.get("ss_num_train_images") or ""}
+
+
+def target_dir(family: str) -> Path:
+    """Where an uploaded LoRA lives: ComfyUI can only use files inside its own loras folder, so LoRAs of the
+    models it runs go to a separate sub-folder there (new files only, nothing is overwritten); the others
+    (LTX, H3: given by full path) stay in the studio's folder."""
+    c = comfy_lora_dir()
+    if family in COMFY_FAMILIES and c:
+        return c / UPLOAD_SUBDIR
+    return uploads_dir()
+
+
+def place_upload(tmp: Path, filename: str, extra_words: Any = None, name: str = "", family: str = "") -> Dict[str, Any]:
+    """An uploaded file (already on disk at `tmp`): check it, find its model, move it to where that model's
+    engine can use it, and add it to the library with its trigger word and calling words."""
+    info = inspect(tmp, filename)
+    fam = family if family in FAMILIES else info["family"]
+    if not fam:
+        return {"ok": False, "needs_family": True, "info": info, "tmp": tmp.name,
+                "he": "לא הצלחתי לזהות לאיזה מודל ה־LoRA נועד. בחר מודל, והוא יתווסף."}
+    d = target_dir(fam)
+    d.mkdir(parents=True, exist_ok=True)
+    stem = re.sub(r"[^\w.\-]+", "_", Path(filename).stem)[:80] or "lora"
+    dst = d / f"{stem}.safetensors"
+    i = 1
+    while dst.exists():
+        dst = d / f"{stem}-{i}.safetensors"
+        i += 1
+    shutil.move(str(tmp), str(dst))
+    words = info["keywords"]
+    if extra_words:
+        more = re.split(r"[,،\n]", extra_words) if isinstance(extra_words, str) else list(extra_words)
+        words = list(dict.fromkeys([w.strip() for w in more if w and w.strip()] + words))
+    try:
+        rec = add({"path": str(dst), "family": fam, "name": name or info["name"], "keywords": words,
+                   "trigger": info["trigger"], "strength": info["strength"],
+                   "note": f"הועלה לאולפן. זוהה כ־{FAMILIES[fam]} {info['family_why'] if not family else '(בחירה שלך)'}".strip()})
+    except LoraError:
+        dst.unlink(missing_ok=True)
+        raise
+    security.audit("user", "lora.upload", rec["name"], {"family": fam, "dir": str(d), "why": info["family_why"]})
+    return {"ok": True, "item": rec, "info": info, "where": str(dst)}
+
+
+def describe(rec: Dict[str, Any], info: Dict[str, Any]) -> str:
+    s = f"הוספתי את ה־LoRA ״{rec['name']}״ לספרייה. הוא נועד ל־{FAMILIES.get(rec['family'], rec['family'])}"
+    s += f" ({info.get('family_why')})" if info.get("family_why") else ""
+    s += f", חוזק {rec['strength']}"
+    if rec.get("trigger"):
+        s += f", ומילת ההפעלה ״{rec['trigger']}״ תתווסף לפרומפט לבד"
+    s += ". הוא יופעל בהפקות במנוע של המודל הזה"
+    if rec.get("keywords"):
+        s += " כשתכתוב אחת מהמילים: " + ", ".join(rec["keywords"][:6])
+    return s + "."
 
 
 def status() -> Dict[str, Any]:

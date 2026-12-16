@@ -1205,6 +1205,27 @@ class StudioTests(unittest.TestCase):
         c.post(f"/api/loras/{a['id']}/remove")
         self.assertTrue(f.exists())
         c.patch("/api/settings", {"allowed_folders": []})
+        # uploading a LoRA into the project: model found from the file, trigger filled, used in the production
+        from tests.test_units import _fake_lora
+        up = Path(tempfile.mkdtemp()) / "MiniMax-H3_neon_city.safetensors"
+        _fake_lora(up, ["blocks.0.attn.qkv.lora_A.weight"], {"modelspec.trigger_phrase": "neon city glow"})
+        pid3 = c.post("/api/projects", {"name": "לורה שהועלתה"})["id"]
+        r = c.upload(pid3, str(up))["lora"]
+        self.assertTrue(r["ok"], r)
+        self.assertEqual((r["item"]["family"], r["item"]["trigger"]), ("h3", "neon city glow"))
+        self.assertIn("MiniMax H3", r["he"])
+        self.assertTrue(Path(r["where"]).is_file())
+        bad = up.with_name("evil.ckpt")
+        bad.write_bytes(b"x" * 32)
+        c.upload(pid3, str(bad), expect=415)                     # pickle formats can run code: refused
+        c.upload(pid3, str(up), name="x.pt", expect=415)
+        self.assertIn(r["item"]["id"], c.get(f"/api/projects/{pid3}")["lora_uploads"])
+        c.patch(f"/api/projects/{pid3}", {"section": "brief", "value": {"resolution": "320x180"}})
+        c.post(f"/api/projects/{pid3}/chat", {"text": "תפיק לי מאפס 6 שניות על עיר בלילה"})
+        doc3 = c.get(f"/api/projects/{pid3}")
+        self.assertIn(r["item"]["id"], [x["id"] for x in doc3["loras"]["chosen"]])
+        c.post(f"/api/projects/{pid3}/produce/cancel")
+        c.post(f"/api/loras/{r['item']['id']}/remove")
         note("lora", True, "library + auto choice")
 
     def test_23_sketch_approval_and_guide_video(self):

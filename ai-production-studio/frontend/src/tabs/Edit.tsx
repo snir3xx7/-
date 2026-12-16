@@ -154,12 +154,11 @@ export default function EditTab({ pid, doc, reload }: TabProps) {
           </div>
         )}
       </div>
-      <div className="grid2">
-        <div className="panel">
+      {!clip && <div className="muted small-t" style={{ margin: "4px 0 8px" }}>💡 לחיצה על קליפ בציר הזמן פותחת אותו לעריכה.</div>}
+      <div className={clip ? "grid2" : ""}>
+        {clip && <div className="panel">
           <h3>קליפ נבחר</h3>
-          {!clip ? (
-            <div className="muted">לחץ על קליפ בציר הזמן.</div>
-          ) : (
+          {!clip ? null : (
             <div className="col">
               <div className="row">
                 <b>{clip.shot_id}</b>
@@ -212,10 +211,10 @@ export default function EditTab({ pid, doc, reload }: TabProps) {
                     updClip({ take_id: v, asset_id: t.asset_id, origin: t.origin }, `החלפת טייק ${clip.shot_id}`);
                   }} />
               </div>
-              {assets[clip.asset_id]?.type === "video" && <video src={fileUrl(pid, assets[clip.asset_id].path) + `#t=${clip.in},${clip.in + clip.dur}`} controls preload="metadata" />}
+              {assets[clip.asset_id]?.type === "video" && <video src={fileUrl(pid, assets[clip.asset_id].path) + `#t=${clip.in},${clip.in + clip.dur}`} controls preload="metadata" style={{ maxHeight: 260, width: "auto", maxWidth: "100%" }} />}
             </div>
           )}
-        </div>
+        </div>}
         <div className="panel">
           <h3>מיקס</h3>
           {tl.audio.length === 0 && <div className="muted">אין אודיו. העלה שיר/קריינות (בחר סוג בהעלאה).</div>}
@@ -240,7 +239,7 @@ export default function EditTab({ pid, doc, reload }: TabProps) {
           </label>
           {(tl.text || []).map((t: any, i: number) => (
             <div key={i} className="row">
-              {fmt(t.start)}–{fmt(t.end)}: {t.text} {t.kind === "title" ? "(כותרת)" : ""} {t.burn ? "· צרוב" : "· קובץ כתוביות בלבד"}
+              <span dir="ltr">{fmt(t.start)}–{fmt(t.end)}</span>: {t.text} {t.kind === "title" ? "(כותרת)" : ""} {t.burn ? "· צרוב" : "· קובץ כתוביות בלבד"}
               <button className="small" onClick={() => save({ ...tl, text: tl.text.filter((_: any, k: number) => k !== i) }, "הסרת טקסט")}>הסר</button>
             </div>
           ))}
@@ -256,7 +255,7 @@ export default function EditTab({ pid, doc, reload }: TabProps) {
       {preview && (
         <div className="panel">
           <h3>תצוגה קלה אחרונה</h3>
-          <video src={`/api/data/${preview.path}`} controls style={{ maxHeight: 360 }} />
+          <video src={`/api/data/${preview.path}`} controls style={{ maxHeight: 300, width: "auto", maxWidth: "100%", display: "block" }} />
         </div>
       )}
       <div className="panel">

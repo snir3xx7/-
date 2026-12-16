@@ -147,7 +147,7 @@ function AnalysisView({ pid, doc, rep }: any) {
             <tr key={s.n}>
               <td>{s.n}</td>
               <td>
-                <button className="small" onClick={() => jump(s.start)}>▶ {fmt(s.start)}</button>–{fmt(s.end)}
+                <span dir="ltr"><button className="small" onClick={() => jump(s.start)}>▶ {fmt(s.start)}</button>–{fmt(s.end)}</span>
               </td>
               <td><img src={dataUrl(s.thumb)} style={{ width: 120 }} alt={`פריים שוט ${s.n}`} /></td>
               <td>{s.observations.join(" · ")}</td>

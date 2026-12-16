@@ -171,6 +171,10 @@ const AGENT_HE: Record<string, string> = {
   film_editor: "העורך",
 };
 
+// a long file path in a message is shown as its file name (the full path stays in the project's files)
+const shortPaths = (t: string) =>
+  (t || "").replace(/(?:[\w.\-~]+\/){2,}([\w.\-]+\.(?:mp4|mov|m4v|png|jpe?g|webp|wav|mp3|m4a|srt|ass|json|otio|fcpxml|edl|zip))/gi, "$1");
+
 export default function Chat({ pid, onChanged, llm }: { pid: string; onChanged?: () => void; llm?: any }) {
   const [msgs, setMsgs] = useState<any[]>([]);
   const [text, setText] = useState("");
@@ -231,7 +235,9 @@ export default function Chat({ pid, onChanged, llm }: { pid: string; onChanged?:
     <div className="chat panel">
       {!llm?.available && (
         <div className="mode-banner">
-          מצב ידני/תבניות: אין מודל שיחה מקומי. המפיק מבין בקשות מוגדרות, ותוצרים מסומנים ״תבנית״ — לא כתוצר של מודל.
+          <span title="המפיק מבין בקשות מוגדרות, ותוצרים מסומנים ״תבנית״ ולא כתוצר של מודל. אפשר לחבר מודל במסך ״הגדרות״.">
+            מצב ידני: אין מודל שיחה מחובר ⓘ
+          </span>
         </div>
       )}
       <div className="msgs" ref={box} aria-live="polite">
@@ -247,7 +253,7 @@ export default function Chat({ pid, onChanged, llm }: { pid: string; onChanged?:
               {m.meta?.mode === "rules" && m.role !== "user" ? " · כללים/תבניות" : ""}
               {m.meta?.mode === "llm" && m.role !== "user" ? " · מודל מקומי" : ""}
             </div>
-            {m.text}
+            {shortPaths(m.text)}
             {m.meta?.actions?.length > 0 && (
               <div className="row" style={{ marginTop: 6 }}>
                 {m.meta.actions.map((a: any, k: number) => (

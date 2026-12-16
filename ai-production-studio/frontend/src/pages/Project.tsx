@@ -36,6 +36,16 @@ const TABS: [string, string][] = [
   ["versions", "גרסאות"],
 ];
 
+// 18 tabs in 5 groups, in the order the work flows; the group of the open tab is shown with its tabs
+const GROUPS: [string, string, string[]][] = [
+  ["plan", "📝 תכנון", ["brief", "script", "characters", "scenes"]],
+  ["look", "🎨 מראה ושוטים", ["look", "board", "blockout", "prompts", "refs"]],
+  ["media", "🎞 חומרים וסאונד", ["media", "music", "moments", "talking"]],
+  ["make", "🎬 הפקה ועריכה", ["production", "edit", "queue"]],
+  ["out", "📦 מסירה", ["export", "versions"]],
+];
+const TAB_LABEL: Record<string, string> = Object.fromEntries(TABS);
+
 export type TabProps = { pid: string; doc: any; reload: () => void };
 
 // Per project: may planning text go to the cloud brain chosen in Settings? Shown only once the cloud route is on.
@@ -60,7 +70,9 @@ function CloudSwitch({ pid, doc, reload }: { pid: string; doc: any; reload: () =
 
 export default function ProjectPage({ pid: pidParam, tab }: { pid?: string; tab: string }) {
   const pid = pidParam || currentPid();
-  const [showChat, setShowChat] = useState(true);
+  const [showChat, setShowChatRaw] = useState(localStorage.getItem("chat") !== "0");
+  const setShowChat = (v: boolean) => { localStorage.setItem("chat", v ? "1" : "0"); setShowChatRaw(v); };
+  const advanced = !!localStorage.getItem("advanced");
   const [session, setSession] = useState<any>(null);
   useEffect(() => {
     if (pid) setCurrentPid(pid);
@@ -75,19 +87,30 @@ export default function ProjectPage({ pid: pidParam, tab }: { pid?: string; tab:
       <div className="row" style={{ marginBottom: 8 }}>
         <h2 style={{ margin: 0 }}>{doc.name}</h2>
         <span className="muted">
-          גרסה {doc._version} · {doc.planned_duration ?? 0} ש׳ · {doc.shots.length} שוטים · {doc.brief.aspect}
+          {advanced ? `גרסה ${doc._version} · ` : ""}{doc.planned_duration ?? 0} ש׳ · {doc.shots.length} שוטים · {doc.brief.aspect}
         </span>
-        {doc.production?.active && <span className="badge b-running">בהפקה: {doc.production.stage}</span>}
+        {doc.production?.active && (
+          <span className="badge b-running">
+            בהפקה: {(doc.production.steps || []).find((s: any) => s.key === doc.production.stage)?.label || doc.production.stage}
+          </span>
+        )}
         <span className="spacer" />
         <CloudSwitch pid={pid} doc={doc} reload={reload} />
         <button className="small" onClick={() => setShowChat(!showChat)}>
           {showChat ? "הסתר צ׳אט" : "הצג צ׳אט מפיק"}
         </button>
       </div>
-      <nav className="tabs" aria-label="לשוניות פרויקט">
-        {TABS.map(([k, l]) => (
-          <button key={k} className={tab === k ? "on" : ""} onClick={() => (location.hash = `#/p/${pid}/${k}`)}>
+      <nav className="tabs tab-groups" aria-label="קבוצות לשוניות">
+        {GROUPS.map(([g, l, ks]) => (
+          <button key={g} className={ks.includes(tab) ? "on" : ""} onClick={() => !ks.includes(tab) && (location.hash = `#/p/${pid}/${ks[0]}`)}>
             {l}
+          </button>
+        ))}
+      </nav>
+      <nav className="tabs sub-tabs" aria-label="לשוניות פרויקט">
+        {(GROUPS.find(([, , ks]) => ks.includes(tab))?.[2] || GROUPS[0][2]).map((k) => (
+          <button key={k} className={tab === k ? "on" : ""} onClick={() => (location.hash = `#/p/${pid}/${k}`)}>
+            {TAB_LABEL[k]}
           </button>
         ))}
       </nav>

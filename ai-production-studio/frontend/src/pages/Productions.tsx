@@ -235,6 +235,27 @@ function Tile({ p, onOpen }: { p: any; onOpen: () => void }) {
 
 const FRESH = 3600; // the newest production stays open on the home screen for an hour
 
+// "in production now": a small strip at the top of the create screen for every running production
+export function NowRunning() {
+  const [list] = usePoll<any[]>(() => api.get("/api/productions"), 5000);
+  const live = (list || []).filter((p) => p.active && p.progress && p.progress.state !== "none");
+  if (!live.length) return null;
+  return (
+    <div className="now-running" aria-label="בהפקה עכשיו">
+      {live.map((p) => (
+        <div key={p.id} className="now-card">
+          <div className="row">
+            <b>🎬 בהפקה עכשיו: {p.name}</b>
+            <span className="spacer" />
+            <a href={`#/p/${p.id}/production`}><button className="small">ציר זמן ופרטים</button></a>
+          </div>
+          <ProgressHead p={p.progress} compact />
+        </div>
+      ))}
+    </div>
+  );
+}
+
 export function ProductionsList({ limit, compact, query = "", sort = "new", archived = false }:
   { limit?: number; compact?: boolean; query?: string; sort?: string; archived?: boolean }) {
   const [list, reload] = usePoll<any[]>(() => api.get(`/api/productions${archived ? "?archived=1" : ""}`), 5000);

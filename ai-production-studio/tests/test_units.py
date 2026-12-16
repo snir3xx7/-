@@ -367,8 +367,10 @@ class Units(unittest.TestCase):
             self.assertEqual(coord.busy()["what"], "סרטון")
             lines = []
             threading.Timer(0.3, note.unlink).start()
-            waited = coord.wait_turn(lines.append, lambda: False, step=0.05)
+            seen = []
+            waited = coord.wait_turn(lines.append, lambda: False, step=0.05, on_wait=seen.append)
             self.assertTrue(0.2 < waited < 3 and "ממתין" in lines[0], (waited, lines))
+            self.assertEqual(seen[0]["what"], "סרטון")   # the timeline is told once what it waits for
             note.write_text(json.dumps({"pid": os.getpid(), "what": "x", "since": time.time()}))
             self.assertLess(coord.wait_turn(lines.append, lambda: True, step=0.05), 1)  # a cancel stops the wait
             coord.mark("טייק S01")
@@ -929,6 +931,192 @@ class ActivityProgress(unittest.TestCase):
         self.assertEqual(s["state"], "stopped")
         self.assertIsNone(s["percent"])
         self.assertEqual(activity.progress({"id": "x", "production": {}})["state"], "none")
+
+
+class H3Engine(unittest.TestCase):
+    """MiniMax H3 through MLX-Serve: only on this computer, the right request (size, frames, Turbo, LoRA,
+    first frame), the answer muxed to an MP4 with sound, and the server started with a fixed safe argument list."""
+
+    def setUp(self):
+        import os, socket, tempfile
+        from backend import config
+        self.t = Path(tempfile.mkdtemp())
+        self.old = (config.DATA_DIR, config.SETTINGS_PATH, config.LOGS_DIR, os.environ.get("HOME"))
+        config.DATA_DIR, config.SETTINGS_PATH, config.LOGS_DIR = self.t / "data", self.t / "data" / "s.json", self.t / "logs"
+        config.DATA_DIR.mkdir()
+        os.environ["HOME"] = str(self.t / "home")
+        sk = socket.socket(); sk.bind(("127.0.0.1", 0)); self.port = sk.getsockname()[1]; sk.close()
+        self.log = self.t / "req.jsonl"
+        pack = self.t / "home" / ".mlx-serve" / "models" / "ddalcu" / "MiniMax-H3-FL2VA-MLX-Serve-4bit"
+        pack.mkdir(parents=True)
+        for f in ("config.json", "transformer.safetensors", "turbo_lora.safetensors"):
+            (pack / f).write_text("{}")
+        self.pack = pack
+
+    def tearDown(self):
+        import os
+        from backend import config, h3_adapter
+        h3_adapter.stop_ours()
+        config.DATA_DIR, config.SETTINGS_PATH, config.LOGS_DIR = self.old[:3]
+        if self.old[3] is not None:
+            os.environ["HOME"] = self.old[3]
+
+    def _fake_binary(self):
+        import os, textwrap
+        d = self.t / "home" / "ai-tools" / "mlx-serve" / "mlx-serve-macos-arm64"
+        d.mkdir(parents=True)
+        b = d / "mlx-serve"
+        mock = Path(__file__).resolve().parent / "mock_h3.py"
+        b.write_text(textwrap.dedent(f"""\
+            #!{sys.executable}
+            import sys, runpy
+            open({str(self.t / "argv.txt")!r}, "w").write(" ".join(sys.argv[1:]))
+            assert sys.argv[1:3] == ["serve", "--host"] and sys.argv[3] == "127.0.0.1" and "--no-plugins" in sys.argv
+            port = sys.argv[sys.argv.index("--port") + 1]
+            sys.argv = ["mock", port, {str(self.log)!r}]
+            runpy.run_path({str(mock)!r}, run_name="__main__")
+            """))
+        os.chmod(b, 0o755)
+        return b
+
+    def test_only_local_and_sizes(self):
+        from backend import h3_adapter
+        self.assertTrue(h3_adapter.valid_url("http://127.0.0.1:11234"))
+        for bad in ("http://192.168.1.5:11234", "https://example.com", "http://127.0.0.1:11234/v1", "file:///x"):
+            self.assertFalse(h3_adapter.valid_url(bad), bad)
+        self.assertEqual(h3_adapter.frames_for(3.0), 73)    # 72 frames → next 17k+5
+        self.assertEqual(h3_adapter.frames_for(1.0), 39)
+        self.assertEqual(h3_adapter.frames_for(0.5), 22)
+        self.assertEqual(h3_adapter.render_size(1920, 1080, 960 * 544), (960, 544))
+        w, h = h3_adapter.render_size(1080, 1920, 960 * 544)
+        self.assertEqual((w % 32, h % 32), (0, 0))
+        self.assertGreater(h, w)
+
+    def test_render_with_lora_turbo_and_first_frame_then_autostart(self):
+        import json, subprocess
+        from backend import config, h3_adapter, loras, media, tools
+        b = self._fake_binary()
+        found = h3_adapter.discover()
+        self.assertEqual(found, {"command": str(b), "model_dir": str(self.pack)})
+        config.save_settings({"h3": {**found, "url": f"http://127.0.0.1:{self.port}"}})
+        self.assertEqual(loras.family_of("/loras/MiniMax-H3_dance_style.safetensors"), "h3")
+        t = h3_adapter.test_connection()
+        self.assertTrue(t["ok"], t)
+        self.assertFalse(t["running"])
+        frame = self.t / "f.png"
+        subprocess.run([tools.ffmpeg(), "-y", "-v", "error", "-f", "lavfi", "-i", "color=red:s=320x240",
+                        "-frames:v", "1", str(frame)], check=True)
+        out = self.t / "take.mp4"
+        lines = []
+        h3_adapter.generate("a cat walks at night", out, seed=7, width=1920, height=1080, duration=3.0, image=frame,
+                            log=lines.append, cancel=lambda: False, job_id="j1",
+                            loras=[{"path": "/abs/style.safetensors", "name": "סגנון", "strength": 0.8}])
+        argv = (self.t / "argv.txt").read_text()
+        self.assertIn("--host 127.0.0.1", argv)
+        self.assertIn("--no-plugins", argv)
+        body = [json.loads(x) for x in self.log.read_text().splitlines()][-1]["body"]
+        self.assertEqual(body["model"], "ddalcu/MiniMax-H3-FL2VA-MLX-Serve-4bit")
+        self.assertEqual((body["width"], body["height"], body["num_frames"]), (960, 544, 73))
+        self.assertTrue(body["turbo"])
+        self.assertEqual(body["steps"], 8)
+        self.assertEqual(body["seed"], 7)
+        self.assertEqual(body["lora_paths"], ["/abs/style.safetensors"])
+        self.assertEqual(body["lora_scales"], [0.8])
+        self.assertTrue(body["first_frame_image"])
+        m = media.probe(out)
+        self.assertTrue(m.get("has_audio"), m)
+        self.assertEqual((m.get("width"), m.get("height")), (64, 32))
+        self.assertTrue(any("עם סאונד" in x for x in lines), lines)
+        self.assertTrue(h3_adapter.unload())
+        self.assertTrue(h3_adapter.stop_ours())
+
+    def test_refuses_a_server_elsewhere(self):
+        from backend import config, h3_adapter, tools
+        config.save_settings({"h3": {"url": "http://10.0.0.2:11234"}})
+        self.assertFalse(h3_adapter.test_connection()["ok"])
+        with self.assertRaises(tools.ToolError):
+            h3_adapter.generate("x", self.t / "o.mp4", seed=1, width=640, height=360, duration=1, image=None,
+                                log=lambda s: None, cancel=lambda: False, job_id="j")
+
+
+def _fake_lora(path, keys, meta=None):
+    import json, struct
+    h = {k: {"dtype": "F16", "shape": [2, 2], "data_offsets": [i * 8, i * 8 + 8]} for i, k in enumerate(keys)}
+    if meta:
+        h["__metadata__"] = meta
+    b = json.dumps(h).encode()
+    Path(path).write_bytes(struct.pack("<Q", len(b)) + b + b"\0" * (8 * len(keys)))
+
+
+class LoraUpload(unittest.TestCase):
+    """An uploaded LoRA: its model found from the file (metadata, layer names, file name), its trigger word and
+    calling words filled in, stored where that model's engine can read it, and used by the project's productions."""
+
+    def setUp(self):
+        import tempfile
+        from backend import config
+        self.t = Path(tempfile.mkdtemp())
+        self.old = (config.DATA_DIR, config.SETTINGS_PATH)
+        config.DATA_DIR, config.SETTINGS_PATH = self.t / "data", self.t / "data" / "s.json"
+        config.DATA_DIR.mkdir()
+        (self.t / "ComfyUI" / "models" / "loras").mkdir(parents=True)
+        config.save_settings({"comfyui": {"dir": str(self.t / "ComfyUI")}})
+
+    def tearDown(self):
+        from backend import config
+        config.DATA_DIR, config.SETTINGS_PATH = self.old
+
+    def _up(self, name, keys, meta=None, words=""):
+        from backend import loras
+        inc = loras.uploads_dir() / ".incoming"
+        inc.mkdir(parents=True, exist_ok=True)
+        tmp = inc / ("up_" + name)
+        _fake_lora(tmp, keys, meta)
+        return loras.place_upload(tmp, name, words)
+
+    def test_families_triggers_and_places(self):
+        import json
+        from backend import loras
+        wan = self._up("dana_character_v2.safetensors",
+                       ["diffusion_model.blocks.0.cross_attn.q.lora_down.weight",
+                        "diffusion_model.blocks.0.ffn.0.lora_up.weight"],
+                       {"ss_tag_frequency": json.dumps({"img": {"dana woman": 40, "1girl": 50, "red coat": 12}})},
+                       words="דנה")
+        self.assertTrue(wan["ok"], wan)
+        it = wan["item"]
+        self.assertEqual(it["family"], "wan")
+        self.assertEqual(it["trigger"], "dana woman")          # the most frequent real training tag
+        self.assertIn("דנה", it["keywords"])
+        self.assertIn("dana", it["keywords"])
+        self.assertIn("studio-uploads", it["path"])            # ComfyUI reads only its own loras folder
+        self.assertEqual(wan["info"]["family_why"], "לפי מבנה השכבות בקובץ")
+        flux = self._up("ghibli_style.safetensors", ["lora_unet_double_blocks_0_img_attn.lora_down.weight"],
+                        {"modelspec.architecture": "flux-1-dev/lora", "modelspec.trigger_phrase": "ghibli style"})
+        self.assertEqual((flux["item"]["family"], flux["item"]["trigger"]), ("flux1", "ghibli style"))
+        self.assertEqual(flux["info"]["family_why"], "לפי נתוני האימון שבקובץ")
+        ltx = self._up("film_look.safetensors", ["transformer_blocks.0.audio_attn.to_q.lora_A.weight"])
+        self.assertEqual(ltx["item"]["family"], "ltx")
+        self.assertTrue(ltx["item"]["path"].startswith(str(loras.uploads_dir())))   # LTX/H3 get a full path
+        h3 = self._up("MiniMax-H3_neon_city.safetensors", ["blocks.0.attn.qkv.lora_A.weight"])
+        self.assertEqual(h3["item"]["family"], "h3")
+        self.assertEqual(h3["info"]["family_why"], "לפי שם הקובץ")
+        self.assertIn("neon", h3["item"]["keywords"])
+        self.assertIn("״dana woman״", loras.describe(it, wan["info"]))
+        unknown = self._up("mystery.safetensors", ["something.lora_down.weight"])
+        self.assertTrue(unknown["needs_family"])
+        with self.assertRaises(loras.LoraError):                # a whole model, not a LoRA
+            self._up("model.safetensors", ["model.diffusion_model.input_blocks.0.weight"])
+        bad = loras.uploads_dir() / ".incoming" / "up_bad.safetensors"
+        bad.write_bytes(b"\xff" * 64)
+        with self.assertRaises(loras.LoraError):
+            loras.place_upload(bad, "bad.safetensors")
+        # a LoRA uploaded into a project is used by its next production, in the engine of its own model
+        doc = {"lora_uploads": [wan["item"]["id"], ltx["item"]["id"]]}
+        ch = loras.choose_for_production(doc, "תפיק לי סרטון על חתול", False)
+        self.assertEqual({c["id"] for c in ch["chosen"]}, {wan["item"]["id"], ltx["item"]["id"]})
+        doc["loras"] = ch
+        self.assertEqual([e["id"] for e in loras.for_shot(doc, "חתול", "ltx")], [ltx["item"]["id"]])
+        self.assertEqual(loras.choose_for_production(doc, "בלי לורה", False)["chosen"], [])
 
 
 if __name__ == "__main__":

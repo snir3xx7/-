@@ -180,7 +180,7 @@ export default function MusicTab({ pid, doc, reload }: TabProps) {
                 {m.map.map((r: any, i: number) => (
                   <tr key={i}>
                     <td>{r.label}</td>
-                    <td>{fmt(r.start)}–{fmt(r.end)}</td>
+                    <td><span dir="ltr">{fmt(r.start)}–{fmt(r.end)}</span></td>
                     <td>{r.emotion}</td>
                     <td>
                       <input defaultValue={r.visuals} aria-label="מה רואים" onBlur={async (e) => { if (e.target.value !== r.visuals) { await run(patchSection(pid, "music_map", m.map.map((x: any, k: number) => (k === i ? { ...x, visuals: e.target.value } : x)))); reload(); } }} />

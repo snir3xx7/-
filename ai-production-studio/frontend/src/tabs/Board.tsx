@@ -121,7 +121,7 @@ function ShotCard({ pid, doc, s, reload, engine }: any) {
       <div className="head">
         <b>{s.id}</b>
         <span className="muted">
-          {fmt(s.start)}–{fmt(s.end)} · {s.duration} ש׳
+          <span dir="ltr">{fmt(s.start)}–{fmt(s.end)}</span> · {s.duration} ש׳
         </span>
         <Badge s={s.status} />
         {s.locked && <span title="נעול">🔒</span>}
@@ -142,7 +142,11 @@ function ShotCard({ pid, doc, s, reload, engine }: any) {
         </div>
       )}
       {thumb ? <img className="thumb" src={thumb} alt={`תמונה לשוט ${s.id}`} /> : <div className="thumb" />}
-      {sel && <div className="muted" style={{ fontSize: 11 }}>טייק נבחר: {ORIGIN_HE[sel.origin] || sel.origin} · {s.selection_reason}</div>}
+      {sel && (
+        <div className="muted" style={{ fontSize: 11 }} title={`${ORIGIN_HE[sel.origin] || sel.origin}${s.selection_reason ? " · " + s.selection_reason : ""}`}>
+          ✓ טייק נבחר{sel.origin === "demo" ? " (דמו)" : ""} ⓘ
+        </div>
+      )}
       <div style={{ marginTop: 6 }}>{s.action}</div>
       <div className="muted ltr" style={{ fontSize: 12 }}>
         {s.frame_size} · {s.angle} · {s.camera_move} · {s.lighting}
@@ -242,7 +246,7 @@ export default function BoardTab({ pid, doc, reload }: TabProps) {
         <span className="spacer" />
         <label className="row">
           מנוע לשליחה לעיבוד:
-          <Select value={engine} label="מנוע" options={[{ v: "", l: "— בחר —" }, { v: "demo", l: "דמו (סינתטי)" }, { v: "footage", l: "חומר שהועלה" }, { v: "comfyui", l: "ComfyUI" }, { v: "ltx", l: "LTX-2.3 (וידאו + סאונד)" }, { v: "mlx", l: "MLX (סטילס)" }]} onChange={setEngine} />
+          <Select value={engine} label="מנוע" options={[{ v: "", l: "— בחר —" }, { v: "demo", l: "דמו (סינתטי)" }, { v: "footage", l: "חומר שהועלה" }, { v: "comfyui", l: "ComfyUI" }, { v: "ltx", l: "LTX-2.3 (וידאו + סאונד)" }, { v: "h3", l: "MiniMax H3 (וידאו + סאונד)" }, { v: "mlx", l: "MLX (סטילס)" }]} onChange={setEngine} />
         </label>
         <button onClick={async () => { await run(api.post(`/api/projects/${pid}/items/shots`, { duration: 3 })); reload(); }}>הוסף שוט</button>
         <a href={`/api/projects/${pid}/export/storyboard.html`} target="_blank" rel="noreferrer"><button>תצוגת סטוריבורד להדפסה</button></a>

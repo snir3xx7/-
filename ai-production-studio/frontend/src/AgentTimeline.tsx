@@ -14,7 +14,7 @@ export const dur = (s?: number | null) => {
 };
 const clock = (ts?: number | null) =>
   ts ? new Date(ts * 1000).toLocaleTimeString("he-IL", { hour: "2-digit", minute: "2-digit" }) : "";
-const ST: Record<string, string> = { done: "הסתיים", running: "עובד עכשיו", failed: "נכשל", cancelled: "בוטל", queued: "בתור" };
+const ST: Record<string, string> = { waiting: "ממתין", done: "הסתיים", running: "עובד עכשיו", failed: "נכשל", cancelled: "בוטל", queued: "בתור" };
 
 export function ProgressHead({ p, compact }: { p: any; compact?: boolean }) {
   if (!p || p.state === "none") return null;
@@ -30,6 +30,7 @@ export function ProgressHead({ p, compact }: { p: any; compact?: boolean }) {
               <b>{p.stage_label}</b>{p.stage_detail ? ` — ${p.stage_detail}` : ""}
               <br />
               <span className="muted">
+                {p.turn_wait && <>⏳ {p.turn_wait.title} (כבר {dur(Date.now() / 1000 - p.turn_wait.since)}) · </>}
                 עבד {dur(p.worked)} · נשאר בערך <b>{dur(p.remaining)}</b> · מוכן בערך ב־<b>{clock(p.finish)}</b>
                 {!p.measured && " (הערכה ראשונית, מתדייקת אחרי השוט הראשון)"}
               </span>
@@ -117,7 +118,7 @@ export default function AgentTimeline({ pid, compact, noHead }: { pid: string; c
               </div>
               <div className="atl-track">
                 {d.items.filter((i: any) => i.lane === ln.id).map((i: any) => (
-                  <button key={i.id} className={`atl-item st-${i.status} ${sel?.id === i.id ? "on" : ""}`}
+                  <button key={i.id} className={`atl-item st-${i.status} k-${i.kind} ${sel?.id === i.id ? "on" : ""}`}
                           style={seg(i.start, i.end || d.now)} onClick={() => setSel(sel?.id === i.id ? null : i)}
                           title={`${i.title} · ${ST[i.status] || i.status} · ${dur((i.end || d.now) - i.start)}`}
                           aria-label={`${ln.name}: ${i.title}`} />
@@ -143,7 +144,7 @@ export default function AgentTimeline({ pid, compact, noHead }: { pid: string; c
           <span><i className="lg st-done" /> הסתיים</span>
           <span><i className="lg st-running" /> עובד עכשיו</span>
           <span><i className="lg st-failed" /> נכשל</span>
-          <span><i className="lg wait" /> מחכה לאישור שלך</span>
+          <span><i className="lg wait" /> מחכה לאישור שלך או לסטודיו AI</span>
           <span><i className="lg future" /> עד הסיום המשוער</span>
           <span>לחיצה על פס מציגה פרטים</span>
         </div>

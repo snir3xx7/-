@@ -142,7 +142,7 @@ export default function Settings() {
   };
   if (!s) return <div className="muted">טוען…</div>;
   return (
-    <div className="col" style={{ maxWidth: 900 }}>
+    <div className="col" style={{ maxWidth: 900, marginInline: "auto" }}>
       <h2>הגדרות</h2>
       <nav className="tabs settings-tabs" aria-label="קבוצות הגדרות">
         {SECTIONS.map(([k, l]) => <button key={k} className={sec === k ? "on" : ""} onClick={() => go(k)}>{l}</button>)}
@@ -234,6 +234,7 @@ export default function Settings() {
             <option value="">— לשאול אותי —</option>
             <option value="comfyui">ComfyUI (וידאו שנוצר במודל)</option>
             <option value="ltx">LTX-2.3 (וידאו עם סאונד, מקומי)</option>
+            <option value="h3">MiniMax H3 (וידאו עם סאונד, מקומי, LoRA)</option>
             <option value="mlx">MLX (סטילס → אנימטיק)</option>
             <option value="demo">דמו (בדיקת המערכת בלבד, מסומן DEMO)</option>
           </select>

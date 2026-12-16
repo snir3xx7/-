@@ -2,7 +2,7 @@ import React, { useEffect, useRef, useState } from "react";
 import { api } from "../api";
 import { run, toast } from "../ui";
 import { setCurrentPid } from "./Home";
-import { ProductionsList, dur as hm } from "./Productions";
+import { NowRunning, ProductionsList, dur as hm } from "./Productions";
 
 // One box → finished film. The idea (and any attached files) goes to the producer as the same "produce from
 // scratch" command the chat understands, so the run follows the studio's own rules — nothing is bypassed.
@@ -26,10 +26,11 @@ const ROLES: Record<string, [string, string][]> = {
     ["reference", "סרטון השראה — תעשה משהו כמוהו (אותו קצב ומראה, תוכן חדש)"],
     ["footage", "חומר גלם — הסרט ייערך מהסרטונים שלך"],
   ],
+  lora: [["lora", "LoRA — האולפן יזהה לאיזה מודל הוא ויפעיל אותו בהפקה"]],
 };
-const KIND_ICON: Record<string, string> = { image: "🖼️", audio: "🎵", video: "🎥" };
+const KIND_ICON: Record<string, string> = { image: "🖼️", audio: "🎵", video: "🎥", lora: "🧩" };
 const kindOf = (f: File) =>
-  f.type.startsWith("image/") ? "image" : f.type.startsWith("audio/") ? "audio" : f.type.startsWith("video/") ? "video" : "";
+  /\.safetensors$/i.test(f.name) ? "lora" : f.type.startsWith("image/") ? "image" : f.type.startsWith("audio/") ? "audio" : f.type.startsWith("video/") ? "video" : "";
 
 type Att = { file: File; kind: string; role: string };
 
@@ -117,7 +118,7 @@ export default function AutoProduce({ projects, onChanged }: { projects: any[]; 
     for (const f of Array.from(files || [])) {
       const k = kindOf(f);
       if (!k) {
-        toast(`״${f.name}״ — סוג קובץ לא נתמך. אפשר תמונה, סרטון או קובץ שמע.`, "err");
+        toast(`״${f.name}״ — סוג קובץ לא נתמך. אפשר תמונה, סרטון, קובץ שמע או LoRA (‎.safetensors‎).`, "err");
         continue;
       }
       next.push({ file: f, kind: k, role: ROLES[k][0][0] });
@@ -174,6 +175,12 @@ export default function AutoProduce({ projects, onChanged }: { projects: any[]; 
         setBusy(`מעלה קובץ ${i + 1} מתוך ${atts.length}…`);
         const r: any = await run(api.upload(p, atts[i].file, atts[i].role));
         if (!r) return;
+        if (r.lora) {
+          // a LoRA is not a media file: it joins the library and this production, and is not sent as an asset
+          if (r.lora.ok) toast("🧩 " + r.lora.he);
+          else toast(`״${atts[i].file.name}״: ${r.lora.he} אפשר לבחור מודל במסך ״הגדרות״ ← LoRA.`, "err");
+          continue;
+        }
         ids.push(r.asset_id);
       }
       setBusy("שולח למפיק…");
@@ -202,6 +209,7 @@ export default function AutoProduce({ projects, onChanged }: { projects: any[]; 
 
   return (
     <div className="hero">
+      <NowRunning />
       <div className="hero-title">
         <h1>🎬 מה נפיק היום?</h1>
         <p>כותבים רעיון, מצרפים תמונה או שיר אם רוצים, ולוחצים ״תפיק״. האולפן עושה את השאר, וסוכן בקרה בודק כל שלב מול מה שביקשת.</p>
@@ -242,12 +250,12 @@ export default function AutoProduce({ projects, onChanged }: { projects: any[]; 
         </div>
         <label className="step-lb">2. לצרף משהו? (לא חובה)</label>
         <div className="attach" onClick={() => fileIn.current?.click()} role="button" tabIndex={0}>
-          📎 גרור לכאן או לחץ כדי לצרף <b>תמונה</b> (דמות, מוצר, מקום, סגנון), <b>שיר או מוזיקה</b>, <b>סרטון שאתה אוהב</b> (נעשה משהו כמוהו), או <b>סרטונים שלך</b>
+          📎 גרור לכאן או לחץ כדי לצרף <b>תמונה</b> (דמות, מוצר, מקום, סגנון), <b>שיר או מוזיקה</b>, <b>סרטון שאתה אוהב</b> (נעשה משהו כמוהו), <b>סרטונים שלך</b>, או קובץ <b>LoRA</b>
           <input
             ref={fileIn}
             type="file"
             multiple
-            accept="image/*,audio/*,video/*"
+            accept="image/*,audio/*,video/*,.safetensors"
             style={{ display: "none" }}
             onChange={(e) => {
               add(e.target.files);
