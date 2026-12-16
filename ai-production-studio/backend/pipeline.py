@@ -362,7 +362,9 @@ def h_qc(job, ctx):
     vis_status = "not_performed"
     vis_note = "לא בוצעה בדיקה חזותית — אין מודל חזותי מחובר. נדרש מבט אנושי בעריכה הגסה."
     llm_s = config.load_settings()["llm"]
-    if llm_s.get("enabled") and llm_s.get("vision") and asset["type"] == "video":
+    if take.get("origin") == "demo":
+        vis_note = "טייק דמו (סינתטי בכוונה): אין בדיקה חזותית מול הרעיון."
+    elif llm_s.get("enabled") and llm_s.get("vision") and asset["type"] == "video":
         try:
             from . import llm
             frames = []
@@ -845,7 +847,7 @@ def estimate(duration: float, draft: bool = False, song: bool = False) -> Dict[s
     if not engine:
         return {"ok": False, "he": "אין מנוע וידאו מחובר — אי אפשר להעריך זמן"}
     duration = max(3.0, min(float(duration or 10), 1800.0))
-    shots = max(3, round(duration / 3.5))
+    shots = max(1, min(max(3, round(duration / 3.5)), int(duration // planner.MIN_SHOT)))
     look_on = (config.load_settings().get("automation") or {}).get("lookbook", True) is not False
 
     def total(eng, frames):

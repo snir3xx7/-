@@ -229,6 +229,9 @@ SHOT_PATTERN = [
 ]
 
 
+MIN_SHOT = 1.5   # seconds: the shortest shot planned when the user did not ask for a number of shots
+
+
 def _split(total: float, n: int) -> List[float]:
     base = round(total / n, 2)
     ds = [base] * n
@@ -239,9 +242,13 @@ def _split(total: float, n: int) -> List[float]:
 def tmpl_board(doc: Dict[str, Any], req: Dict[str, Any]) -> Dict[str, Any]:
     """Characters, scene, shots and continuity from the brief and references."""
     brief = doc["brief"]
-    n = int(req.get("shots") or 5)
-    n = max(1, min(n, 200))
     total = float(brief.get("duration") or 20)
+    if req.get("shots"):
+        n = int(req["shots"])
+        n = max(1, min(n, 200, max(1, int(total // 0.5))))
+    else:
+        # a shot shorter than ~1.5 s flickers past (a 3 s film is 2 shots, not 5 of 0.6 s)
+        n = max(1, min(5, int(total // MIN_SHOT)))
     refs = doc.get("references") or []
     obj_refs = [r["id"] for r in refs if r.get("role") in ("object", "character")]
     light_refs = [r["id"] for r in refs if r.get("role") == "lighting"]
