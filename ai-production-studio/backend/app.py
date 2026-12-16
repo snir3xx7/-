@@ -1678,9 +1678,9 @@ def _draft_card(doc: Dict[str, Any], prod: Dict[str, Any]) -> Optional[Dict[str,
 
 
 @app.get("/api/estimate")
-def estimate(duration: float = 10, draft: int = 0, song: int = 0):
+def estimate(duration: float = 10, draft: int = 0, song: int = 0, full: int = 0):
     """About how long a production would take, before it starts (times measured on this computer)."""
-    return pipeline.estimate(duration, bool(draft), bool(song))
+    return pipeline.estimate(duration, bool(draft), bool(song), bool(full))
 
 
 @app.get("/api/cleanup/takes")

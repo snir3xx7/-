@@ -229,7 +229,12 @@ SHOT_PATTERN = [
 ]
 
 
-MIN_SHOT = 1.5   # seconds: the shortest shot planned when the user did not ask for a number of shots
+MIN_SHOT = 1.5
+
+
+def quick_shots(duration: float) -> int:
+    """Quick mode (short clips): about one shot per 4 seconds, at most 3."""
+    return max(1, min(3, int(round(float(duration or 3) / 4.0)), int(float(duration or 3) // MIN_SHOT) or 1))   # seconds: the shortest shot planned when the user did not ask for a number of shots
 
 
 def _split(total: float, n: int) -> List[float]:

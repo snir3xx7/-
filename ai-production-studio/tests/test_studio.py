@@ -1278,9 +1278,12 @@ class StudioTests(unittest.TestCase):
     def test_21_estimate_notify_and_cleanup(self):
         c = self.c
         c.patch("/api/settings", {"video_engine": "demo"})
-        e10 = c.get("/api/estimate?duration=10")
+        e10 = c.get("/api/estimate?duration=20")
         e60 = c.get("/api/estimate?duration=60&song=1")
         self.assertTrue(e10["ok"] and e10["sec"] > 0 and e10["shots"] >= 3, e10)
+        e3 = c.get("/api/estimate?duration=3")   # a short clip: quick mode, one shot, no look pictures
+        self.assertTrue(e3["quick"] and e3["shots"] == 1 and e3["sec"] < e10["sec"], e3)
+        self.assertFalse(e10["quick"])
         self.assertGreater(e60["sec"], e10["sec"])
         self.assertGreater(e60["shots"], e10["shots"])
         pid = c.post("/api/projects", {"name": "ניקוי טייקים"})["id"]
@@ -1313,6 +1316,33 @@ class StudioTests(unittest.TestCase):
         self.assertFalse(any(r["id"] == pid for r in c.get("/api/cleanup/takes")["projects"]))
         note("estimate before start, a notification when ready, and unused takes moved to the trash "
              "(chosen takes and the film stay)", True, "DEMO engine")
+
+    def test_26_quick_mode_for_short_clips(self):
+        c = self.c
+        c.patch("/api/settings", {"video_engine": "demo", "automation": {"enabled": True, "unlimited": True}})
+        pid = c.post("/api/projects", {"name": "מצב מהיר"})["id"]
+        c.patch(f"/api/projects/{pid}", {"section": "brief", "value": {"resolution": "320x180"}})
+        r = c.post(f"/api/projects/{pid}/chat", {"text": "תפיק לי מאפס סרטון של 3 שניות ב־16:9 על חתול ברחוב"})
+        self.assertEqual(r["meta"]["intent"], "auto_produce", r)
+        self.assertIn("מצב מהיר", r["text"])
+        doc = drive_production(c, pid, 400)
+        prod = doc["production"]
+        self.assertEqual(prod["stage"], "delivered", prod.get("halted"))
+        self.assertTrue(prod["options"]["quick"])
+        self.assertEqual(len(doc["shots"]), 1)
+        look = next(s for s in prod["steps"] if s["key"] == "look")
+        self.assertIn("מצב מהיר", look.get("detail") or "")
+        self.assertFalse([i for i in doc.get("lookbook", []) if i.get("images")])
+        self.assertAlmostEqual(prod["delivery"]["duration"], 3, delta=0.3)
+        # "באיכות מלאה" keeps every stage, look pictures included
+        pid2 = c.post("/api/projects", {"name": "מלא"})["id"]
+        c.patch(f"/api/projects/{pid2}", {"section": "brief", "value": {"resolution": "320x180"}})
+        r = c.post(f"/api/projects/{pid2}/chat", {"text": "תפיק לי מאפס סרטון של 3 שניות באיכות מלאה על חתול"})
+        self.assertNotIn("מצב מהיר", r["text"])
+        self.assertFalse(c.get(f"/api/projects/{pid2}")["production"]["options"].get("quick"))
+        c.post(f"/api/projects/{pid2}/produce/stop", {})
+        c.wait_jobs(pid2, timeout=120)
+        note("short clips go straight to filming (quick mode); 'באיכות מלאה' keeps every stage", True, "DEMO engine")
 
     def test_20_draft_upgrade_makes_frames_only_for_chosen_shots(self):
         c = self.c

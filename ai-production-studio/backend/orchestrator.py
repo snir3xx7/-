@@ -1196,7 +1196,7 @@ def _auto_produce(pid: str, doc: Dict[str, Any], text: str, req: Dict[str, Any],
                 "כדי להפיק מאפס צריך מנוע שיוצר את התמונה. בחר אחד כאן, או הגדר אותו פעם אחת בהגדרות ← ״אוטומציה מלאה״.")
     idea = re.sub(r"^(?:תפיק|הפק|תייצר|צור|תיצור)\s+(?:לי\s+)?(?:מאפס\s+)?", "", text).strip()
     idea = re.sub(r"\s*(?:עם|ב־|ב-)\s*(?:H3|h3|MiniMax H3|מינימקס)\b", "", idea).strip()
-    idea = re.sub(r"\s*(?:עם כתוביות מילה־מילה|בסגנון של סרטון ההשראה|במצב טיוטה|עם סקיצה לאישור)", "", idea).strip()
+    idea = re.sub(r"\s*(?:עם כתוביות מילה־מילה|בסגנון של סרטון ההשראה|במצב טיוטה|עם סקיצה לאישור|במצב מהיר|באיכות מלאה)", "", idea).strip()
     idea = loras.OFF_RE.sub("", idea).strip()
     lora_choice = loras.choose_for_production(doc, text, llm.status().get("available", False))
     # draft first: the whole film with the fast engine, then only the shots the user liked in high quality
@@ -1214,6 +1214,14 @@ def _auto_produce(pid: str, doc: Dict[str, Any], text: str, req: Dict[str, Any],
 
     if re.search(r"סקיצה", text) and engine != "footage":
         popts["sketch"] = True   # stop after planning to show the grey sketch for approval
+
+    # quick mode: a short clip goes straight to filming (few shots, no look pictures, fewer retakes)
+    dur = float(req.get("duration") or (doc.get("brief") or {}).get("duration") or 0)
+    full = re.search(r"איכות מלאה|הפקה מלאה|באיכות גבוהה|עם לוק|כל השלבים", text)
+    if engine != "footage" and not popts.get("sketch") and not full and not (doc.get("music") or {}).get("asset_id") and (
+            re.search(r"מהיר|בדיקה קצרה|בזריזות", text) or 0 < dur <= float(auto.get("quick_max_s", 10))):
+        popts["quick"] = True
+        popts["lookbook"] = False
 
     def mut(d):
         if req.get("duration"):
@@ -1236,7 +1244,8 @@ def _auto_produce(pid: str, doc: Dict[str, Any], text: str, req: Dict[str, Any],
     projects.mutate(pid, mut, "בריף מהפקודה להפקה אוטומטית", "producer")
     has_music = bool((doc.get("music") or {}).get("asset_id"))
     if doc["shots"] and not has_music:
-        plan(pid, {**req, "intent": "plan", "raw": idea or text})  # new idea → new board (locked shots stay)
+        qreq = {"shots": planner.quick_shots(dur)} if popts.get("quick") and dur else {}
+        plan(pid, {**req, **qreq, "intent": "plan", "raw": idea or text})  # new idea → new board (locked shots stay)
     try:
         pipeline.start(pid, engine, popts)
     except ValueError as e:
@@ -1253,6 +1262,8 @@ def _auto_produce(pid: str, doc: Dict[str, Any], text: str, req: Dict[str, Any],
               (" " + draft_note if draft_note else "")),
              ("לפני הרינדור אעצור ואראה לך סקיצה אפורה של כל השוטים לאישור (טאב ״סקיצה אפורה״)."
               if popts.get("sketch") else ""),
+             ("⚡ מצב מהיר (סרטון קצר): מעט שוטים, בלי הכנת תמונות לוק, לכל היותר צילום חוזר אחד לשוט. "
+              "להפקה מלאה עם עיצוב דמות ובדיקת זהות כתוב ״באיכות מלאה״." if popts.get("quick") else ""),
              ("🧩 LoRA: " + ", ".join(f"{c['name']} ({c['why']})" for c in lora_choice["chosen"])
               + ". שוטים שמזכירים LoRA נוסף יקבלו גם אותו." if lora_choice["chosen"] else
               ("🧩 בלי LoRA, כפי שביקשת." if not lora_choice["auto"] else "")),

@@ -87,6 +87,7 @@ export default function AutoProduce({ projects, onChanged }: { projects: any[]; 
   const [caps, setCaps] = useState(false);
   const [draft, setDraft] = useState(false);
   const [sketch, setSketch] = useState(() => localStorage.getItem("auto_sketch") === "1");
+  const [fullQ, setFullQ] = useState(false);   // a short clip goes quick unless the user asks for every stage
   const [mine, setMine] = useState("");      // the user's own wording, before "improve"
   const [added, setAdded] = useState<string[]>([]);
   const [improving, setImproving] = useState(false);
@@ -144,11 +145,11 @@ export default function AutoProduce({ projects, onChanged }: { projects: any[]; 
   useEffect(() => {
     if (!length) { setEst(null); return; }
     const t = setTimeout(() => {
-      api.get(`/api/estimate?duration=${Math.round(length)}&draft=${draft ? 1 : 0}&song=${hasSong ? 1 : 0}`)
+      api.get(`/api/estimate?duration=${Math.round(length)}&draft=${draft ? 1 : 0}&song=${hasSong ? 1 : 0}&full=${fullQ || sketch ? 1 : 0}`)
         .then(setEst).catch(() => setEst(null));
     }, 400);
     return () => clearTimeout(t);
-  }, [length, draft, hasSong]);
+  }, [length, draft, hasSong, fullQ, sketch]);
   const hasFootage = atts.some((a) => a.kind === "video" && a.role === "footage");
   const hasRef = atts.some((a) => a.kind === "video" && a.role === "reference");
 
@@ -185,7 +186,7 @@ export default function AutoProduce({ projects, onChanged }: { projects: any[]; 
       }
       setBusy("שולח למפיק…");
       const len = hasSong ? "קליפ באורך השיר" : `קליפ של ${dur} שניות`;
-      const cmd = `תפיק לי מאפס ${len} ב־${aspect}${text ? ` על ${text}` : ""}${hasFootage ? " מהחומר שהעליתי" : ""}${hasRef ? " בסגנון של סרטון ההשראה" : ""}${caps ? " עם כתוביות מילה־מילה" : ""}${draft ? " במצב טיוטה" : ""}${sketch && !hasFootage ? " עם סקיצה לאישור" : ""}`;
+      const cmd = `תפיק לי מאפס ${len} ב־${aspect}${text ? ` על ${text}` : ""}${hasFootage ? " מהחומר שהעליתי" : ""}${hasRef ? " בסגנון של סרטון ההשראה" : ""}${caps ? " עם כתוביות מילה־מילה" : ""}${draft ? " במצב טיוטה" : ""}${sketch && !hasFootage ? " עם סקיצה לאישור" : ""}${fullQ ? " באיכות מלאה" : ""}`;
       // planning runs inside this request and can take minutes; progress shows in the list below by itself
       api
         .post(`/api/projects/${p}/chat`, { text: cmd, asset_ids: ids })
@@ -342,6 +343,15 @@ export default function AutoProduce({ projects, onChanged }: { projects: any[]; 
             <span className="hint"> · תיקון בסקיצה לא עולה זמן רינדור</span>
           </span>
         </label>
+        {(est?.quick || fullQ) && (
+          <label className="row caps-opt">
+            <input type="checkbox" checked={fullQ} disabled={!!busy} onChange={(e) => setFullQ(e.target.checked)} />
+            <span>
+              🎨 באיכות מלאה — עיצוב דמות ותמונת פתיחה לכל שוט, עם בדיקה שהדמות זהה בכל השוטים
+              <span className="hint"> · לוקח הרבה יותר זמן</span>
+            </span>
+          </label>
+        )}
         {est?.ok && (
           <div className="estimate">
             ⏱️ זמן משוער: <b>{hm(est.sec)}</b>
@@ -349,6 +359,9 @@ export default function AutoProduce({ projects, onChanged }: { projects: any[]; 
               {" "}· {hasSong && songSec ? `שיר של ${hm(songSec)}, ` : ""}בערך {est.shots} שוטים × {hm(est.per_shot)} לשוט
               {!est.measured && " · הערכה ראשונית, תתדייק אחרי ההפקות הראשונות"}
             </span>
+            {est.quick && (
+              <span className="hint"> · ⚡ סרטון קצר: מצב מהיר, ישר לצילום בלי הכנת תמונות לוק</span>
+            )}
             {!draft && est.draft_sec && est.draft_sec < est.sec * 0.8 && (
               <span className="hint"> · ⚡ במצב טיוטה: בערך <b>{hm(est.draft_sec)}</b></span>
             )}

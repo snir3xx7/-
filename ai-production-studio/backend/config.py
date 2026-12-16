@@ -57,7 +57,7 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
     # standing approval for automatic runs (the user asked for full automation with no limits).
     # Installs, cloud, deleting files and system access are never covered by it and still ask.
     "automation": {"enabled": True, "unlimited": True, "lookbook": True, "max_shots": 50, "max_minutes": 120, "max_gb": 20,
-                   "min_free_gb": 10},  # milestones | concept_test_roughcut | auto
+                   "min_free_gb": 10, "quick_max_s": 10},  # milestones | concept_test_roughcut | auto
     # visual look: a frame whose character scores below min_identity (vision check, 0–10) is drawn again,
     # up to max_attempts in all; the closest version is kept
     "look": {"min_identity": 7, "max_attempts": 3},

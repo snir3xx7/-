@@ -839,7 +839,7 @@ def guess_engine() -> str:
     return ""
 
 
-def estimate(duration: float, draft: bool = False, song: bool = False) -> Dict[str, Any]:
+def estimate(duration: float, draft: bool = False, song: bool = False, full: bool = False) -> Dict[str, Any]:
     """Before pressing "produce": about how long a run would take on this computer, from the times measured here.
     The shot count is a guess (the planner decides it); a song adds listening to the words."""
     from . import ltx_adapter
@@ -847,8 +847,11 @@ def estimate(duration: float, draft: bool = False, song: bool = False) -> Dict[s
     if not engine:
         return {"ok": False, "he": "אין מנוע וידאו מחובר — אי אפשר להעריך זמן"}
     duration = max(3.0, min(float(duration or 10), 1800.0))
-    shots = max(1, min(max(3, round(duration / 3.5)), int(duration // planner.MIN_SHOT)))
-    look_on = (config.load_settings().get("automation") or {}).get("lookbook", True) is not False
+    au = config.load_settings().get("automation") or {}
+    quick = not full and not song and duration <= float(au.get("quick_max_s", 10))   # the producer goes straight to filming
+    shots = planner.quick_shots(duration) if quick else \
+        max(1, min(max(3, round(duration / 3.5)), int(duration // planner.MIN_SHOT)))
+    look_on = au.get("lookbook", True) is not False and not quick
 
     def total(eng, frames):
         r = _rates(eng)
@@ -864,7 +867,7 @@ def estimate(duration: float, draft: bool = False, song: bool = False) -> Dict[s
     can_draft = engine not in ("ltx", "demo", "footage") and ltx_adapter.test_connection().get("ok")
     full, measured, per = total(engine, True)
     out = {"ok": True, "engine": engine, "engine_label": ENGINES.get(engine, {}).get("label", engine), "shots": shots,
-           "sec": full, "measured": measured, "per_shot": per, "draft_sec": None}
+           "quick": quick, "sec": full, "measured": measured, "per_shot": per, "draft_sec": None}
     if can_draft:
         dsec, dmeas, dper = total("ltx", False)
         out["draft_sec"] = dsec
@@ -889,7 +892,8 @@ def eta(pid: str, doc: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     parts: List[tuple] = []
     if at <= order.index("plan"):
         parts.append(("plan", 1))
-    if at <= order.index("look") and prod.get("engine") != "footage":
+    if at <= order.index("look") and prod.get("engine") != "footage" and \
+            (prod.get("options") or {}).get("lookbook") is not False:
         look = doc.get("lookbook") or []
         missing = len([i for i in look if not i.get("images")]) if look else n_shots + 3
         parts.append(("look_image", missing))
@@ -920,7 +924,9 @@ def _look_stage(pid, doc, prod, mode, engine, goto):
     want = engine != "footage" and (prod.get("options") or {}).get("lookbook", au.get("lookbook", True)) is not False
     look = prod.get("look") or {}
     if not want:
-        goto("concept", "לוק ויזואלי: דילוג (" + ("חומר מצולם" if engine == "footage" else "כבוי בהגדרות") + ")")
+        why = "חומר מצולם" if engine == "footage" else \
+            "מצב מהיר: מצלם ישר מהטקסט" if (prod.get("options") or {}).get("quick") else "כבוי בהגדרות"
+        goto("concept", "לוק ויזואלי: דילוג (" + why + ")")
         return _advance(pid)
     if not look:
         projects.mutate(pid, lambda d: lookbook.sync(d) and None, "לוק: סנכרון מהתוכנית", "agent:visual")
@@ -1064,6 +1070,8 @@ def _advance(pid: str) -> None:
     stage = prod["stage"]
     engine = prod["engine"]
     max_att = int(config.load_settings()["queue"]["max_attempts"])
+    if (prod.get("options") or {}).get("quick"):
+        max_att = min(max_att, 2)   # quick mode: one retake at most, then the best take is kept
 
     def goto(new_stage, label):
         def mut(d):
@@ -1118,6 +1126,8 @@ def _advance(pid: str) -> None:
             music = (doc.get("music") or {}).get("analysis")
             raw = doc["brief"].get("concept") or ""
             preq: Dict[str, Any] = {}
+            if (prod.get("options") or {}).get("quick"):
+                preq["shots"] = planner.quick_shots(float(doc["brief"].get("duration") or 3))
             ran = (doc.get("reference_video") or {}).get("analysis")
             if ran:
                 # keep the reference's pace: as many shots as it would cut in this length
