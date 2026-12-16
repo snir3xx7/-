@@ -383,6 +383,42 @@ def cloud_test(provider: str):
         return {"ok": False, "reason_he": str(e)}
 
 
+class ProjectCloudIn(BaseModel):
+    allow: bool
+
+
+@app.post("/api/projects/{pid}/cloud")
+def project_cloud(pid: str, body: ProjectCloudIn):
+    """Per project: may its planning text go to the cloud company chosen for an agent? Off for every project."""
+    if body.allow and not config.load_settings()["cloud"].get("enabled"):
+        raise HTTPException(400, "קודם מפעילים את מסלול הענן בהגדרות ← פרטיות")
+
+    def mut(d):
+        d["allow_cloud"] = bool(body.allow)
+    projects.mutate(pid, mut, "ענן: מותר לפרויקט" if body.allow else "ענן: מקומי בלבד")
+    security.audit("user", "project.cloud", pid, {"allow": bool(body.allow)})
+    return projects.get(pid)
+
+
+class BenchIn(BaseModel):
+    brains: List[str]
+    rounds: int = 1
+
+
+@app.get("/api/benchmark")
+def benchmark_status():
+    return {**orchestrator.bench_status(), "brains": orchestrator.bench_brains()}
+
+
+@app.post("/api/benchmark")
+def benchmark_start(body: BenchIn):
+    try:
+        orchestrator.bench_start(body.brains, body.rounds)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    return benchmark_status()
+
+
 @app.post("/api/connections/test/{name}")
 def test_connection(name: str):
     if name == "comfyui":

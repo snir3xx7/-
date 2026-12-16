@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from "react";
 import { api } from "../api";
 import Chat from "../Chat";
-import { usePoll } from "../ui";
+import { usePoll, run } from "../ui";
 import { currentPid, setCurrentPid } from "./Home";
 import { BriefTab, ScriptTab, CharactersTab, ScenesTab, VersionsTab } from "../tabs/Docs";
 import BoardTab from "../tabs/Board";
@@ -38,6 +38,26 @@ const TABS: [string, string][] = [
 
 export type TabProps = { pid: string; doc: any; reload: () => void };
 
+// Per project: may planning text go to the cloud brain chosen in Settings? Shown only once the cloud route is on.
+function CloudSwitch({ pid, doc, reload }: { pid: string; doc: any; reload: () => void }) {
+  const [on, setOn] = useState(false);
+  useEffect(() => {
+    api.get("/api/cloud/status").then((s: any) => setOn(!!s.enabled && (s.agents || []).length > 0)).catch(() => {});
+  }, [pid]);
+  if (!on) return null;
+  const allow = !!doc.allow_cloud;
+  const flip = async () => {
+    if (!allow && !confirm("לאשר שטקסט התכנון של הפרויקט הזה (בקשה, בריף, שוטים, תסריט) יישלח לחברת הענן שנבחרה לסוכנים? תמונות, וידאו וקבצים לא יוצאים.")) return;
+    if (await run(api.post(`/api/projects/${pid}/cloud`, { allow: !allow }), allow ? "הפרויקט חזר למקומי בלבד" : "מותר לשלוח לענן בפרויקט הזה")) reload();
+  };
+  return (
+    <label className="row small" style={{ gap: 4 }} title="ברירת המחדל לכל פרויקט: מקומי בלבד">
+      <input type="checkbox" checked={allow} onChange={flip} aria-label="מותר לשלוח לענן" />
+      {allow ? "☁️ מותר לשלוח לענן" : "🔒 מקומי בלבד"}
+    </label>
+  );
+}
+
 export default function ProjectPage({ pid: pidParam, tab }: { pid?: string; tab: string }) {
   const pid = pidParam || currentPid();
   const [showChat, setShowChat] = useState(true);
@@ -59,6 +79,7 @@ export default function ProjectPage({ pid: pidParam, tab }: { pid?: string; tab:
         </span>
         {doc.production?.active && <span className="badge b-running">בהפקה: {doc.production.stage}</span>}
         <span className="spacer" />
+        <CloudSwitch pid={pid} doc={doc} reload={reload} />
         <button className="small" onClick={() => setShowChat(!showChat)}>
           {showChat ? "הסתר צ׳אט" : "הצג צ׳אט מפיק"}
         </button>

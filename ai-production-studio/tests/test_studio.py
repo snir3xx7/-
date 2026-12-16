@@ -1148,7 +1148,20 @@ class StudioTests(unittest.TestCase):
         audit = json.dumps(c.get("/api/audit?limit=200"), ensure_ascii=False)
         self.assertNotIn("cloud.chat", audit)
         self.assertNotIn(key, audit)
+        # every project starts "local only"; allowing it is a separate, logged choice per project
+        self.assertFalse(c.get(f"/api/projects/{pid}").get("allow_cloud"))
+        self.assertTrue(c.post(f"/api/projects/{pid}/cloud", {"allow": True})["allow_cloud"])
+        self.assertFalse(c.post(f"/api/projects/{pid}/cloud", {"allow": False})["allow_cloud"])
+        self.assertIn("project.cloud", json.dumps(c.get("/api/audit?limit=50"), ensure_ascii=False))
+        # brain comparison: lists every company (ready or not) and refuses one that is not ready
+        b = c.get("/api/benchmark")
+        self.assertEqual({x["id"] for x in b["brains"] if x["cloud"]},
+                         {"cloud:openai", "cloud:xai", "cloud:inferway", "cloud:malibu"})
+        self.assertIn("Malibu", json.dumps([x for x in b["brains"] if x["id"] == "cloud:malibu"], ensure_ascii=False))
+        c.post("/api/benchmark", {"brains": ["cloud:xai"]}, expect=400)
+        c.post("/api/benchmark", {"brains": ["local:../../etc"]}, expect=400)
         c.post("/api/cloud/enable", {"enabled": False})
+        c.post(f"/api/projects/{pid}/cloud", {"allow": True}, expect=400)  # the route itself is off
         c.patch("/api/agents/writer", {"model": "local-llm"})
         self.assertFalse(c.get("/api/cloud/status")["enabled"])
         REPORT.append({"test": "cloud", "ok": r["ok"], "detail": r["summary"]})

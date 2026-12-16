@@ -25,7 +25,18 @@ PROVIDERS: Dict[str, Dict[str, str]] = {
                "keys_page": "platform.openai.com/api-keys", "prefix": "gpt"},
     "xai": {"name": "Grok", "company": "xAI", "base_url": "https://api.x.ai/v1",
             "keys_page": "console.x.ai", "prefix": "grok"},
+    # checked on their own pages (Dec 2026): free daily quota through the API on self-hosted models marked
+    # zero-retention; a key can be locked to "Free tier only" so nothing is ever charged
+    "inferway": {"name": "Inferway", "company": "Inferway", "base_url": "https://api.inferway.ai/v1",
+                 "keys_page": "inferway.ai", "prefix": "",
+                 "note": "חינם: עד 2 מיליון טוקנים ביום ב־Qwen4 35B-A3B. בעמוד המפתחות אצלם בחר Spend limit ← "
+                         "Free tier only, ואז אין חיוב אף פעם."},
+    # the free tier runs on community Macs whose operator can read the text: dummy data only
+    "malibu": {"name": "Malibu", "company": "Malibu", "base_url": "https://api.malibu.tech/v1",
+               "keys_page": "malibu.tech/console/keys", "prefix": "",
+               "note": "⚠️ החינמי רץ על מחשבי מק של הקהילה, והמפעיל שלהם יכול לקרוא את הטקסט. רק לנתוני דמה."},
 }
+SKIP_WORDS = ("image", "audio", "realtime", "tts", "transcribe", "embedding", "video", "happywan", "wan-2", "-tee")
 MODEL_RE = re.compile(r"[\w.:@+-]{1,80}")
 KEY_RE = re.compile(r"[\x21-\x7e]{20,400}")  # printable, no spaces
 
@@ -109,13 +120,24 @@ def _request(provider: str, path: str, body: Optional[Dict[str, Any]], timeout: 
                                  headers={"Content-Type": "application/json", "Authorization": "Bearer " + key})
     try:
         with urllib.request.urlopen(req, timeout=timeout) as r:
-            return json.loads(r.read().decode() or "{}")
+            data = json.loads(r.read().decode() or "{}")
     except urllib.error.HTTPError as e:
-        why = {401: "המפתח נדחה (לא תקין או בוטל)", 403: "אין הרשאה למודל הזה בחשבון",
-               404: "המודל לא נמצא בחשבון", 429: "חרגת ממכסה או שאין יתרה בחשבון"}.get(e.code, f"שגיאה {e.code}")
+        why = {401: "המפתח נדחה (לא תקין או בוטל)", 402: "אין יתרה (או שהמפתח נעול לחינם והבקשה בתשלום)",
+               403: "אין הרשאה למודל הזה בחשבון", 404: "המודל לא נמצא בחשבון",
+               429: "נגמרה המכסה להיום או שאין יתרה בחשבון",
+               503: "השירות לא זמין כרגע"}.get(e.code, f"שגיאה {e.code}")
         raise CloudError(f"{PROVIDERS[provider]['name']}: {why}") from None
+    except ValueError:
+        raise CloudError(f"{PROVIDERS[provider]['name']}: תשובה לא קריאה") from None
     except (urllib.error.URLError, TimeoutError, OSError) as e:
         raise CloudError(f"{PROVIDERS[provider]['name']} לא עונה ({e.__class__.__name__})") from None
+    # some gateways report a failure inside an ordinary 200 answer (e.g. after a long wait): that is a failure,
+    # so the agent goes on locally instead of retrying an empty answer
+    if isinstance(data, dict) and data.get("error") and not data.get("choices") and not data.get("data"):
+        er = data["error"]
+        msg = (er.get("message") or er.get("code")) if isinstance(er, dict) else er
+        raise CloudError(f"{PROVIDERS[provider]['name']}: {str(msg)[:160]}")
+    return data
 
 
 def test(provider: str) -> Dict[str, Any]:
@@ -128,13 +150,13 @@ def test(provider: str) -> Dict[str, Any]:
     data = _request(provider, "/models", None, 20)
     ids = sorted({str(m.get("id")) for m in data.get("data") or [] if m.get("id")})
     pre = PROVIDERS[provider]["prefix"]
-    chat = [m for m in ids if m.startswith(pre) and not any(w in m for w in ("image", "audio", "realtime",
-                                                                              "tts", "transcribe", "embedding", "vision"))]
+    chat = [m for m in ids if m.startswith(pre) and not any(w in m for w in SKIP_WORDS)]
     security.audit("user", "cloud.test", provider, {"models": len(ids)})
     return {"ok": True, "models": chat or ids}
 
 
-def chat_json(provider: str, system: str, user: str, *, actor: str, timeout: Optional[float] = None) -> Dict[str, Any]:
+def chat_json(provider: str, system: str, user: str, *, actor: str, timeout: Optional[float] = None,
+              meta: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     why = ready(provider)
     if why:
         raise CloudError(why)
@@ -152,7 +174,13 @@ def chat_json(provider: str, system: str, user: str, *, actor: str, timeout: Opt
             raise
         body.pop("response_format")  # some models refuse the JSON switch: ask again without it
         data = _request(provider, "/chat/completions", body, tmo)
+    if not data.get("choices"):
+        raise CloudError(f"{PROVIDERS[provider]['name']}: חזרה תשובה ריקה")
     text = ((data.get("choices") or [{}])[0].get("message") or {}).get("content") or ""
+    if meta is not None:
+        u = data.get("usage") or {}
+        meta.update({"tokens_in": u.get("prompt_tokens"), "tokens_out": u.get("completion_tokens"),
+                     "model": model})
     security.audit(actor, "cloud.chat", f"{provider}/{model}",
                    {"chars_out": len(system) + len(user), "chars_back": len(text), "sec": round(time.time() - t0, 1)})
     s = text.strip()

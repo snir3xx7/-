@@ -23,6 +23,8 @@ function AgentForm({ a, tools, skills, onSave, onClose }: any) {
           <option value="template">תבנית בלבד</option>
           <option value="cloud:openai">ChatGPT (ענן, בתשלום — צריך הפעלה במסך פרטיות)</option>
           <option value="cloud:xai">Grok (ענן, בתשלום — צריך הפעלה במסך פרטיות)</option>
+          <option value="cloud:inferway">Inferway (ענן, מכסה חינמית — צריך הפעלה במסך פרטיות)</option>
+          <option value="cloud:malibu">Malibu (ענן, רק לנתוני דמה — צריך הפעלה במסך פרטיות)</option>
         </select>
       </div>
       <div className="field">
@@ -89,7 +91,7 @@ export default function Agents() {
               <td><b>{a.name}</b>{a.builtin && <div className="muted">מובנה</div>}</td>
               <td>{a.mission}</td>
               <td className="mono">{a.inputs.join(", ")}</td>
-              <td>{a.model === "template" ? "תבנית" : a.model === "cloud:openai" ? "ChatGPT ☁️" : a.model === "cloud:xai" ? "Grok ☁️" : "מקומי"}</td>
+              <td>{a.model === "template" ? "תבנית" : a.model === "cloud:openai" ? "ChatGPT ☁️" : a.model === "cloud:xai" ? "Grok ☁️" : a.model === "cloud:inferway" ? "Inferway ☁️" : a.model === "cloud:malibu" ? "Malibu ☁️" : "מקומי"}</td>
               <td className="mono">{a.tools.join(", ")}</td>
               <td>{a.budget.seconds}ש׳ / {a.budget.calls}</td>
               <td>{a.enabled ? "פעיל" : "מושבת"}</td>

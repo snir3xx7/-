@@ -40,7 +40,8 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
     },
     # optional ChatGPT / Grok for chosen agents: text only, needs consent + the user's own key (kept apart, 0600)
     "cloud": {"enabled": False, "consent_at": "", "timeout_s": 120,
-              "providers": {"openai": {"model": ""}, "xai": {"model": ""}},
+              "providers": {"openai": {"model": ""}, "xai": {"model": ""}, "inferway": {"model": ""},
+                            "malibu": {"model": ""}},
               "provider": "", "base_url": "", "model": "", "note": "כבוי כברירת מחדל"},
     "mlx": {"python": "", "command": "", "model": "", "label": "", "steps": 9},
     "ltx": {"command": "", "model": "", "gemma": "", "mode": "distilled", "low_ram": False,

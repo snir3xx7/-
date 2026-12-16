@@ -179,6 +179,41 @@ class Units(unittest.TestCase):
         finally:
             config.DATA_DIR, config.SETTINGS_PATH = old
 
+    def test_brain_comparison_sends_only_the_dummy_brief(self):
+        import time as _t
+        from backend import llm
+        sent = []
+        brief = {"concept": "רוכבת", "concept_en": "a cyclist"}
+        shot = {"duration": 3, "frame_size": "wide", "angle": "eye", "camera_move": "pan", "lighting": "sunset",
+                "action": "רוכבת", "action_en": "a cyclist rides"}
+        answers = [brief, {"shots": [shot] * 2}, {"shots": [shot] * 3}, {"oops": 1}, brief, {"shots": [shot] * 3}]
+
+        def fake(system, user, **kw):
+            sent.append((user, kw.get("model")))
+            return answers.pop(0)
+        with mock.patch.object(llm, "status", return_value={"available": True, "model": "m1", "models": ["m1", "m2", "nomic-embed"]}), \
+                mock.patch.object(llm, "chat_json", side_effect=fake), \
+                mock.patch.object(orchestrator.security, "audit"), \
+                mock.patch.object(orchestrator, "get_agent", return_value=None):
+            ids = [b["id"] for b in orchestrator.bench_brains()]
+            self.assertIn("local:m2", ids)
+            self.assertNotIn("local:nomic-embed", ids)
+            with self.assertRaises(ValueError):
+                orchestrator.bench_start(["local:evil"])
+            orchestrator.bench_start(["local", "local:m2"])
+            for _ in range(100):
+                if not orchestrator.bench_status()["running"]:
+                    break
+                _t.sleep(0.05)
+        st = orchestrator.bench_status()
+        self.assertFalse(st["running"])
+        by = {r["brain"]: r for r in st["summary"]}
+        self.assertTrue(by, st)
+        self.assertEqual((by["local"]["ok"], by["local"]["first_try"]), (2, 1))  # 2 shots instead of 3 → retried
+        self.assertEqual((by["local:m2"]["ok"], by["local:m2"]["first_try"]), (2, 1))  # bad brief → retried
+        self.assertEqual([m for _, m in sent], [None, None, None, "m2", "m2", "m2"])
+        self.assertTrue(all(orchestrator.BENCH_REQUEST in u for u, _ in sent))
+
     def test_cloud_agents_send_text_only_after_consent_and_fall_back_locally(self):
         import json as _j, os, threading
         from http.server import BaseHTTPRequestHandler, HTTPServer
@@ -206,6 +241,8 @@ class Units(unittest.TestCase):
                 seen.append(("POST", self.path, self.headers.get("Authorization"), body))
                 if self.headers.get("Authorization") == "Bearer " + "b" * 30:
                     return self._send(401, {"error": "bad"})
+                if self.headers.get("Authorization") == "Bearer " + "c" * 30:  # a gateway failing inside a 200
+                    return self._send(200, {"error": {"code": "late_commit", "message": "upstream failed"}})
                 self._send(200, {"choices": [{"message": {"content": '{"title": "שלום"}'}}]})
         srv = HTTPServer(("127.0.0.1", 0), H)
         threading.Thread(target=srv.serve_forever, daemon=True).start()
@@ -238,6 +275,16 @@ class Units(unittest.TestCase):
                 with mock.patch.object(orchestrator, "_task_update"), \
                         mock.patch.object(llm, "chat_json", return_value={"title": "מקומי"}) as local, \
                         mock.patch.object(llm, "status", return_value={"available": True}):
+                    # a project is "local only" until it is allowed: nothing is sent at all
+                    with mock.patch.object(orchestrator, "project_allows_cloud", return_value=False):
+                        a0 = dict(agent)
+                        self.assertEqual(orchestrator._call_agent(a0, Out, "write", {"brief": {}}, "t").title, "מקומי")
+                        self.assertIn("מקומי בלבד", a0["_used"])
+                    self.assertFalse([x for x in seen if x[0] == "POST"])
+                    local.reset_mock()
+                    allow = mock.patch.object(orchestrator, "project_allows_cloud", return_value=True)
+                    allow.start()
+                    self.addCleanup(allow.stop)
                     o = orchestrator._call_agent(dict(agent), Out, "write", {"brief": {"idea": "רוכב בלילה"}}, "t")
                     self.assertEqual(o.title, "שלום")
                     local.assert_not_called()
@@ -254,6 +301,12 @@ class Units(unittest.TestCase):
                     o = orchestrator._call_agent(a2, Out, "write", {"brief": {}}, "t")
                     self.assertEqual(o.title, "מקומי")
                     self.assertIn("המפתח נדחה", a2["_used"])
+                    # an error tucked inside an ordinary answer also means "go on locally", not "retry"
+                    cloud.set_key("openai", "c" * 30)
+                    a4 = dict(agent)
+                    self.assertEqual(orchestrator._call_agent(a4, Out, "write", {}, "t").title, "מקומי")
+                    self.assertIn("upstream failed", a4["_used"])
+                    cloud.set_key("openai", key)
                     # switched off: the cloud agent works locally without sending anything
                     n = len(seen)
                     config.save_settings({"cloud": {"enabled": False, "consent_at": ""}})
