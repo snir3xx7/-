@@ -1056,6 +1056,14 @@ class StudioTests(unittest.TestCase):
             self.assertTrue(card["reference"]["keep"])
             self.assertEqual(len(card["understood"]["shots"]), len(doc["shots"]))  # "how I understood the request"
             self.assertTrue(all(s["action"] for s in card["understood"]["shots"]))
+            self.assertEqual(card["progress"]["percent"], 100)  # delivered: the bar is full
+            tl = c.get(f"/api/projects/{pid}/activity")
+            self.assertEqual(tl["progress"]["state"], "done")
+            lanes = {ln["id"] for ln in tl["lanes"]}
+            self.assertTrue({"video_operator", "film_editor", "delivery"} <= lanes, lanes)
+            self.assertTrue(all(i["start"] and i["end"] and i["end"] >= i["start"] for i in tl["items"]))
+            self.assertTrue(any(s["key"] == "plan" for s in tl["stages"]))
+            self.assertLessEqual(tl["t0"], min(i["start"] for i in tl["items"]))
         finally:
             c.patch("/api/settings", {"video_engine": "auto"})
         note("'like this video': pace measured from the reference (shots, cut length) and used for the plan, the "

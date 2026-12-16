@@ -2,6 +2,7 @@ import React, { useState } from "react";
 import { api, dataUrl } from "../api";
 import { run, usePoll } from "../ui";
 import { setCurrentPid } from "./Home";
+import AgentTimeline, { ProgressHead } from "../AgentTimeline";
 
 // "My productions": every automatic run as one card — where it is, how long is left, and one button to cancel.
 
@@ -75,6 +76,7 @@ function DraftPicker({ p, onChange }: { p: any; onChange: () => void }) {
 
 export function ProductionCard({ p, onChange, onClose }: { p: any; onChange: () => void; onClose?: () => void }) {
   const [label, kind] = state(p);
+  const [tl, setTl] = useState(false);
   // the brief keeps the whole command ("קליפ של 10 שניות ב־16:9 על …"); the card shows just the idea
   const idea = String(p.idea || "").replace(/^קליפ (של [\d.]+ שניות|באורך השיר) ב־\S+( על )?/, "").replace(/ מהחומר שהעליתי$/, "");
   const cancel = async () => {
@@ -102,9 +104,13 @@ export function ProductionCard({ p, onChange, onClose }: { p: any; onChange: () 
       {idea && idea !== p.name && <div className="muted idea">{idea}</div>}
       {!p.delivered && !p.cancelled && (
         <>
-          <div className="bar" title={`${p.percent}%`}>
-            <i style={{ width: `${Math.max(3, p.percent)}%` }} />
-          </div>
+          {p.progress && p.progress.state !== "none" ? (
+            <ProgressHead p={p.progress} compact />
+          ) : (
+            <div className="bar" title={`${p.percent}%`}>
+              <i style={{ width: `${Math.max(3, p.percent)}%` }} />
+            </div>
+          )}
           <div className="now">
             {p.active && <span className="spinner" />}
             <span>
@@ -120,7 +126,7 @@ export function ProductionCard({ p, onChange, onClose }: { p: any; onChange: () 
               {p.queued ? ` · עוד ${p.queued} בתור` : ""}
             </div>
           ))}
-          {p.active && p.eta?.sec > 0 && (
+          {p.active && p.eta?.sec > 0 && !p.progress && (
             <div className="eta">
               ⏱️ נשאר בערך <b>{dur(p.eta.sec)}</b> · סיום משוער <b>{clock(p.eta.finish)}</b>
               {!p.eta.measured && <span className="muted"> (הערכה ראשונית — תתדייק אחרי השוט הראשון)</span>}
@@ -133,6 +139,14 @@ export function ProductionCard({ p, onChange, onClose }: { p: any; onChange: () 
             </div>
           )}
           {p.halted && <div className="blocker">⚠️ {p.halted}</div>}
+        </>
+      )}
+      {(p.active || p.delivered || p.halted) && (
+        <>
+          <button className="small ghost atl-toggle" onClick={() => setTl(!tl)} aria-expanded={tl}>
+            {tl ? "▾ הסתר ציר זמן" : "🧭 ציר זמן של הסוכנים"}
+          </button>
+          {tl && <AgentTimeline pid={p.id} compact noHead={!p.delivered && !p.cancelled && !!p.progress} />}
         </>
       )}
       {p.understood && (

@@ -881,5 +881,55 @@ class ComfyInBackground(unittest.TestCase):
             config.DATA_DIR, config.SETTINGS_PATH, config.LOGS_DIR = old[1], old[2], old[3]
 
 
+class ActivityProgress(unittest.TestCase):
+    """The percent bar: time worked against time left; waiting for the user is not work."""
+
+    def _doc(self, **prod):
+        steps = [{"key": "plan", "label": "תכנון", "status": "done", "started": 1000, "finished": 1100},
+                 {"key": "look", "label": "לוק", "status": "done", "started": 1100, "finished": 1300,
+                  "waits": [[1200, 1250]]},
+                 {"key": "takes", "label": "טייקים", "status": "active", "started": 1300},
+                 {"key": "delivered", "label": "נמסר", "status": "pending"}]
+        base = {"active": True, "stage": "takes", "started": 1000, "steps": steps}
+        base.update(prod)
+        return {"id": "p1", "production": base}
+
+    def test_percent_counts_work_and_not_the_wait(self):
+        from backend import activity, pipeline
+        with mock.patch.object(pipeline, "eta", return_value={"sec": 350, "measured": True}):
+            p = activity.progress(self._doc(), now=1400)
+        self.assertEqual(p["state"], "running")
+        self.assertEqual(p["waited"], 50)
+        self.assertEqual(p["worked"], 350)
+        self.assertEqual(p["percent"], 50)
+        self.assertEqual(p["finish"], 1750)
+        self.assertEqual((p["steps_done"], p["steps_total"]), (2, 4))
+
+    def test_waiting_for_approval_stops_the_clock_and_has_no_finish(self):
+        from backend import activity, pipeline
+        d = self._doc()
+        d["production"]["steps"][2].update({"status": "waiting", "waiting_since": 1350, "detail": "אשר טייקים"})
+        with mock.patch.object(pipeline, "eta", return_value={"sec": 100}):
+            p = activity.progress(d, now=1500)
+        self.assertEqual(p["state"], "waiting")
+        self.assertEqual(p["waited"], 200)
+        self.assertIsNone(p["finish"])
+        self.assertEqual(p["waiting"]["detail"], "אשר טייקים")
+
+    def test_stage_floor_done_and_stopped(self):
+        from backend import activity, pipeline
+        with mock.patch.object(pipeline, "eta", return_value={"sec": 100000}):
+            p = activity.progress(self._doc(), now=1400)
+        self.assertEqual(p["percent"], 45)   # half of the stages done, times 0.9
+        d = self._doc(stage="delivered")
+        d["production"]["steps"][3].update({"status": "done", "finished": 2000})
+        self.assertEqual(activity.progress(d, now=9999)["percent"], 100)
+        self.assertEqual(activity.progress(d, now=9999)["elapsed"], 1000)
+        s = activity.progress(self._doc(active=False, halted="נעצר"), now=1400)
+        self.assertEqual(s["state"], "stopped")
+        self.assertIsNone(s["percent"])
+        self.assertEqual(activity.progress({"id": "x", "production": {}})["state"], "none")
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

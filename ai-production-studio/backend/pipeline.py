@@ -705,7 +705,9 @@ def start(pid: str, engine: str, opts: Dict[str, Any]) -> Dict[str, Any]:
     def mut(d):
         approvals.reset(pid, ["blockout", "concept", "budget", "takes_review", "roughcut", "missing_take"])
         d["production"] = {"active": True, "engine": engine, "stage": "plan", "started": db.now(),
-                           "options": opts, "steps": [{"key": k, "label": l, "status": "pending"} for k, l in STEPS],
+                           "options": opts, "steps": [{"key": k, "label": l, "status": "active" if k == "plan" else "pending",
+                                                       **({"started": db.now()} if k == "plan" else {})}
+                                                      for k, l in STEPS],
                            "notes": [], "engine_label": ENGINES[engine]["label"],
                            "proves_he": ENGINES[engine]["proves_he"], "workflow_id": opts.get("workflow_id")}
         if opts.get("workflow_id"):
@@ -974,8 +976,18 @@ def stop(pid: str) -> None:
 
 
 def _set_step(d, key, status, detail=""):
+    now = db.now()
     for s in d["production"]["steps"]:
         if s["key"] == key:
+            # when each stage started, waited and finished: drawn on the production timeline
+            if status in ("active", "waiting") and not s.get("started"):
+                s["started"] = now
+            if status == "waiting" and s.get("status") != "waiting":
+                s["waiting_since"] = now
+            if s.get("status") == "waiting" and status != "waiting" and s.get("waiting_since"):
+                s.setdefault("waits", []).append([s.pop("waiting_since"), now])
+            if status in ("done", "skipped", "failed"):
+                s["finished"] = now
             s["status"] = status
             if detail:
                 s["detail"] = detail

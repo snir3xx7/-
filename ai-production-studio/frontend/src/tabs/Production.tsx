@@ -3,6 +3,7 @@ import { api, dataUrl, fmt, when } from "../api";
 import { ProduceDialog } from "../Chat";
 import type { TabProps } from "../pages/Project";
 import { Badge, Empty, run, usePoll } from "../ui";
+import AgentTimeline from "../AgentTimeline";
 
 export function Approvals({ pid, onDone }: { pid?: string; onDone?: () => void }) {
   const [aps, reload] = usePoll(() => api.get(`/api/approvals?status=pending${pid ? `&project_id=${pid}` : ""}`), 2500, [pid]);
@@ -120,6 +121,12 @@ export function ProductionTab({ pid, doc, reload }: TabProps) {
       </div>
       {pr.halted && <div className="blocker"><b>ההפקה נעצרה:</b> {pr.halted}</div>}
       <Approvals pid={pid} onDone={reload} />
+      {pr.steps && (
+        <div className="panel">
+          <h3 style={{ marginTop: 0 }}>🧭 ציר זמן של הסוכנים</h3>
+          <AgentTimeline pid={pid} />
+        </div>
+      )}
       {pr.steps ? (
         <div className="steps">
           {pr.steps.map((s: any) => (

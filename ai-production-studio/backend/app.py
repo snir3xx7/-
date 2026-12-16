@@ -18,7 +18,7 @@ from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTextResponse, RedirectResponse, Response
 from pydantic import BaseModel
 
-from . import (aistudio, approvals, bridge, builtin_wf, cloud, loras, comfy, comfylaunch, config, db, editor, exports, jobs, llm, lookbook, ltx_adapter, media, mlx_adapter, moments, reference, updater, enhance, lyrics,
+from . import (activity, aistudio, approvals, bridge, builtin_wf, cloud, loras, comfy, comfylaunch, config, db, editor, exports, jobs, llm, lookbook, ltx_adapter, media, mlx_adapter, moments, reference, updater, enhance, lyrics,
                orchestrator, pipeline, planner, projects, security, skills, speech, syscheck, tools, turbomlx)
 
 app = FastAPI(title="אולפן הפקה AI", docs_url=None, redoc_url=None, openapi_url=None)
@@ -1059,6 +1059,12 @@ def plan_template(pid: str, body: Dict[str, Any]):
     return orchestrator.plan(pid, {**req, "intent": "plan"}, force_template=bool(body.get("force_template")))
 
 
+@app.get("/api/projects/{pid}/activity")
+def project_activity(pid: str):
+    """The production on one time line: a lane per agent, the stages, and the percent until it is ready."""
+    return activity.timeline(pid)
+
+
 @app.post("/api/projects/{pid}/prompts/regenerate")
 def regen_prompts(pid: str):
     orchestrator.regenerate_prompts(pid)
@@ -1747,6 +1753,7 @@ def productions(archived: int = 0):
             "running": [{"id": j["id"], "title": j["title"], "started": j["started"]} for j in js if j["status"] == "running"],
             "queued": len([j for j in js if j["status"] == "queued"]),
             "eta": pipeline.eta(p["id"], doc), "started": prod.get("started"), "updated": p.get("updated"),
+            "progress": activity.progress(doc),
             "created": p.get("created"), "archived": bool(p.get("archived")),
             "plan_review": review.text_he(prod["plan_review"]) if prod.get("plan_review") else None,
             "film": film and {"path": film["path"], "poster": film.get("poster"), "duration": film.get("duration"),
