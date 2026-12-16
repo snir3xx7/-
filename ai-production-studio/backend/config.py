@@ -65,7 +65,9 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
     "allowed_folders": [],
     # the user's own "AI studio" (ai-video-agent), shown inside this studio and started when that screen opens
     "ai_studio": {"enabled": True, "script": "", "python": "", "port": 8770, "autostart": False},
-    "notifications": {"enabled": True},  # a Mac notification when a production is ready or stopped
+    "notifications": {"enabled": True},
+    # access from the user's phone through Tailscale (their own devices only); off until they turn it on
+    "remote": {"enabled": False, "host": "", "aistudio": False, "keep_awake": True, "devices": []},  # a Mac notification when a production is ready or stopped
     "video_engine": "auto",  # "auto" (what is connected) | "" (ask) | "comfyui" | "mlx" | "demo"
 }
 

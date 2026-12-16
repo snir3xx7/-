@@ -4,6 +4,7 @@ import { run, toast } from "../ui";
 import UpdatePanel from "./UpdatePanel";
 import CloudPanel from "./CloudPanel";
 import LoraPanel from "./LoraPanel";
+import PhoneAccess from "./PhoneAccess";
 
 // The chat model in plain sight (it used to be only under "advanced → connections"): one click tests it and uses it.
 function ModelPicker({ s, onSaved }: { s: any; onSaved: () => void }) {
@@ -117,7 +118,7 @@ function GuidePanel({ s, save }: { s: any; save: (p: any) => Promise<void> }) {
 }
 
 const SECTIONS: [string, string][] = [
-  ["general", "⭐ כללי"], ["auto", "🤖 אוטומציה"], ["engines", "🎬 מנועים"], ["lora", "🧩 LoRA"], ["disk", "💾 דיסק וקבצים"], ["privacy", "🔒 פרטיות"],
+  ["general", "⭐ כללי"], ["auto", "🤖 אוטומציה"], ["engines", "🎬 מנועים"], ["lora", "🧩 LoRA"], ["phone", "📱 גישה מהטלפון"], ["disk", "💾 דיסק וקבצים"], ["privacy", "🔒 פרטיות"],
 ];
 
 export default function Settings() {
@@ -174,6 +175,7 @@ export default function Settings() {
       </div>
       </>}
       {sec === "disk" && <DiskCleanup />}
+      {sec === "phone" && <PhoneAccess />}
       {sec === "auto" && <>
       <div className="panel">
         <h3>מצב אישורים ברירת מחדל</h3>

@@ -400,3 +400,35 @@ option { background: #0e1322; color: var(--text); }
   background: linear-gradient(120deg, rgba(122, 162, 255, 0.10), rgba(155, 120, 255, 0.08)); }
 .atl-item.k-turn_wait { background: repeating-linear-gradient(135deg, rgba(255, 196, 92, 0.55) 0 4px, transparent 4px 8px);
   border: 1px solid rgba(255, 196, 92, 0.6); animation: none; }
+
+/* ---------------------------------------------------------------- phone access + phone-sized screens */
+.phone-access .steps-list { padding-inline-start: 20px; }
+.phone-access .steps-list li { margin: 4px 0; color: var(--muted, #9aa4bd); }
+.phone-access .steps-list li.done { color: #3fb950; }
+.phone-access .warn { color: #f0b429; }
+.pair-code { background: rgba(109, 93, 252, 0.12); border: 1px solid var(--accent); border-radius: 14px; padding: 14px; text-align: center; margin: 8px 0; }
+.pair-code .big-code { font-size: 40px; font-weight: 800; letter-spacing: 6px; margin: 6px 0; }
+.phone-access .devices { list-style: none; padding: 0; }
+.phone-access .devices li { padding: 6px 0; border-bottom: 1px solid var(--line); }
+
+@media (max-width: 700px) {
+  .app { height: 100dvh; }
+  .topbar { padding: 6px 8px; gap: 4px; overflow-x: auto; flex-wrap: nowrap; }
+  .topbar .brand { display: none; }
+  .topbar a.nav { padding: 7px 10px; white-space: nowrap; font-size: 14px; }
+  .topbar .top-info, .topbar .adv-toggle, .topbar .nav-sep { display: none; }
+  .main { padding: 10px; }
+  .panel { padding: 12px; border-radius: 12px; }
+  .proj-layout, .bo-main { grid-template-columns: 1fr !important; }
+  .grid3, .grid2 { grid-template-columns: 1fr !important; }
+  .hero-card { padding: 16px !important; }
+  .hero-input { font-size: 16px; }   /* 16px: the phone does not zoom in when typing */
+  input, select, textarea { font-size: 16px; }
+  button { min-height: 40px; }
+  .tab-groups, .sub-tabs, .settings-tabs { overflow-x: auto; flex-wrap: nowrap; }
+  .tab-groups > *, .sub-tabs > *, .settings-tabs > * { white-space: nowrap; flex: 0 0 auto; }
+  video { max-width: 100%; height: auto; }
+  .atl { overflow-x: auto; }
+  .modal { width: 94vw !important; max-height: 88dvh; overflow: auto; }
+}
+.phone-access label.row { flex-wrap: nowrap; align-items: flex-start; }

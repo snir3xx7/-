@@ -91,10 +91,10 @@ export default function App() {
           {adv ? "🔧 מצב מתקדם: פועל" : "🔧 מצב מתקדם"}
         </button>
         <span className="spacer" />
-        <span className="muted" title="השרת מאזין רק למחשב הזה">
-          127.0.0.1 · {session.llm?.available ? `מודל: ${session.llm.model}` : "ללא מודל שיחה"}
+        <span className="muted top-info" title={session.phone ? "מחובר מהטלפון דרך Tailscale" : "השרת מאזין רק למחשב הזה"}>
+          {session.phone ? "📱 מהטלפון" : "127.0.0.1"} · {session.llm?.available ? `מודל: ${session.llm.model}` : "ללא מודל שיחה"}
         </span>
-        <button
+        {!session.phone && <button
           className="small danger"
           onClick={async () => {
             if (!confirm("לכבות הכול? (האולפן, הסטודיו AI ו־ComfyUI שהאולפן הפעיל.) עבודות פתוחות ימשיכו מהשלב האחרון בהפעלה הבאה.")) return;
@@ -103,7 +103,7 @@ export default function App() {
           }}
         >
           כבה הכול
-        </button>
+        </button>}
       </header>
       <main className={`main ${page === "ai" ? "full" : ""}`}>
         {page === "home" && <Home session={session} advanced={adv} />}

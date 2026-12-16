@@ -40,7 +40,14 @@ class Server:
 
     @classmethod
     def start(cls):
-        env = dict(os.environ, STUDIO_DATA=str(DATA), STUDIO_PORT=str(PORT))
+        fake = WORK / "fakebin"
+        fake.mkdir(exist_ok=True)
+        ts = fake / "tailscale"   # a stand-in for Tailscale: answers "status" and logs every call
+        ts.write_text('#!/bin/sh\necho "$@" >> "$(dirname "$0")/ts.log"\n'
+                      'case "$1" in status) echo \'{"BackendState":"Running","Self":{"DNSName":"studio-test.tail1234.ts.net."}}\';; esac\n'
+                      'exit 0\n')
+        ts.chmod(0o755)
+        env = dict(os.environ, STUDIO_DATA=str(DATA), STUDIO_PORT=str(PORT), STUDIO_TAILSCALE=str(ts))
         cls.proc = subprocess.Popen([PY, "-m", "backend.app"], cwd=str(ROOT), env=env,
                                     stdout=open(WORK / "server.log", "a"), stderr=subprocess.STDOUT)
         for _ in range(100):
@@ -1359,6 +1366,124 @@ class StudioTests(unittest.TestCase):
         c.patch("/api/settings", {"video_engine": "demo"})
         note("short clips go straight to filming (quick mode); 'באיכות מלאה' keeps every stage; "
              "ComfyUI gets its video workflow picked automatically", True, "DEMO engine")
+
+    def test_27_phone_access_through_tailscale(self):
+        import http.client
+        import urllib.parse
+        c = self.c
+        PH = "studio-test.tail1234.ts.net"
+
+        def ph(method, path, body=None, cookie="", origin=f"https://{PH}", ctype="application/x-www-form-urlencoded"):
+            h = {"Host": PH}
+            if origin:
+                h["Origin"] = origin
+            if cookie:
+                h["Cookie"] = cookie
+            if body is not None:
+                h["Content-Type"] = ctype
+            k = http.client.HTTPConnection("127.0.0.1", PORT, timeout=30)
+            k.request(method, path, body=body, headers=h)
+            r = k.getresponse()
+            out = (r.status, r.getheader("location") or "", r.getheader("set-cookie") or "", r.read())
+            k.close()
+            return out
+        # off by default: the phone address is refused like any other host
+        self.assertFalse(c.get("/api/remote/status")["enabled"])
+        self.assertEqual(ph("GET", "/api/projects")[0], 403)
+        st = c.get("/api/remote/status")
+        self.assertTrue(st["installed"] and st["running"])
+        self.assertEqual(st["host"], PH)
+        r = c.post("/api/remote/enable", {"aistudio": False})
+        self.assertTrue(r["ok"], r)
+        log = (WORK / "fakebin" / "ts.log").read_text()
+        self.assertIn(f"serve --bg --https=443 http://127.0.0.1:{PORT}", log)
+        self.assertNotIn("funnel", log)          # never opened to the internet
+        # not paired: the API is closed, pages go to the pairing screen, the main key does not work from outside
+        self.assertEqual(ph("GET", "/api/projects")[0], 401)
+        self.assertEqual(ph("GET", "/")[:2], (303, "/pair"))
+        k = http.client.HTTPConnection("127.0.0.1", PORT, timeout=30)
+        k.request("GET", "/api/projects", headers={"Host": PH, "X-Studio-Token": c.token})
+        self.assertEqual(k.getresponse().status, 401)
+        k.close()
+        self.assertEqual(ph("GET", "/pair")[0], 200)
+        # a code is made only at the computer; a wrong code, or another site's form, does not pair
+        code = c.post("/api/remote/code")["code"]
+        self.assertEqual(ph("POST", "/pair", "code=000000&name=x" if code != "000000" else "code=111111&name=x")[0], 401)
+        self.assertEqual(ph("POST", "/pair", f"code={code}&name=x", origin="https://evil.example")[0], 403)
+        st_, loc, ck, _ = ph("POST", "/pair", urllib.parse.urlencode({"code": code, "name": "האייפון שלי"}))
+        self.assertEqual((st_, loc), (303, "/"))
+        self.assertIn("studio_device=", ck)
+        self.assertIn("Secure", ck)
+        self.assertIn("HttpOnly", ck)
+        cookie = ck.split(";")[0]
+        self.assertEqual(ph("POST", "/pair", f"code={code}&name=y")[0], 401)     # the code works once
+        # paired: the phone works the studio, but cannot pair more phones or turn the studio off
+        s, _, _, b = ph("GET", "/api/projects", cookie=cookie)
+        self.assertEqual(s, 200, b[:200])
+        self.assertTrue(json.loads(ph("GET", "/api/session", cookie=cookie)[3])["phone"])
+        self.assertEqual(ph("POST", "/api/remote/code", "{}", cookie=cookie, ctype="application/json")[0], 403)
+        self.assertEqual(ph("POST", "/api/shutdown", "{}", cookie=cookie, ctype="application/json")[0], 403)
+        self.assertEqual(ph("POST", "/api/projects", json.dumps({"name": "מהטלפון"}), cookie=cookie,
+                            origin="https://evil.example", ctype="application/json")[0], 403)
+        s, _, _, b = ph("POST", "/api/projects", json.dumps({"name": "מהטלפון"}), cookie=cookie, ctype="application/json")
+        self.assertEqual(s, 200, b[:200])
+        # the AI studio through the gateway: only a paired phone, and it reaches the AI studio as the computer does
+        import threading
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+        seen = []
+
+        class Up(BaseHTTPRequestHandler):
+            def do_GET(self):
+                seen.append((self.headers.get("Host"), self.headers.get("Origin"), self.headers.get("Cookie")))
+                b = b"ai studio ok"
+                self.send_response(200); self.send_header("Content-Length", str(len(b))); self.end_headers()
+                self.wfile.write(b)
+            do_POST = do_GET
+
+            def log_message(self, *a):
+                pass
+        up = ThreadingHTTPServer(("127.0.0.1", 8770), Up)
+        threading.Thread(target=up.serve_forever, daemon=True).start()
+        try:
+            self.assertTrue(c.post("/api/remote/enable", {"aistudio": True})["ok"])
+            self.assertIn("serve --bg --https=8443 http://127.0.0.1:8771", (WORK / "fakebin" / "ts.log").read_text())
+
+            def ai(method, cookie="", origin=None, hst=f"{PH}:8443"):
+                k = http.client.HTTPConnection("127.0.0.1", 8771, timeout=30)
+                h = {"Host": hst}
+                if cookie:
+                    h["Cookie"] = cookie
+                if origin:
+                    h["Origin"] = origin
+                k.request(method, "/api/x", body=b"{}" if method == "POST" else None, headers=h)
+                r = k.getresponse()
+                out = (r.status, r.read())
+                k.close()
+                return out
+            self.assertEqual(ai("GET")[0], 401)
+            self.assertEqual(ai("GET", cookie, hst="evil.example")[0], 403)
+            self.assertEqual(ai("POST", cookie, origin="https://evil.example")[0], 403)
+            self.assertEqual(ai("GET", cookie), (200, b"ai studio ok"))
+            self.assertEqual(ai("POST", cookie, origin=f"https://{PH}:8443")[0], 200)
+            self.assertEqual(seen[-1], ("127.0.0.1:8770", "http://127.0.0.1:8770", None))   # our key is not passed on
+            self.assertEqual(c.get("/api/aistudio").get("url"), "http://127.0.0.1:8770/")       # the computer: as before
+            self.assertEqual(json.loads(ph("GET", "/api/aistudio", cookie=cookie)[3])["url"], f"https://{PH}:8443/")
+        finally:
+            up.shutdown()
+        devs = c.get("/api/settings")["remote"]["devices"]
+        self.assertEqual([d["name"] for d in devs], ["האייפון שלי"])
+        self.assertNotIn("hash", devs[0])          # the key's hash never leaves the server
+        # revoked: the phone is out; off: the address is refused again
+        c.req("DELETE", f"/api/remote/devices/{devs[0]['id']}")
+        self.assertEqual(ph("GET", "/api/projects", cookie=cookie)[0], 401)
+        self.assertTrue(c.post("/api/remote/disable")["ok"])
+        self.assertIn("serve --https=443 off", (WORK / "fakebin" / "ts.log").read_text())
+        self.assertIn("serve --https=8443 off", (WORK / "fakebin" / "ts.log").read_text())
+        time.sleep(2.2)
+        self.assertEqual(ph("GET", "/api/projects", cookie=cookie)[0], 403)
+        note("phone access: off by default; only through Tailscale serve (never funnel); one-time pairing code made "
+             "at the computer; device key cookie (Secure, HttpOnly); Origin checked; phone cannot pair others or shut "
+             "down; revoke and off work", True, "fake Tailscale")
 
     def test_20_draft_upgrade_makes_frames_only_for_chosen_shots(self):
         c = self.c

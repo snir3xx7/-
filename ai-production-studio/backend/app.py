@@ -18,7 +18,7 @@ from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTextResponse, RedirectResponse, Response
 from pydantic import BaseModel
 
-from . import (activity, aistudio, approvals, bridge, builtin_wf, cloud, loras, comfy, comfylaunch, config, db, editor, exports, jobs, h3_adapter, llm, lookbook, ltx_adapter, media, mlx_adapter, moments, reference, updater, enhance, lyrics,
+from . import (activity, remote, aistudio, approvals, bridge, builtin_wf, cloud, loras, comfy, comfylaunch, config, db, editor, exports, jobs, h3_adapter, llm, lookbook, ltx_adapter, media, mlx_adapter, moments, reference, updater, enhance, lyrics,
                orchestrator, pipeline, planner, projects, security, skills, speech, syscheck, tools, turbomlx)
 
 app = FastAPI(title="אולפן הפקה AI", docs_url=None, redoc_url=None, openapi_url=None)
@@ -31,10 +31,21 @@ TOKEN = ""
 async def guard(request: Request, call_next):
     port = config.PORT
     host = request.headers.get("host", "")
-    if host not in security.allowed_hosts(port):
-        return PlainTextResponse("Host not allowed", status_code=403)
     path = request.url.path
-    if path.startswith("/api/"):
+    # a request from the user's paired phone, passed on by `tailscale serve` (only when they turned it on)
+    from_phone = host not in security.allowed_hosts(port) and remote.allowed_host(host)
+    if host not in security.allowed_hosts(port) and not from_phone:
+        return PlainTextResponse("Host not allowed", status_code=403)
+    if from_phone and request.method not in ("GET", "HEAD", "OPTIONS") and not remote.origin_ok(
+            request.headers.get("origin")):
+        security.audit("unknown", "request.blocked_origin", path, {"origin": request.headers.get("origin")}, ok=False)
+        return JSONResponse({"error": "בקשה ממקור לא מורשה נחסמה"}, status_code=403)
+    if from_phone and path not in ("/pair", "/favicon.ico") and \
+            not remote.device_for(request.cookies.get(remote.COOKIE) or ""):
+        if path.startswith("/api/"):
+            return JSONResponse({"error": "הטלפון לא מצומד. פתח /pair והקלד את הקוד מהמחשב."}, status_code=401)
+        return RedirectResponse("/pair", status_code=303)
+    if path.startswith("/api/") and not from_phone:
         tok = request.cookies.get(security.COOKIE) or request.headers.get("x-studio-token") or ""
         if not tok or not secrets.compare_digest(tok, TOKEN):
             return JSONResponse({"error": "נדרש סשן מקומי. פתח את האולפן דרך Start-Studio."}, status_code=401)
@@ -43,6 +54,10 @@ async def guard(request: Request, call_next):
             if origin not in security.allowed_origins(port):
                 security.audit("unknown", "request.blocked_origin", path, {"origin": origin}, ok=False)
                 return JSONResponse({"error": "בקשה ממקור לא מורשה נחסמה"}, status_code=403)
+    if from_phone and path.startswith("/api/remote/") and path != "/api/remote/status":
+        # pairing new phones and switching phone access is done only at the computer itself
+        return JSONResponse({"error": "את הגישה מהטלפון מנהלים רק מהמחשב עצמו"}, status_code=403)
+    request.state.from_phone = from_phone
     resp = await call_next(request)
     resp.headers["X-Frame-Options"] = "DENY"
     resp.headers["X-Content-Type-Options"] = "nosniff"
@@ -51,7 +66,10 @@ async def guard(request: Request, call_next):
                                                "style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'; "
                                                "frame-ancestors 'none'; "
                                                # only the user's own AI studio on this computer may be shown inside
-                                               f"frame-src http://127.0.0.1:{aistudio.port()} http://localhost:{aistudio.port()}")
+                                               f"frame-src http://127.0.0.1:{aistudio.port()} http://localhost:{aistudio.port()}"
+                                               + (f" https://{remote.host()}:{remote.AI_PORT}" if remote.host() else ""))
+    if from_phone:
+        resp.headers["Strict-Transport-Security"] = "max-age=31536000"
     return resp
 
 
@@ -102,13 +120,16 @@ def launch(token: str = ""):
 
 
 @app.get("/api/session")
-def session():
+def session(request: Request):
     return {"ok": True, "data_dir": str(config.DATA_DIR), "url": f"http://127.0.0.1:{config.PORT}",
+            "phone": bool(getattr(request.state, "from_phone", False)),
             "llm": llm.status(), "approval_mode": config.load_settings()["approval_mode"]}
 
 
 @app.post("/api/shutdown")
-def shutdown():
+def shutdown(request: Request):
+    if getattr(request.state, "from_phone", False):
+        err(403, "מהטלפון אי אפשר לכבות את האולפן: אחרי כיבוי אין דרך להפעיל אותו שוב מרחוק")
     security.audit("user", "server.shutdown", "")
     try:
         aistudio.stop()   # one button turns everything off: the AI studio shown inside, ComfyUI (on exit), the server
@@ -155,7 +176,65 @@ def system_check():
 
 @app.get("/api/settings")
 def get_settings():
-    return config.load_settings()
+    st = config.load_settings()
+    rm = st.get("remote") or {}
+    # the phones' key hashes never leave the server
+    st["remote"] = {**rm, "devices": [{k: d.get(k) for k in ("id", "name", "created", "last_seen")}
+                                      for d in rm.get("devices") or []]}
+    return st
+
+
+# ---------------------------------------------------------------- access from the phone (Tailscale)
+
+@app.get("/api/remote/status")
+def remote_status(request: Request):
+    return {**remote.status(), "this_is_phone": bool(getattr(request.state, "from_phone", False))}
+
+
+@app.post("/api/remote/enable")
+def remote_enable(body: Dict[str, Any]):
+    return remote.enable(bool(body.get("aistudio")))
+
+
+@app.post("/api/remote/disable")
+def remote_disable():
+    return remote.disable()
+
+
+@app.post("/api/remote/code")
+def remote_code():
+    return remote.new_code()
+
+
+@app.post("/api/remote/keep_awake")
+def remote_keep_awake(body: Dict[str, Any]):
+    remote._save(keep_awake=bool(body.get("on")))
+    remote.awake_tick()
+    return remote.status()
+
+
+@app.delete("/api/remote/devices/{dev_id}")
+def remote_revoke(dev_id: str):
+    return remote.revoke(dev_id)
+
+
+@app.get("/pair")
+def pair_page():
+    return HTMLResponse(remote.PAIR_PAGE.replace("%ERR%", ""), headers={"Cache-Control": "no-store"})
+
+
+@app.post("/pair")
+async def pair_submit(request: Request):
+    if not remote.allowed_host(request.headers.get("host", "")):
+        return PlainTextResponse("צימוד נעשה רק מהטלפון, דרך הכתובת של Tailscale", status_code=403)
+    form = await request.form()
+    key = remote.pair(str(form.get("code") or ""), str(form.get("name") or ""))
+    if not key:
+        return HTMLResponse(remote.PAIR_PAGE.replace(
+            "%ERR%", '<p class="err">הקוד שגוי או שפג תוקפו. צור קוד חדש במחשב.</p>'), status_code=401)
+    r = RedirectResponse("/", status_code=303)
+    r.set_cookie(remote.COOKIE, key, httponly=True, secure=True, samesite="strict", path="/", max_age=365 * 86400)
+    return r
 
 
 ALLOWED_SETTINGS = {"comfyui", "llm", "cloud", "mlx", "ltx", "h3", "tools", "queue", "approval_mode", "uploads", "allowed_folders",
@@ -1574,10 +1653,16 @@ def produce_stop(pid: str):
 
 
 @app.get("/api/aistudio")
-def aistudio_status():
+def aistudio_status(request: Request):
     st = aistudio.status()
     if st["running"]:
         threading.Thread(target=aistudio.remember, daemon=True).start()
+    if getattr(request.state, "from_phone", False):
+        # on the phone the AI studio is reached through Tailscale too, when the user turned that on
+        rs = remote.status()
+        st["url"] = rs.get("aistudio_url") or ""
+        if not st["url"]:
+            st["phone_note_he"] = "הסטודיו AI לא פתוח לטלפון. מפעילים במחשב: הגדרות ← גישה מהטלפון ← ״גם סטודיו AI״."
     return st
 
 
@@ -2213,6 +2298,9 @@ def startup() -> str:
     except Exception:  # noqa: BLE001 — never block the start
         pass
     jobs.worker.start()
+    remote.start_awake_loop()
+    if remote.host() and (config.load_settings().get("remote") or {}).get("aistudio"):
+        remote.start_ai_proxy()
     for p in projects.list_all():
         d = projects.get(p["id"])
         if (d.get("production") or {}).get("active"):

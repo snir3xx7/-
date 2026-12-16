@@ -32,6 +32,7 @@ export const api = {
   get: <T = any>(p: string) => call<T>("GET", p),
   post: <T = any>(p: string, b: any = {}) => call<T>("POST", p, b),
   patch: <T = any>(p: string, b: any) => call<T>("PATCH", p, b),
+  del: <T = any>(p: string) => call<T>("DELETE", p),
   upload: (pid: string, file: File, role: string) => {
     const fd = new FormData();
     fd.append("role", role);
