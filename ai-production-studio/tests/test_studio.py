@@ -1342,7 +1342,23 @@ class StudioTests(unittest.TestCase):
         self.assertFalse(c.get(f"/api/projects/{pid2}")["production"]["options"].get("quick"))
         c.post(f"/api/projects/{pid2}/produce/stop", {})
         c.wait_jobs(pid2, timeout=120)
-        note("short clips go straight to filming (quick mode); 'באיכות מלאה' keeps every stage", True, "DEMO engine")
+        # ComfyUI with no workflow chosen: the main agent picks the video workflow itself (Wan starts from a frame)
+        mock = Client(COMFY_PORT, "")
+        mock.post("/mock/config", {"delay": 0.2, "fail_next": 0, "scale": 1.0})
+        wid = c.post("/api/workflows/builtin/wan22_i2v_a14b", {})["id"]
+        c.patch("/api/settings", {"video_engine": "comfyui"})
+        pid3 = c.post("/api/projects", {"name": "מהיר ב־ComfyUI"})["id"]
+        c.patch(f"/api/projects/{pid3}", {"section": "brief", "value": {"resolution": "320x180"}})
+        r = c.post(f"/api/projects/{pid3}/chat", {"text": "תפיק לי מאפס סרטון של 3 שניות על חתול ברחוב"})
+        self.assertIn("מצב מהיר", r["text"], r)
+        doc3 = c.get(f"/api/projects/{pid3}")
+        self.assertEqual(doc3["workflow_id"], wid)
+        self.assertTrue(doc3["production"]["options"].get("frames_only"))
+        c.post(f"/api/projects/{pid3}/produce/stop", {})
+        c.wait_jobs(pid3, timeout=180)
+        c.patch("/api/settings", {"video_engine": "demo"})
+        note("short clips go straight to filming (quick mode); 'באיכות מלאה' keeps every stage; "
+             "ComfyUI gets its video workflow picked automatically", True, "DEMO engine")
 
     def test_20_draft_upgrade_makes_frames_only_for_chosen_shots(self):
         c = self.c

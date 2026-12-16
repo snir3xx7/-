@@ -149,7 +149,7 @@ export function ProductionCard({ p, onChange, onClose }: { p: any; onChange: () 
           {tl && <AgentTimeline pid={p.id} compact noHead={!p.delivered && !p.cancelled && !!p.progress} />}
         </>
       )}
-      {p.understood && (
+      {p.understood?.shots?.length > 0 && (
         <details className="review">
           <summary>📝 איך הבנתי את הבקשה ({p.understood.shots.length} שוטים)</summary>
           {p.understood.logline && <p><b>בקצרה:</b> {p.understood.logline}</p>}

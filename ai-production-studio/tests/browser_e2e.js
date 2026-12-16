@@ -62,7 +62,7 @@ async function chat(page, text, expect) {
   const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1, acceptDownloads: true });
   const page = await ctx.newPage();
   const errors = [];
-  page.on("pageerror", (e) => errors.push(String(e)));
+  page.on("pageerror", (e) => errors.push(String(e) + " @ " + String(e.stack).slice(0, 600)));
   page.on("dialog", (d) => d.accept());
   const shot = (n) => page.screenshot({ path: path.join(SHOTS, n + ".png"), fullPage: false });
   try {
@@ -404,6 +404,7 @@ async function chat(page, text, expect) {
     ok("no uncaught page errors", errors.length === 0, errors.join(" | ").slice(0, 300));
   } catch (e) {
     console.error(e);
+    if (errors.length) console.error("page errors:", errors.join(" | ").slice(0, 1500));
     await shot("zz-failure").catch(() => {});
     results.push({ name: "exception", ok: false, detail: String(e).slice(0, 500) });
   } finally {

@@ -10,6 +10,7 @@ finished work.
 import math
 import os
 import shutil
+import threading
 import time
 import traceback
 from pathlib import Path
@@ -96,7 +97,8 @@ def h_render_take(job, ctx):
     shot = _shot(doc, p["shot_id"])
     spec = _spec(doc, shot)
     engine = p["engine"]
-    handles = 1.0
+    # extra footage at both ends for trimming; quick mode keeps little (each frame costs render time)
+    handles = 0.4 if ((doc.get("production") or {}).get("options") or {}).get("quick") else 1.0
     take_dur = round(shot["duration"] + handles, 3)
     prompt = (shot.get("prompt") or {}).get("main") or planner.build_prompt(doc, shot)["main"]
     if (shot.get("blockout") or {}).get("scene"):   # the camera the user directed in the grey sketch
@@ -710,7 +712,7 @@ def standing_rule_allows(mode: str, shots: int, est_s: Optional[float], est_b: O
                               f"(מגבלות: {lim_s} שוטים, {lim_m:.0f} דק׳, {lim_g:.0f}GB)"}
 
 
-def start(pid: str, engine: str, opts: Dict[str, Any]) -> Dict[str, Any]:
+def start(pid: str, engine: str, opts: Dict[str, Any], background: bool = False) -> Dict[str, Any]:
     if engine not in ENGINES:
         raise ValueError("מנוע לא מוכר")
     doc = projects.get(pid)
@@ -746,7 +748,11 @@ def start(pid: str, engine: str, opts: Dict[str, Any]) -> Dict[str, Any]:
             d["workflow_id"] = opts["workflow_id"]
     projects.mutate(pid, mut, "התחלת הפקת סרט מוגמר", "producer")
     security.audit("user", "production.start", pid, {"engine": engine})
-    advance(pid)
+    if background:
+        # planning asks the local model several times (minutes): the producer answers in the chat right away
+        threading.Thread(target=advance, args=(pid,), name=f"start-{pid}", daemon=True).start()
+    else:
+        advance(pid)
     return projects.get(pid)["production"]
 
 
@@ -934,7 +940,8 @@ def _look_stage(pid, doc, prod, mode, engine, goto):
         if not eng:
             goto("concept", "אין מנוע תמונות מחובר (MLX או workflow תמונה ב־ComfyUI) — הלוק נשאר כתוב בלבד")
             return _advance(pid)
-        look = {"engine": eng, "phase": 0, "jobs": []}
+        # quick mode with an engine that starts from a picture: straight to one frame per shot
+        look = {"engine": eng, "phase": 1 if (prod.get("options") or {}).get("frames_only") else 0, "jobs": []}
     if look["phase"] in (1, 2):
         js = [jobs.get(j) for j in look["jobs"]]
         if any(j and j["status"] in ACTIVE for j in js):
@@ -1128,6 +1135,7 @@ def _advance(pid: str) -> None:
             preq: Dict[str, Any] = {}
             if (prod.get("options") or {}).get("quick"):
                 preq["shots"] = planner.quick_shots(float(doc["brief"].get("duration") or 3))
+                preq["quick"] = True
             ran = (doc.get("reference_video") or {}).get("analysis")
             if ran:
                 # keep the reference's pace: as many shots as it would cut in this length

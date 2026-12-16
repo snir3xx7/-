@@ -1865,7 +1865,7 @@ def productions(archived: int = 0):
             "notes": (prod.get("notes") or [])[-6:],
             "reference": ((doc.get("reference_video") or {}).get("analysis") or {}).get("keep_change"),
             # the template brief's logline/tone are placeholders, not what was understood: shown only from the agent
-            "understood": shots and {"logline": (doc.get("brief") or {}).get("logline") or ""
+            "understood": None if not shots else {"logline": (doc.get("brief") or {}).get("logline") or ""
                                      if (doc.get("brief") or {}).get("source") != "template" else "",
                                      "tone": (doc.get("brief") or {}).get("tone") or ""
                                      if (doc.get("brief") or {}).get("source") != "template" else "",

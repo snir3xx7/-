@@ -423,6 +423,8 @@ def plan(pid: str, req: Dict[str, Any], actor: str = "producer", force_template:
             summary.append(f"⏭ {agent['name']}: מושבת — דילוג")
             continue
         mode = _agent_mode(agent, force_template)
+        if req.get("quick") and aid == "writer":
+            mode = "template"   # quick mode: the scene card is written from the plan, one model call less
         _task_update(tid, status="running", started=db.now(), source=mode)
         try:
             out_note = _run_step(pid, aid, agent, mode, req, tid)
@@ -1116,19 +1118,27 @@ def handle_chat(pid: str, text: str, asset_ids: Optional[List[str]] = None) -> D
     return {"id": mid, "text": reply, "meta": meta}
 
 
-def _pick_engine(doc: Dict[str, Any]) -> Tuple[str, str]:
-    """'auto' engine: the first real generator that is connected right now. Never the demo engine."""
-    from . import comfy, ltx_adapter, mlx_adapter
-
+def _video_workflow(doc: Dict[str, Any]) -> Optional[str]:
+    """The project's video workflow, or the best one imported: only a VIDEO workflow can render takes (the
+    identical-characters workflows make still pictures); a ready-made one (Wan 2.2) before an imported one."""
     def is_video(w):
         d = db.jload(w["data"], {})
         return d.get("format") == "api" and "prompt" in (d.get("mapping") or {}) and not lookbook._is_image_workflow(d)
-    # only a VIDEO workflow can render takes (the identical-characters workflows make still pictures)
     vids = [w for w in db.q("SELECT id, data FROM workflows ORDER BY created DESC") if is_video(w)]
-    # a ready-made video engine (Wan 2.2 from approved frames) comes before an imported one
     vids.sort(key=lambda w: 0 if db.jload(w["data"], {}).get("builtin") else 1)
-    wid = doc.get("workflow_id") if any(w["id"] == doc.get("workflow_id") for w in vids) else \
+    return doc.get("workflow_id") if any(w["id"] == doc.get("workflow_id") for w in vids) else \
         (vids[0]["id"] if vids else None)
+
+
+def _workflow_needs_frame(wid: Optional[str]) -> bool:
+    r = db.q1("SELECT data FROM workflows WHERE id=?", (wid,)) if wid else None
+    return bool(r) and "image" in (db.jload(r["data"], {}).get("mapping") or {})
+
+
+def _pick_engine(doc: Dict[str, Any]) -> Tuple[str, str]:
+    """'auto' engine: the first real generator that is connected right now. Never the demo engine."""
+    from . import comfy, ltx_adapter, mlx_adapter
+    wid = _video_workflow(doc)
     reasons = []
     if wid:
         from . import comfylaunch
@@ -1188,6 +1198,12 @@ def _auto_produce(pid: str, doc: Dict[str, Any], text: str, req: Dict[str, Any],
             engine = "" if engine == "auto" else engine
     elif engine == "auto":
         engine, why_not = _pick_engine(doc)
+    elif engine == "comfyui":
+        # the main agent picks the video workflow itself when the project has none
+        wid = _video_workflow(doc)
+        if wid and doc.get("workflow_id") != wid:
+            projects.mutate(pid, lambda d: d.__setitem__("workflow_id", wid), "בחירת workflow", "producer")
+            doc = projects.get(pid)
     if engine not in pipeline.ENGINES or (engine == "footage" and st.get("video_engine") == "footage"):
         for k, e in pipeline.ENGINES.items():
             if k != "footage":
@@ -1221,7 +1237,10 @@ def _auto_produce(pid: str, doc: Dict[str, Any], text: str, req: Dict[str, Any],
     if engine != "footage" and not popts.get("sketch") and not full and not (doc.get("music") or {}).get("asset_id") and (
             re.search(r"מהיר|בדיקה קצרה|בזריזות", text) or 0 < dur <= float(auto.get("quick_max_s", 10))):
         popts["quick"] = True
-        popts["lookbook"] = False
+        if engine == "comfyui" and _workflow_needs_frame(doc.get("workflow_id")):
+            popts["frames_only"] = True   # Wan starts from a picture: a start frame per shot, nothing else
+        else:
+            popts["lookbook"] = False
 
     def mut(d):
         if req.get("duration"):
@@ -1244,10 +1263,10 @@ def _auto_produce(pid: str, doc: Dict[str, Any], text: str, req: Dict[str, Any],
     projects.mutate(pid, mut, "בריף מהפקודה להפקה אוטומטית", "producer")
     has_music = bool((doc.get("music") or {}).get("asset_id"))
     if doc["shots"] and not has_music:
-        qreq = {"shots": planner.quick_shots(dur)} if popts.get("quick") and dur else {}
+        qreq = {"shots": planner.quick_shots(dur), "quick": True} if popts.get("quick") and dur else {}
         plan(pid, {**req, **qreq, "intent": "plan", "raw": idea or text})  # new idea → new board (locked shots stay)
     try:
-        pipeline.start(pid, engine, popts)
+        pipeline.start(pid, engine, popts, background=True)
     except ValueError as e:
         return f"לא התחלתי: {e}"
     if draft_note:
