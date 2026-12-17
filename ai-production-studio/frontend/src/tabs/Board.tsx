@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { api, fileUrl, fmt, ORIGIN_HE } from "../api";
 import type { TabProps } from "../pages/Project";
 import { Badge, Editable, Empty, Modal, run, Select } from "../ui";
@@ -100,7 +100,25 @@ function TakesModal({ pid, doc, shot, reload, onClose }: any) {
   );
 }
 
-function ShotCard({ pid, doc, s, reload, engine }: any) {
+// shots with a render waiting or running, read from the server's queue: survives a refresh or a restart
+function useRendering(pid: string, reload: () => void) {
+  const [busy, setBusy] = useState<Record<string, any>>({});
+  const prev = useRef<Record<string, any>>({});
+  const load = () => api.get(`/api/projects/${pid}/shots/rendering`).then((m: any) => {
+    const was = Object.keys(prev.current);
+    prev.current = m || {};
+    setBusy(prev.current);
+    if (was.some((k) => !(k in prev.current))) reload(); // a render finished: show its take
+  }).catch(() => {});
+  useEffect(() => {
+    load();
+    const t = setInterval(load, 4000);
+    return () => clearInterval(t);
+  }, [pid]);
+  return { busy, refresh: load };
+}
+
+function ShotCard({ pid, doc, s, reload, engine, job, refresh }: any) {
   const [menu, setMenu] = useState(false);
   const [edit, setEdit] = useState(false);
   const [takes, setTakes] = useState(false);
@@ -110,8 +128,11 @@ function ShotCard({ pid, doc, s, reload, engine }: any) {
   };
   const act = async (action: string, extra: any = {}) => {
     setMenu(false);
-    const r = await run(api.post(`/api/projects/${pid}/shots/${s.id}/action`, { action, ...extra }), "בוצע");
+    const r: any = await run(api.post(`/api/projects/${pid}/shots/${s.id}/action`, { action, ...extra }),
+      action === "render" ? "נשלח לעיבוד" : "בוצע");
+    if (r?.already) alert(r.note_he);
     reload();
+    refresh?.();
     return r;
   };
   const thumb = shotThumb(pid, doc, s);
@@ -123,7 +144,11 @@ function ShotCard({ pid, doc, s, reload, engine }: any) {
         <span className="muted">
           <span dir="ltr">{fmt(s.start)}–{fmt(s.end)}</span> · {s.duration} ש׳
         </span>
-        <Badge s={s.status} />
+        {job ? (
+          <span className={`badge ${job.status === "running" ? "warn" : ""}`} data-render={job.status}>
+            {job.status === "running" ? "🎬 ברינדור" : "⏳ בתור"}
+          </span>
+        ) : <Badge s={s.status} />}
         {s.locked && <span title="נעול">🔒</span>}
         <span className="spacer" />
         <button className="small" aria-haspopup="menu" aria-label={`תפריט שוט ${s.id}`} onClick={() => setMenu(!menu)}>
@@ -135,8 +160,8 @@ function ShotCard({ pid, doc, s, reload, engine }: any) {
           <button role="menuitem" onClick={() => { setEdit(!edit); setMenu(false); }}>ערוך</button>
           <button role="menuitem" onClick={() => act(s.locked ? "unlock" : "lock")}>{s.locked ? "בטל נעילה" : "נעל"}</button>
           <button role="menuitem" disabled={s.locked} onClick={() => act("alternatives")}>צור חלופות</button>
-          <button role="menuitem" disabled={s.locked || !engine} title={engine ? "" : "בחר מנוע למעלה"} onClick={() => act("render", { engine })}>
-            שלח לעיבוד ({engine || "בחר מנוע"})
+          <button role="menuitem" disabled={s.locked || !engine || !!job} title={job ? "השוט כבר בעבודה" : engine ? "" : "בחר מנוע למעלה"} onClick={() => act("render", { engine })}>
+            {job ? (job.status === "running" ? "ברינדור…" : "בתור…") : `שלח לעיבוד (${engine || "בחר מנוע"})`}
           </button>
           <button role="menuitem" onClick={() => { setTakes(true); setMenu(false); }}>החלף תוצאה / טייקים</button>
         </div>
@@ -225,6 +250,7 @@ export function TimelineBar({ doc, pid }: { doc: any; pid: string }) {
 
 export default function BoardTab({ pid, doc, reload }: TabProps) {
   const [view, setView] = useState<"cards" | "timeline">("cards");
+  const { busy, refresh } = useRendering(pid, reload);
   const [engine, setEngine] = useState("");
   const move = async (i: number, d: number) => {
     const order = doc.shots.map((s: any) => s.id);
@@ -256,7 +282,7 @@ export default function BoardTab({ pid, doc, reload }: TabProps) {
       {view === "cards" ? (
         <div className="cards">
           {doc.shots.map((s: any) => (
-            <ShotCard key={s.id} pid={pid} doc={doc} s={s} reload={reload} engine={engine} />
+            <ShotCard key={s.id} pid={pid} doc={doc} s={s} reload={reload} engine={engine} job={busy[s.id]} refresh={refresh} />
           ))}
         </div>
       ) : (

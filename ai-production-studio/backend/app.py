@@ -1143,6 +1143,12 @@ class ShotAction(BaseModel):
     params: Dict[str, Any] = {}
 
 
+@app.get("/api/projects/{pid}/shots/rendering")
+def shots_rendering(pid: str):
+    projects.get(pid)
+    return pipeline.rendering_shots(pid)
+
+
 @app.post("/api/projects/{pid}/shots/{sid}/action")
 def shot_action(pid: str, sid: str, body: ShotAction):
     doc = projects.get(pid)
@@ -1162,6 +1168,11 @@ def shot_action(pid: str, sid: str, body: ShotAction):
             err(503, "LTX לא מחובר")
         if eng == "h3" and not h3_adapter.test_connection()["ok"]:
             err(503, "MiniMax H3 לא מחובר")
+        # a second click (or a second agent) while this shot already waits or renders must not start a second render
+        busy = pipeline.active_render(pid, sid)
+        if busy:
+            return {"job_id": busy["id"], "already": True, "status": busy["status"],
+                    "note_he": f"{sid} כבר {'ברינדור' if busy['status'] == 'running' else 'בתור'} — לא נשלח שוב"}
         jid = jobs.enqueue(pid, "render_take", f"טייק {sid} ({eng})",
                            {"shot_id": sid, "engine": eng, "seed": body.seed, "workflow_id": doc.get("workflow_id"),
                             **{k: v for k, v in body.params.items() if k in ("fail_times",)}},

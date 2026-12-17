@@ -419,6 +419,102 @@ class StudioTests(unittest.TestCase):
              "submit/poll/download, restart re-attach without resubmission, render failure, server down", True,
              "MOCK — not verified against a real ComfyUI")
 
+    def test_28_comfy_cancel_restart_and_double_click(self):
+        """The ComfyUI connection under the failures seen in real use (MOCK ComfyUI): a cancel never stops
+        another app's render, a prompt lost in a ComfyUI restart is sent again to the same shot, a second click
+        does not render twice, and the card's "queued/rendering" comes from the queue (survives a refresh)."""
+        c = self.c
+        mock = Client(COMFY_PORT, "")
+        api_wf = {"1": {"class_type": "CheckpointLoaderSimple", "inputs": {"ckpt_name": "video_model_a.safetensors"}},
+                  "2": {"class_type": "CLIPTextEncode", "inputs": {"text": "x", "clip": ["1", 1]}, "_meta": {"title": "Positive"}},
+                  "3": {"class_type": "KSampler", "inputs": {"seed": 1, "steps": 4}},
+                  "4": {"class_type": "EmptyLatentVideo", "inputs": {"width": 512, "height": 288, "length": 24}},
+                  "9": {"class_type": "SaveVideo", "inputs": {"filename_prefix": "x"}}}
+        r = c.post("/api/workflows", {"name": "robust", "workflow": api_wf})
+        wid = r["id"]
+        c.patch(f"/api/workflows/{wid}/mapping", r["suggested_mapping"])
+        c.patch("/api/settings", {"comfyui": {"lost_after_s": 3}})
+        self.addCleanup(lambda: StudioTests.c.patch("/api/settings", {"comfyui": {"lost_after_s": 30}}))
+        pid = c.post("/api/projects", {"name": "comfy-robust"})["id"]
+        c.post(f"/api/projects/{pid}/chat", {"text": "תכנן קליפ של 4 שניות ב־16:9, 2 שוטים"})
+        c.patch(f"/api/projects/{pid}", {"section": "brief", "value": {"resolution": "512x288"}})
+        c.patch(f"/api/projects/{pid}", {"section": "workflow_id", "value": wid})
+
+        def job(jid):
+            return next(x for x in c.get(f"/api/jobs?project_id={pid}")["jobs"] if x["id"] == jid)
+
+        # 1) another app's prompt is running; ours waits behind it in ComfyUI's queue. Cancel ours:
+        #    it leaves the queue, and nothing interrupts the other app's render.
+        mock.post("/mock/config", {"hold": True, "foreign": ["FOREIGN-RENDER"], "delay": 0.3, "fail_next": 0,
+                                   "interrupts": [], "deleted": []})
+        try:
+            j1 = c.post(f"/api/projects/{pid}/shots/S01/action", {"action": "render", "engine": "comfyui"})["job_id"]
+            ext = wait_until(lambda: job(j1).get("external_id"), 60, what="submitted to comfy")
+            # double click while it waits: same job, nothing new is queued
+            again = c.post(f"/api/projects/{pid}/shots/S01/action", {"action": "render", "engine": "comfyui"})
+            self.assertTrue(again["already"])
+            self.assertEqual(again["job_id"], j1)
+            busy = c.get(f"/api/projects/{pid}/shots/rendering")
+            self.assertEqual(busy["S01"]["job_id"], j1)
+            self.assertEqual(busy["S01"]["count"], 1)
+            c.post(f"/api/jobs/{j1}/cancel")
+            wait_until(lambda: job(j1)["status"] == "cancelled", 60, what="cancelled")
+            st = mock.get("/mock/state")
+            self.assertIn(ext, st["deleted"], "our waiting prompt was taken off ComfyUI's queue")
+            self.assertEqual(st["interrupts"], [], "a cancel of a waiting prompt must not stop the running one")
+            self.assertNotIn("S01", c.get(f"/api/projects/{pid}/shots/rendering"))
+        finally:
+            mock.post("/mock/config", {"hold": False, "foreign": []})
+
+        # 2) cancel while OUR prompt is the one running: only then is ComfyUI interrupted, and by our id
+        mock.post("/mock/config", {"delay": 30, "interrupts": []})
+        j2 = c.post(f"/api/projects/{pid}/shots/S01/action", {"action": "render", "engine": "comfyui"})["job_id"]
+        ext2 = wait_until(lambda: job(j2).get("external_id"), 60, what="running in comfy")
+        wait_until(lambda: c.get(f"/api/projects/{pid}/shots/rendering").get("S01", {}).get("status") == "running",
+                   30, what="card says rendering")
+        c.post(f"/api/jobs/{j2}/cancel")
+        wait_until(lambda: job(j2)["status"] == "cancelled", 60, what="cancelled running")
+        self.assertEqual(mock.get("/mock/state")["interrupts"], [ext2])
+
+        # 3) ComfyUI restarts mid-render (queue and history gone): the studio notices within lost_after_s,
+        #    sends the work again, and the take lands on the same shot. No second take, no hour-long wait.
+        mock.post("/mock/config", {"delay": 4})
+        sub0 = mock.get("/mock/state")["submitted"]
+        j3 = c.post(f"/api/projects/{pid}/shots/S02/action", {"action": "render", "engine": "comfyui"})["job_id"]
+        ext3 = wait_until(lambda: job(j3).get("external_id"), 60, what="submitted S02")
+        mock.post("/mock/forget")
+        t0 = time.time()
+        done = wait_until(lambda: (lambda x: x if x["status"] in ("succeeded", "failed") else None)(job(j3)),
+                          90, what="S02 after ComfyUI restart")
+        self.assertEqual(done["status"], "succeeded", done.get("log"))
+        self.assertLess(time.time() - t0, 60)
+        self.assertNotEqual(done["external_id"], ext3, "sent again with a new prompt id")
+        self.assertIn("נעלמה", done["log"])
+        self.assertEqual(mock.get("/mock/state")["submitted"] - sub0, 2)
+        doc = c.get(f"/api/projects/{pid}")
+        mine = [t for t in doc["takes"] if t["job_id"] == j3]
+        self.assertEqual(len(mine), 1)
+        self.assertEqual(mine[0]["shot_id"], "S02")
+        self.assertIn(mine[0]["id"], next(s for s in doc["shots"] if s["id"] == "S02")["takes"])
+        # every take says which model files made it, and its negative prompt
+        self.assertEqual(mine[0]["settings"]["model_files"], ["video_model_a.safetensors"])
+        self.assertIn("negative", mine[0]["settings"])
+
+        # 4) a take that was approved stays approved when a new try fails
+        c.post(f"/api/projects/{pid}/shots/S02/action", {"action": "replace_take", "take_id": mine[0]["id"]})
+        mock.post("/mock/config", {"fail_next": 5, "delay": 0.2})
+        j4 = c.post(f"/api/projects/{pid}/shots/S02/action", {"action": "render", "engine": "comfyui"})["job_id"]
+        f4 = wait_until(lambda: (lambda x: x if x["status"] == "failed" else None)(job(j4)), 90, what="S02 fails")
+        self.assertEqual(f4["error_kind"], "render_failed")
+        self.assertGreaterEqual(f4["log"].count("נשלח ל־ComfyUI"), 2, "each retry sends again, never re-attaches to "
+                                                                      "the failed prompt")
+        mock.post("/mock/config", {"fail_next": 0, "delay": 1.5})
+        doc = c.get(f"/api/projects/{pid}")
+        self.assertEqual(next(s for s in doc["shots"] if s["id"] == "S02")["selected_take"], mine[0]["id"])
+        note("ComfyUI connection (MOCK): cancel stops only our prompt, lost prompt after restart is resent to the "
+             "same shot, double click renders once, card status from the queue, approved take kept on failure", True,
+             "MOCK — not verified against a real ComfyUI")
+
     # ------------------------------------------------------------------ local LLM path (mock)
     def test_05_llm_agents_mock(self):
         c = self.c

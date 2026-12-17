@@ -18,7 +18,10 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
 STATE = {"prompts": {}, "submitted": 0, "fail_next": 0, "delay": 1.5, "scale": 1.0, "last": None, "uploads": 0, "black": False,
-         "argv": ["main.py"], "frees": 0}
+         "argv": ["main.py"], "frees": 0,
+         # "hold": new prompts wait in queue_pending (behind a "foreign" running prompt) until released;
+         # interrupts / deletes are recorded so a test can tell whose prompt a cancel stopped
+         "hold": False, "foreign": [], "interrupts": [], "deleted": []}
 OUT = Path(sys.argv[2] if len(sys.argv) > 2 else "/tmp/mock_comfy_out")
 OUT.mkdir(parents=True, exist_ok=True)
 
@@ -71,7 +74,14 @@ OBJECT_INFO = {
 
 
 def render(pid, wf):
+    while STATE["hold"] and pid in STATE["prompts"] and not STATE["prompts"][pid].get("deleted"):
+        time.sleep(0.1)
+    if pid not in STATE["prompts"] or STATE["prompts"][pid].get("deleted"):
+        return
+    STATE["prompts"][pid]["started"] = True
     time.sleep(STATE["delay"])
+    if pid not in STATE["prompts"]:   # "ComfyUI restarted": the prompt is gone, no history
+        return
     if STATE["fail_next"] > 0:
         STATE["fail_next"] -= 1
         STATE["prompts"][pid]["status"] = {"status_str": "error", "completed": False,
@@ -129,9 +139,12 @@ class H(BaseHTTPRequestHandler):
         if u.path == "/object_info":
             return self._json(OBJECT_INFO)
         if u.path == "/queue":
-            running = [[0, p, {}, {}, []] for p, v in STATE["prompts"].items() if "outputs" not in v and
-                       not v.get("status")]
-            return self._json({"queue_running": running, "queue_pending": []})
+            live = [(p, v) for p, v in STATE["prompts"].items() if "outputs" not in v and not v.get("status")
+                    and not v.get("deleted")]
+            running = [[0, p, {}, {}, []] for p in STATE["foreign"]] + \
+                [[0, p, {}, {}, []] for p, v in live if v.get("started")]
+            pending = [[1, p, {}, {}, []] for p, v in live if not v.get("started")]
+            return self._json({"queue_running": running, "queue_pending": pending})
         if u.path.startswith("/history/"):
             pid = u.path.split("/")[-1]
             v = STATE["prompts"].get(pid)
@@ -149,6 +162,7 @@ class H(BaseHTTPRequestHandler):
             return
         if u.path == "/mock/state":
             return self._json({"submitted": STATE["submitted"], "prompts": list(STATE["prompts"].keys()),
+                               "interrupts": STATE["interrupts"], "deleted": STATE["deleted"],
                                "last": STATE["last"], "uploads": STATE["uploads"], "frees": STATE["frees"]})
         self._json({"error": "not found"}, 404)
 
@@ -176,7 +190,17 @@ class H(BaseHTTPRequestHandler):
         if u.path == "/free":
             STATE["frees"] += 1
             return self._json({})
-        if u.path in ("/interrupt", "/queue"):
+        if u.path == "/interrupt":
+            STATE["interrupts"].append(json.loads(body or b"{}").get("prompt_id"))
+            return self._json({})
+        if u.path == "/queue":
+            for d in json.loads(body or b"{}").get("delete", []):
+                STATE["deleted"].append(d)
+                if d in STATE["prompts"]:
+                    STATE["prompts"][d]["deleted"] = True
+            return self._json({})
+        if u.path == "/mock/forget":   # what a restart of ComfyUI does: queue and history are gone
+            STATE["prompts"].clear()
             return self._json({})
         if u.path == "/mock/config":
             STATE.update(json.loads(body))

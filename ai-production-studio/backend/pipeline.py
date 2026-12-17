@@ -74,6 +74,37 @@ def _video_plan(vid: Dict[str, Any], take_dur: float, w: int, h: int) -> Dict[st
 
 # ---------------------------------------------------------------- render a take
 
+RENDER_ACTIVE = ("queued", "running", "held", "blocked")
+
+
+def active_render(pid: str, sid: str) -> Optional[Dict[str, Any]]:
+    """A plain render of this shot that is already waiting or running (A/B pairs and test takes don't count)."""
+    rows = db.q("SELECT id, status, params FROM jobs WHERE project_id=? AND type='render_take' AND status IN "
+                f"({','.join('?' * len(RENDER_ACTIVE))}) ORDER BY ord", (pid, *RENDER_ACTIVE))
+    for r in rows:
+        prm = db.jload(r["params"], {}) or {}
+        if prm.get("shot_id") == sid and not prm.get("ab") and not prm.get("test"):
+            return {"id": r["id"], "status": r["status"], "params": prm}
+    return None
+
+
+def rendering_shots(pid: str) -> Dict[str, Dict[str, Any]]:
+    """Every shot with a render waiting or running: what its card shows, read from the queue (so a refresh,
+    a restart of the studio or a second window all see the same thing)."""
+    rows = db.q("SELECT id, status, params FROM jobs WHERE project_id=? AND type='render_take' AND status IN "
+                f"({','.join('?' * len(RENDER_ACTIVE))}) ORDER BY ord", (pid, *RENDER_ACTIVE))
+    out: Dict[str, Dict[str, Any]] = {}
+    for r in rows:
+        sid = (db.jload(r["params"], {}) or {}).get("shot_id")
+        if not sid:
+            continue
+        cur = out.setdefault(sid, {"status": r["status"], "job_id": r["id"], "count": 0})
+        cur["count"] += 1
+        if r["status"] == "running":
+            cur.update(status="running", job_id=r["id"])
+    return out
+
+
 @jobs.handler("render_take")
 def h_render_take(job, ctx):
     pid = job["project_id"]
@@ -169,7 +200,8 @@ def h_render_take(job, ctx):
             if asset and asset["type"] == "image":
                 values["image"] = comfy.upload_image(projects.asset_path(pid, asset))
                 settings["image_ref_used"] = ref["id"]
-        settings.update({"seed": seed, "workflow": wf_row["name"]})
+        settings.update({"seed": seed, "workflow": wf_row["name"], "model_files": comfy.model_files(wf.get("api") or {}),
+                         "negative": values.get("negative") or ""})
         if not job.get("external_id"):
             v = comfy.validate(wf["api"])
             if not v["ok"]:
@@ -187,8 +219,20 @@ def h_render_take(job, ctx):
         else:
             prompt_id = job["external_id"]
             ctx.log(f"מתחבר מחדש לעבודה קיימת ב־ComfyUI: {prompt_id} (לא נשלחה שוב)")
-        h = comfy.wait(prompt_id, ctx.log, ctx.cancelled,
-                       max(config.load_settings()["comfyui"]["timeout_s"], int(vid.get("timeout_s") or 0)))
+        try:
+            h = comfy.wait(prompt_id, ctx.log, ctx.cancelled,
+                           max(config.load_settings()["comfyui"]["timeout_s"], int(vid.get("timeout_s") or 0)))
+        except comfy.ComfyError as e:
+            if e.kind in ("render_failed", "lost"):
+                # the next attempt must send the work again: re-attaching to a prompt that failed, ran out of time
+                # or vanished in a ComfyUI restart would only fail again. Our own prompt is stopped first, so a
+                # slow one still running is not left beside the new one.
+                comfy.interrupt(prompt_id)
+                ctx.clear_external()
+                if e.kind == "lost":
+                    ctx.log(str(e))
+                    raise comfy.ComfyError(str(e), "render_failed") from e
+            raise
         outs = comfy.outputs_of(h)
         if not outs:
             raise comfy.ComfyError("הרנדר הסתיים בלי קובצי פלט", "render_failed")

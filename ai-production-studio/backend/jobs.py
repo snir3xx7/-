@@ -47,6 +47,11 @@ class Ctx:
         db.x("UPDATE jobs SET external_id=? WHERE id=?", (ext, self.id))
         self.job["external_id"] = ext
 
+    def clear_external(self) -> None:
+        """Forget the engine's id, so the next attempt sends the work again instead of re-attaching to a dead one."""
+        db.x("UPDATE jobs SET external_id=NULL WHERE id=?", (self.id,))
+        self.job["external_id"] = None
+
     def set_partial(self, data: Dict[str, Any]) -> None:
         cur = db.jload((db.q1("SELECT result FROM jobs WHERE id=?", (self.id,)) or {}).get("result"), {}) or {}
         cur.update(data)

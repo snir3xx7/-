@@ -266,22 +266,54 @@ def history(prompt_id: str) -> Optional[Dict[str, Any]]:
     return h.get(prompt_id) if isinstance(h, dict) else None
 
 
-def in_queue(prompt_id: str) -> bool:
+def queue_state(prompt_id: str) -> str:
+    """'running' when ComfyUI is working on this prompt now, 'pending' when it waits its turn, '' when not queued."""
     q = _req("/queue", timeout=10)
-    for item in q.get("queue_running", []) + q.get("queue_pending", []):
-        if len(item) > 1 and item[1] == prompt_id:
-            return True
-    return False
+    for key, state in (("queue_running", "running"), ("queue_pending", "pending")):
+        for item in q.get(key, []):
+            if len(item) > 1 and item[1] == prompt_id:
+                return state
+    return ""
+
+
+def in_queue(prompt_id: str) -> bool:
+    return bool(queue_state(prompt_id))
 
 
 def interrupt(prompt_id: str) -> None:
+    """Stop only OUR prompt. A prompt that still waits is taken off the queue; the global stop (/interrupt) is
+    sent only while ComfyUI is running this very prompt, so another app's render on the same ComfyUI (for example
+    the AI studio's) is never stopped by a cancel here. The prompt id goes with it: ComfyUI versions that know
+    the field stop only that prompt even if the running one changed a moment ago."""
     try:
-        if in_queue(prompt_id):
+        state = queue_state(prompt_id)
+        if state == "pending":
             _req("/queue", data=json.dumps({"delete": [prompt_id]}).encode(),
                  headers={"Content-Type": "application/json"})
-            _req("/interrupt", data=b"{}", headers={"Content-Type": "application/json"})
+        elif state == "running":
+            _req("/interrupt", data=json.dumps({"prompt_id": prompt_id}).encode(),
+                 headers={"Content-Type": "application/json"})
     except ComfyError:
         pass
+
+
+MODEL_INPUTS = ("ckpt_name", "unet_name", "model_name", "vae_name", "clip_name", "clip_name1", "clip_name2",
+                "clip_name3", "lora_name", "upscale_model", "control_net_name", "clip_vision")
+
+
+def model_files(api: Dict[str, Any]) -> List[str]:
+    """The model files a workflow loads (by name, as ComfyUI knows them), so every take says what made it."""
+    out = set()
+    for node in (api or {}).values():
+        for k, v in ((node or {}).get("inputs") or {}).items():
+            if k in MODEL_INPUTS and isinstance(v, str) and v:
+                out.add(v)
+    return sorted(out)
+
+
+def lost_after_s() -> float:
+    """How long a prompt may be missing from both the queue and the history before it counts as lost."""
+    return float(config.load_settings()["comfyui"].get("lost_after_s") or 30)
 
 
 def wait(prompt_id: str, log: Callable[[str], None], cancel: Callable[[], bool], timeout: float) -> Dict[str, Any]:
@@ -289,6 +321,7 @@ def wait(prompt_id: str, log: Callable[[str], None], cancel: Callable[[], bool],
     t0 = time.time()
     last = ""
     misses = 0
+    gone_since: Optional[float] = None
     while True:
         if cancel():
             interrupt(prompt_id)
@@ -315,9 +348,18 @@ def wait(prompt_id: str, log: Callable[[str], None], cancel: Callable[[], bool],
                 raise ComfyError("הרנדר נכשל: " + json.dumps(msgs, ensure_ascii=False)[:800], "render_failed")
             return h
         try:
-            state = "בתור/רץ" if in_queue(prompt_id) else "ממתין לתוצאה"
+            qs = queue_state(prompt_id)
+            state = "בתור/רץ" if qs else "ממתין לתוצאה"
         except ComfyError:
-            state = "ממתין לתוצאה"
+            qs, state = None, "ממתין לתוצאה"
+        if qs == "":
+            # neither in the queue nor in the history: ComfyUI was restarted (or its queue cleared) and this prompt
+            # is gone. Waiting for it would only run out the clock (up to an hour), so say so and let it be resent.
+            gone_since = gone_since or time.time()
+            if time.time() - gone_since >= lost_after_s():
+                raise ComfyError("העבודה נעלמה מ־ComfyUI (כנראה הופעל מחדש) — תישלח שוב", "lost")
+        else:
+            gone_since = None
         if state != last:
             log(f"ComfyUI: {state} (prompt_id={prompt_id})")
             last = state
