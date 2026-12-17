@@ -4,6 +4,26 @@ import { ProduceDialog } from "../Chat";
 import type { TabProps } from "../pages/Project";
 import { Badge, Empty, run, usePoll } from "../ui";
 import AgentTimeline from "../AgentTimeline";
+import StudioRoom from "../StudioRoom";
+
+// the agents at work: the virtual studio (a room with a station per agent) or the time line, the same data
+function AgentViews({ pid }: { pid: string }) {
+  const [view, setView] = React.useState<string>(() => localStorage.getItem("studio.agents.view") || "room");
+  const pick = (v: string) => { localStorage.setItem("studio.agents.view", v); setView(v); };
+  return (
+    <div className="panel">
+      <div className="row" style={{ alignItems: "center" }}>
+        <h3 style={{ margin: 0 }}>{view === "room" ? "🏢 האולפן" : "🧭 ציר זמן של הסוכנים"}</h3>
+        <span className="spacer" />
+        <span className="view-switch" role="group" aria-label="תצוגה">
+          <button className={`small ${view === "room" ? "primary" : ""}`} onClick={() => pick("room")}>🏢 אולפן</button>
+          <button className={`small ${view === "tl" ? "primary" : ""}`} onClick={() => pick("tl")}>🧭 ציר זמן</button>
+        </span>
+      </div>
+      {view === "room" ? <StudioRoom pid={pid} /> : <AgentTimeline pid={pid} />}
+    </div>
+  );
+}
 
 export function Approvals({ pid, onDone }: { pid?: string; onDone?: () => void }) {
   const [aps, reload] = usePoll(() => api.get(`/api/approvals?status=pending${pid ? `&project_id=${pid}` : ""}`), 2500, [pid]);
@@ -122,10 +142,7 @@ export function ProductionTab({ pid, doc, reload }: TabProps) {
       {pr.halted && <div className="blocker"><b>ההפקה נעצרה:</b> {pr.halted}</div>}
       <Approvals pid={pid} onDone={reload} />
       {pr.steps && (
-        <div className="panel">
-          <h3 style={{ marginTop: 0 }}>🧭 ציר זמן של הסוכנים</h3>
-          <AgentTimeline pid={pid} />
-        </div>
+        <AgentViews pid={pid} />
       )}
       {pr.steps ? (
         <div className="steps">

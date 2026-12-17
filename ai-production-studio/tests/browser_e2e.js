@@ -196,6 +196,13 @@ async function chat(page, text, expect) {
     await page.locator('input[name="engine"]').first().waitFor();
     await page.locator("label").filter({ hasText: "נכסי דמו" }).locator("input").check();
     await page.getByRole("button", { name: "התחל הפקה" }).click();
+    // the virtual studio shows the agents at work (a station and a name tag per agent), and switches to the time line
+    await page.locator(".room-svg").waitFor({ timeout: 30000 });
+    ok("virtual studio drawn with every agent's name tag", (await page.locator(".room .rm-tag").count()) >= 13);
+    await page.getByRole("button", { name: "🧭 ציר זמן" }).click();
+    await page.locator(".atl").first().waitFor();
+    await page.getByRole("button", { name: "🏢 אולפן" }).click();
+    await page.locator(".room-svg").waitFor();
     const t0 = Date.now();
     let approvals = 0;
     let delivered = false;

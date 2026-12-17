@@ -3,6 +3,7 @@ import { api, dataUrl } from "../api";
 import { run, usePoll } from "../ui";
 import { setCurrentPid } from "./Home";
 import AgentTimeline, { ProgressHead } from "../AgentTimeline";
+import StudioRoom from "../StudioRoom";
 
 // "My productions": every automatic run as one card — where it is, how long is left, and one button to cancel.
 
@@ -76,7 +77,7 @@ function DraftPicker({ p, onChange }: { p: any; onChange: () => void }) {
 
 export function ProductionCard({ p, onChange, onClose }: { p: any; onChange: () => void; onClose?: () => void }) {
   const [label, kind] = state(p);
-  const [tl, setTl] = useState(false);
+  const [tl, setTl] = useState<"" | "room" | "tl">("");
   // the brief keeps the whole command ("קליפ של 10 שניות ב־16:9 על …"); the card shows just the idea
   const idea = String(p.idea || "").replace(/^קליפ (של [\d.]+ שניות|באורך השיר) ב־\S+( על )?/, "").replace(/ מהחומר שהעליתי$/, "");
   const cancel = async () => {
@@ -143,10 +144,16 @@ export function ProductionCard({ p, onChange, onClose }: { p: any; onChange: () 
       )}
       {(p.active || p.delivered || p.halted) && (
         <>
-          <button className="small ghost atl-toggle" onClick={() => setTl(!tl)} aria-expanded={tl}>
-            {tl ? "▾ הסתר ציר זמן" : "🧭 ציר זמן של הסוכנים"}
-          </button>
-          {tl && <AgentTimeline pid={p.id} compact noHead={!p.delivered && !p.cancelled && !!p.progress} />}
+          <span className="row" style={{ gap: 4 }}>
+            <button className="small ghost atl-toggle" onClick={() => setTl(tl === "room" ? "" : "room")} aria-expanded={tl === "room"}>
+              {tl === "room" ? "▾ הסתר אולפן" : "🏢 האולפן"}
+            </button>
+            <button className="small ghost atl-toggle" onClick={() => setTl(tl === "tl" ? "" : "tl")} aria-expanded={tl === "tl"}>
+              {tl === "tl" ? "▾ הסתר ציר זמן" : "🧭 ציר זמן של הסוכנים"}
+            </button>
+          </span>
+          {tl === "room" && <StudioRoom pid={p.id} compact noHead={!p.delivered && !p.cancelled && !!p.progress} />}
+          {tl === "tl" && <AgentTimeline pid={p.id} compact noHead={!p.delivered && !p.cancelled && !!p.progress} />}
         </>
       )}
       {p.understood?.shots?.length > 0 && (
