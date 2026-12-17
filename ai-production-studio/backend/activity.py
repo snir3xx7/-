@@ -113,7 +113,7 @@ def timeline(pid: str) -> Dict[str, Any]:
                           "start": tw["start"], "end": tw.get("end") or (None if st == "running" else j.get("finished")),
                           "error": "", "shot": (j.get("params") or {}).get("shot_id"), "attempt": j.get("attempts")})
         items.append({"id": j["id"], "lane": lane, "title": j.get("title") or j["type"], "kind": "job",
-                      "status": st, "start": j["started"], "end": j.get("finished"),
+                      "type": j["type"], "status": st, "start": j["started"], "end": j.get("finished"),
                       "error": (j.get("error") or "")[:200], "shot": (j.get("params") or {}).get("shot_id"),
                       "attempt": j.get("attempts")})
     stages = []

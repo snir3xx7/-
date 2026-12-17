@@ -5,16 +5,23 @@ import StudioRoom from "./StudioRoom";
 // the flat drawing. Both read the same activity.
 const Room3D = React.lazy(() => import("./StudioRoom3D"));
 
+// checked once per page: each check opens a WebGL context, and a browser keeps only ~16 of them,
+// so checking on every render would end up switching off the room itself
+let webglCache: boolean | null = null;
 function webglOk(): boolean {
+  if (webglCache !== null) return webglCache;
   try {
-    return !!(window.WebGL2RenderingContext && document.createElement("canvas").getContext("webgl2"));
+    const gl = window.WebGL2RenderingContext ? document.createElement("canvas").getContext("webgl2") : null;
+    webglCache = !!gl;
+    (gl?.getExtension("WEBGL_lose_context") as any)?.loseContext();
   } catch {
-    return false;
+    webglCache = false;
   }
+  return webglCache;
 }
 
 export default function AgentRoom(props: { pid: string; compact?: boolean; noHead?: boolean }) {
-  const can = webglOk();
+  const [can] = useState(webglOk);
   const [flat, setFlat] = useState(() => !can || localStorage.getItem("studio.room.flat") === "1");
   const pick = (f: boolean) => { localStorage.setItem("studio.room.flat", f ? "1" : "0"); setFlat(f); };
   return (

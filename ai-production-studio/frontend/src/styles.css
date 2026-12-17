@@ -500,3 +500,5 @@ option { background: #0e1322; color: var(--text); }
 /* "not up to date": the chosen take was made from older inputs than the shot has now */
 .stale-note { border: 1px solid #c9a227; background: rgba(201, 162, 39, .12); border-radius: 10px; padding: 8px 12px; font-size: 13px; line-height: 1.6; }
 .stale-note b { display: block; margin-bottom: 2px; }
+.room3d .r3-demo { margin-inline-start: 10px; }
+.room3d .r3-demo-note { font-size: 12px; padding: 4px 10px; border-radius: 8px; background: rgba(240, 196, 25, .14); border: 1px solid rgba(240, 196, 25, .4); margin: 4px 0; }

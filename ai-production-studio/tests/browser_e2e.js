@@ -202,6 +202,8 @@ async function chat(page, text, expect) {
     if (await page.locator(".r3-host").count()) {
       await page.locator(".r3-loading").waitFor({ state: "detached", timeout: 120000 });
       ok("3D studio loaded (canvas, no fallback)", (await page.locator(".r3-host canvas").count()) >= 1);
+      // the room's demo is offered only when no real production is live (it would hide the real work)
+      ok("3D demo button hidden while a real production runs", (await page.locator(".r3-demo").count()) === 0);
       await page.getByRole("button", { name: "✏️ תצוגה שטוחה" }).click();
       await page.locator(".room-svg").waitFor();
     }

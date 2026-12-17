@@ -1119,6 +1119,20 @@ class LoraUpload(unittest.TestCase):
         self.assertEqual(loras.choose_for_production(doc, "בלי לורה", False)["chosen"], [])
 
 
+class StudioRobotRoutes(unittest.TestCase):
+    """The 3D studio's robots walk from room to room through the doors only (tests/studio_nav_test.js)."""
+
+    def test_every_route_uses_doors_and_avoids_furniture(self):
+        import shutil
+        import subprocess
+        root = Path(__file__).resolve().parent.parent
+        if not shutil.which("node") or not (root / "frontend" / "node_modules" / ".bin" / "esbuild").exists():
+            self.skipTest("node or the frontend's esbuild is not installed")
+        r = subprocess.run(["node", str(root / "tests" / "studio_nav_test.js")], capture_output=True, text=True, timeout=120)
+        self.assertEqual(r.returncode, 0, r.stdout[-2000:] + r.stderr[-2000:])
+        self.assertIn("routes OK", r.stdout)
+
+
 class StaleShots(unittest.TestCase):
     """״לא מעודכן״: the chosen take was made from older inputs than the shot has now."""
 

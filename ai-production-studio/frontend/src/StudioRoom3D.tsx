@@ -18,6 +18,7 @@ import { api } from "./api";
 import { usePoll } from "./ui";
 import { dur, ProgressHead } from "./AgentTimeline";
 import * as P from "./studioProps3D";
+import { BREAKS, demoActivity, DEMO_LEN, route, SPOTS, workSteps, type P2, type Step } from "./studioNav";
 
 // The virtual studio in real 3D (three.js): a large production studio seen in a cut-away, like an architect's
 // render. A recording booth behind glass (foam, drums, a microphone), a control room with a big mixing console,
@@ -57,9 +58,9 @@ const RAW: Station[] = [
   { lane: "writer", at: [7.45, 8.85], face: look(7.45, 8.85, 7.4, 8.0), tint: "#5cb85c", screen: "script" },
   { lane: "prompt_engineer", at: [8.25, 7.7], face: look(8.25, 7.7, 7.4, 8.0), tint: "#9b59b6", screen: "script" },
   { lane: "reviewer", at: [10.4, 2.3], face: 0.5, tint: "#9aa0a6", screen: "none" },
-  { lane: "video_analyst", at: [12.45, 5.0], face: -Math.PI / 2, tint: "#4ac0d9", screen: "graph" },
-  { lane: "qc", at: [12.45, 6.7], face: -Math.PI / 2, tint: "#e0e0e0", screen: "check" },
-  { lane: "delivery", at: [12.45, 8.4], face: -Math.PI / 2, tint: "#ff7a7a", screen: "film" },
+  { lane: "video_analyst", at: [12.55, 5.0], face: -Math.PI / 2, tint: "#4ac0d9", screen: "graph" },
+  { lane: "qc", at: [12.55, 6.7], face: -Math.PI / 2, tint: "#e0e0e0", screen: "check" },
+  { lane: "delivery", at: [12.55, 8.4], face: -Math.PI / 2, tint: "#ff7a7a", screen: "film" },
 ];
 const STATIONS: Station[] = RAW.map((st) => ({ ...st, at: [sx(st.at[0]), sz(st.at[1])],
   walk: st.walk?.map(([x, z]) => [sx(x), sz(z)] as [number, number]) }));
@@ -71,14 +72,6 @@ const NAMES: Record<string, string> = {
 const ST: Record<string, string> = { waiting: "ממתין", done: "הסתיים", running: "עובד עכשיו", failed: "נכשל", cancelled: "בוטל", queued: "בתור" };
 const cut = (s: string, n: number) => (s.length > n ? s.slice(0, n - 1) + "…" : s);
 
-export function webglOk(): boolean {
-  try {
-    const c = document.createElement("canvas");
-    return !!(window.WebGL2RenderingContext && c.getContext("webgl2"));
-  } catch {
-    return false;
-  }
-}
 
 // ---------------------------------------------------------------- small builders
 function mat(color: string, rough = 0.7, metal = 0.0) {
@@ -247,6 +240,9 @@ type Robot = {
   st: Station; root: THREE.Object3D; mixer: THREE.AnimationMixer; actions: Record<string, THREE.AnimationAction>;
   cur?: THREE.AnimationAction; state: string; tag: HTMLDivElement; bubble: HTMLDivElement; badge: HTMLSpanElement;
   pos: THREE.Vector3; leg: number; moving: boolean; once?: boolean; screens: Screen[]; wrap: HTMLDivElement; lab: CSS2DObject;
+  // what it is doing: a plan of steps (walk somewhere, face, act), the way there, and what it carries
+  plan: string; steps: Step[]; idx: number; loopPlan: boolean; path: P2[]; arrived: boolean; holdUntil: number;
+  carry: THREE.Object3D; idleSince: number; yaw: number;
 };
 
 function play(r: Robot, name: string, once = false) {
@@ -411,7 +407,7 @@ function buildScene(host: HTMLDivElement, onPick: (lane: string) => void) {
   // ---- the recording booth behind glass
   const g1 = P.glassWall(BOOTH_X, H);
   g1.position.set(0, 0, BOOTH_Z);
-  const g2 = P.glassWall(BOOTH_Z, H);
+  const g2 = P.glassWall(BOOTH_Z - 0.95, H); // the booth door is the gap at its front end
   g2.position.set(BOOTH_X, 0, 0);
   g2.rotation.y = -Math.PI / 2;
   scene.add(g1, g2);
@@ -446,8 +442,8 @@ function buildScene(host: HTMLDivElement, onPick: (lane: string) => void) {
     scene.add(rk);
   }
   const chair = P.officeChair();
-  chair.position.set(6.68, 0, 4.75);
-  chair.rotation.y = Math.PI;
+  chair.position.set(4.95, 0, 4.55);
+  chair.rotation.y = Math.PI - 0.5;
   scene.add(chair);
   scene.add(P.cable([[4.5, 0.01, 3.6], [5.0, 0.01, 3.95], [5.6, 0.01, 3.8]]));
   scene.add(P.cable([[8.9, 0.01, 3.6], [8.4, 0.01, 4.05], [7.8, 0.01, 3.8]]));
@@ -837,15 +833,94 @@ function buildScene(host: HTMLDivElement, onPick: (lane: string) => void) {
       lab.position.set(0, 6.4, 0); // in robot units (scaled 0.3): just above the head
       root.add(lab);
       scene.add(root);
+      // the "file" it hands over: a small glowing card in the agent's colour, held in front of it
+      const carry = new THREE.Group();
+      const card = new THREE.Mesh(new THREE.BoxGeometry(1.0, 0.7, 0.12),
+        new THREE.MeshStandardMaterial({ color: st.tint, emissive: st.tint, emissiveIntensity: 2.2, roughness: 0.3 }));
+      carry.add(card);
+      carry.position.set(0, 3.5, 1.35);
+      carry.visible = false;
+      root.add(carry);
       const r: Robot = { st, root, mixer, actions, state: "", tag, bubble, badge, pos: root.position.clone(), leg: 0,
-        moving: false, screens: screens[st.lane] || [], wrap, lab };
+        moving: false, screens: screens[st.lane] || [], wrap, lab,
+        plan: "", steps: [], idx: 0, loopPlan: false, path: [], arrived: true, holdUntil: 0, carry, idleSince: 0, yaw: st.face };
       mixer.addEventListener("finished", () => {
-        if (r.once) play(r, "Idle");
+        const cur = r.steps[r.idx];
+        if (r.once && cur?.once && r.arrived) advance(r);
+        else if (r.once) play(r, "Idle");
       });
       play(r, "Idle");
       robots.push(r);
     }
   });
+
+  // ---- the robots' plans: walk (through the doors) to each step's place, face, act; then the next step
+  const clock0 = performance.now();
+  const tnow = () => (performance.now() - clock0) / 1000;
+  const startStep = (r: Robot) => {
+    const s = r.steps[r.idx];
+    if (!s) return;
+    r.path = route([r.root.position.x, r.root.position.z], s.at);
+    r.arrived = false;
+    r.carry.visible = !!s.carry;
+  };
+  const advance = (r: Robot) => {
+    if (r.idx + 1 < r.steps.length) r.idx++;
+    else if (r.loopPlan) r.idx = 0;
+    else return;
+    startStep(r);
+  };
+  const setPlan = (r: Robot, key: string, steps: Step[], loopPlan = false) => {
+    if (r.plan === key) return;
+    r.plan = key;
+    if (key === "home" || /^(done|fail):/.test(key)) r.idleSince = tnow();
+    r.steps = steps;
+    r.idx = 0;
+    r.loopPlan = loopPlan;
+    startStep(r);
+  };
+  const arrive = (r: Robot) => {
+    const s = r.steps[r.idx];
+    r.arrived = true;
+    r.moving = false;
+    if (!s) { play(r, "Idle"); return; }
+    if (s.face !== undefined) r.yaw = s.face;
+    play(r, s.anim, !!s.once);
+    r.holdUntil = s.hold ? tnow() + s.hold : 0;
+  };
+  const home = (r: Robot) => ({ at: r.st.at as P2, face: r.st.face });
+  const near = (from: P2, to: P2, gap = 0.75): P2 => {
+    const dx = from[0] - to[0], dz = from[1] - to[1], l = Math.hypot(dx, dz) || 1;
+    return [to[0] + (dx / l) * gap, to[1] + (dz / l) * gap];
+  };
+  const faceTo = (a: P2, b: P2) => Math.atan2(b[0] - a[0], b[1] - a[1]);
+  const byLane = (lane: string) => robots.find((x) => x.st.lane === lane);
+
+  // confetti when the film is ready
+  const confN = 420;
+  const confP = new Float32Array(confN * 3), confV = new Float32Array(confN * 3), confC = new Float32Array(confN * 3);
+  const confG = new THREE.BufferGeometry();
+  confG.setAttribute("position", new THREE.BufferAttribute(confP, 3));
+  confG.setAttribute("color", new THREE.BufferAttribute(confC, 3));
+  const conf = new THREE.Points(confG, new THREE.PointsMaterial({ size: 0.07, vertexColors: true, transparent: true, opacity: 0.95 }));
+  conf.visible = false;
+  scene.add(conf);
+  let confUntil = 0;
+  const confetti = (cx: number, cz: number) => {
+    const pal = ["#ff5a5f", "#ffd23f", "#3ec300", "#2ab7ca", "#c58cff", "#ff8c42", "#ffffff"].map((c) => new THREE.Color(c));
+    for (let i = 0; i < confN; i++) {
+      confP.set([cx + (Math.random() - 0.5) * 2.4, 2.6 + Math.random() * 0.8, cz + (Math.random() - 0.5) * 2.4], i * 3);
+      confV.set([(Math.random() - 0.5) * 0.8, Math.random() * 1.2, (Math.random() - 0.5) * 0.8], i * 3);
+      const c = pal[i % pal.length];
+      confC.set([c.r, c.g, c.b], i * 3);
+    }
+    confG.attributes.position.needsUpdate = true;
+    confG.attributes.color.needsUpdate = true;
+    conf.visible = true;
+    confUntil = tnow() + 9;
+  };
+  const PARTY: P2 = [2.9, 9.55];
+  let partyUntil = 0;
 
   // only the robots that work, wait or failed (and the one chosen or under the pointer) carry a name tag,
   // so the room stays clean; the others show theirs on hover
@@ -891,7 +966,7 @@ function buildScene(host: HTMLDivElement, onPick: (lane: string) => void) {
   const gpu = dbg ? String(gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL)) : "";
   const soft = /swiftshader|llvmpipe|softpipe|software/i.test(gpu) && localStorage.getItem("studio.room.hq") !== "1";
   if (soft) renderer.setPixelRatio(1);
-  const hi = !soft && Math.min(window.innerWidth, host.clientWidth || 800) > 700;
+  const hi = !soft && Math.min(window.innerWidth, host.clientWidth || 800) > 700 && localStorage.getItem("studio.room.ao") !== "0";
   const composer = new EffectComposer(renderer, new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType, samples: 0 }));
   composer.addPass(new RenderPass(scene, camera));
   let gtao: GTAOPass | null = null;
@@ -901,7 +976,9 @@ function buildScene(host: HTMLDivElement, onPick: (lane: string) => void) {
     gtao.updateGtaoMaterial({ radius: 0.35, distanceExponent: 1.6, thickness: 1.0, scale: 1.0, samples: 16 });
     composer.addPass(gtao);
   }
-  const bloom = new UnrealBloomPass(new THREE.Vector2(800, 500), 0.5, 0.5, 0.95);
+  // the glow starts well above the white walls (only lamps, screens and LEDs bloom): with a lower threshold
+  // the whole room bloomed white wherever ambient occlusion is off or weak (phones, some GPUs)
+  const bloom = new UnrealBloomPass(new THREE.Vector2(800, 500), hi ? 0.4 : 0.3, 0.45, hi ? 1.35 : 1.6);
   composer.addPass(bloom);
   composer.addPass(new OutputPass());
   const grade = new ShaderPass({
@@ -949,12 +1026,38 @@ function buildScene(host: HTMLDivElement, onPick: (lane: string) => void) {
   controls.addEventListener("start", () => { touched = true; });
   const baseAz = controls.getAzimuthalAngle();
   let lastDraw = 0;
+  // one small step along the way (at most 5 cm), keeping a little distance from the others
+  const walkStep = (r: Robot, dt: number) => {
+    const [gx, gz] = r.path[0];
+    const dx = gx - r.root.position.x, dz = gz - r.root.position.z;
+    const d = Math.hypot(dx, dz);
+    if (d < 0.06) {
+      r.path.shift();
+      if (!r.path.length) arrive(r);
+      return;
+    }
+    const sp = r.steps[r.idx]?.carry ? 1.25 : 1.05;
+    const stp = Math.min(d, dt * sp);
+    r.root.position.x += (dx / d) * stp;
+    r.root.position.z += (dz / d) * stp;
+    r.yaw = Math.atan2(dx, dz);
+    if (!r.moving) { play(r, "Walking"); r.moving = true; }
+    for (const o of robots) {
+      if (o === r) continue;
+      const ox = r.root.position.x - o.root.position.x, oz = r.root.position.z - o.root.position.z;
+      const od = Math.hypot(ox, oz);
+      if (od > 0.001 && od < 0.55) { r.root.position.x += (ox / od) * (0.55 - od) * 0.15; r.root.position.z += (oz / od) * (0.55 - od) * 0.15; }
+    }
+  };
   const loop = () => {
     raf = requestAnimationFrame(loop);
     if (!visible || document.hidden) return;
     if (soft && performance.now() - lastDraw < 120) return;
     lastDraw = performance.now();
-    const dt = Math.min(soft ? 0.15 : 0.05, clock.getDelta());
+    // the robots walk on real time: a slow frame moves them further in small steps, so on a slow machine
+    // they still reach their places on time (and never jump through a wall)
+    const realDt = Math.min(1.0, clock.getDelta());
+    const dt = Math.min(soft ? 0.15 : 0.05, realDt);
     const now = clock.elapsedTime;
     if (!touched) {
       const k = Math.min(1, now / 3.2);
@@ -967,28 +1070,32 @@ function buildScene(host: HTMLDivElement, onPick: (lane: string) => void) {
       camera.position.set(controls.target.x + Math.sin(az) * r, camera.position.y, controls.target.z + Math.cos(az) * r);
       camera.lookAt(controls.target);
     }
+    const tn = tnow();
     for (const r of robots) {
-      // walkers pace their beat while they work, and go back to their place after
-      const busy = r.state === "busy";
-      const path = r.st.walk;
-      let goal = new THREE.Vector3(r.st.at[0], 0, r.st.at[1]);
-      if (busy && path) goal = new THREE.Vector3(path[r.leg][0], 0, path[r.leg][1]);
-      const to = goal.clone().sub(r.root.position);
-      const dist = to.length();
-      if (dist > 0.05) {
-        const step = Math.min(dist, dt * 0.9);
-        r.root.position.add(to.normalize().multiplyScalar(step));
-        r.root.rotation.y = Math.atan2(to.x, to.z);
-        if (!r.moving) { play(r, "Walking"); r.moving = true; }
-      } else {
-        if (busy && path) r.leg = (r.leg + 1) % path.length;
-        if (r.moving && !(busy && path)) {
-          r.moving = false;
-          r.root.rotation.y = r.st.face;
-          play(r, busy ? "Yes" : "Idle");
-        }
+      // walk the way to the current step; on arrival face and act; a held step moves on when its time is up
+      for (let left = realDt; left > 1e-4 && r.path.length; left -= 0.05) walkStep(r, Math.min(0.05, left));
+      if (!r.path.length && r.arrived && r.holdUntil && tn > r.holdUntil) {
+        r.holdUntil = 0;
+        advance(r);
       }
-      r.mixer.update(dt);
+      // turn smoothly towards where it goes or what it faces
+      let dy = r.yaw - r.root.rotation.y;
+      dy = Math.atan2(Math.sin(dy), Math.cos(dy));
+      r.root.rotation.y += dy * Math.min(1, realDt * 7);
+      if (r.carry.visible) r.carry.position.y = 3.5 + Math.sin(tn * 6) * 0.08;
+      r.mixer.update(realDt);
+    }
+    if (conf.visible) {
+      const pa = confG.attributes.position as THREE.BufferAttribute;
+      for (let i = 0; i < confN; i++) {
+        confV[i * 3 + 1] -= realDt * 1.4;
+        const vy = Math.max(confV[i * 3 + 1], -0.9);
+        confP[i * 3] += (confV[i * 3] + Math.sin(tn * 3 + i) * 0.3) * realDt;
+        confP[i * 3 + 1] = Math.max(0.02, confP[i * 3 + 1] + vy * realDt);
+        confP[i * 3 + 2] += confV[i * 3 + 2] * realDt;
+      }
+      pa.needsUpdate = true;
+      if (tn > confUntil) conf.visible = false;
     }
     if (now - screenT > 0.25) {
       screenT = now;
@@ -1003,8 +1110,18 @@ function buildScene(host: HTMLDivElement, onPick: (lane: string) => void) {
     labels.render(scene, camera);
   };
   loop();
+  renderer.domElement.addEventListener("webglcontextlost", () => console.warn("studio room: WebGL context lost"));
+  // for the automated checks only: where each robot is and what it does
+  if (localStorage.getItem("studio.room.debug") === "1") {
+    (window as any).__room = () => robots.map((r) => ({ lane: r.st.lane, x: +r.root.position.x.toFixed(2), z: +r.root.position.z.toFixed(2),
+      plan: r.plan, step: r.idx, walking: r.path.length > 0, carry: r.carry.visible, state: r.state, party: tnow() < partyUntil }));
+  }
 
   // the data: who works now, what is on the wall
+  let lastState = "";
+  const seen = new Set<string>();
+  let nextBreak = 25; // the first coffee break, seconds after the room opens
+  let primed = false; // the first poll only records what already runs (no hand-offs for old work)
   const update = (d: any, sel: string | null) => {
     selected = sel;
     const items: any[] = d.items || [];
@@ -1017,21 +1134,75 @@ function buildScene(host: HTMLDivElement, onPick: (lane: string) => void) {
     const line = p.state === "done" ? "הסרט מוכן" : p.state === "waiting" ? "ממתין לאישור שלך" : live ? (p.stage_label || "בהפקה") : "האולפן פנוי";
     wallScreen.draw({ pct, line, state: p.state });
     if (tvGlow) tvGlow.intensity = live ? 2.2 : 0.6;
+    const tn = tnow();
+    // the film is ready: everybody meets in the creative space, dances, confetti; then back to work places
+    if (p.state === "done" && lastState && lastState !== "done" && robots.length) {
+      partyUntil = tn + 30; // the far ones need ~15 s to walk over
+      confetti(PARTY[0], PARTY[1]);
+      robots.forEach((r, i) => {
+        const a = (i / robots.length) * Math.PI * 2;
+        const at: P2 = [PARTY[0] + Math.sin(a) * 1.35, PARTY[1] + Math.cos(a) * 1.35];
+        setPlan(r, "party", [{ at, face: faceTo(at, PARTY), anim: "Dance", hold: 12 }, { ...home(r), anim: "Idle" }]);
+      });
+    }
+    lastState = p.state;
+    // hand-offs: when an agent starts, the one who just finished brings it the result (a glowing card)
+    for (const it of items) {
+      if (it.status !== "running" || seen.has(it.id)) continue;
+      seen.add(it.id);
+      if (!primed || tn < partyUntil) continue;
+      const prev = items.filter((x) => x.lane !== it.lane && x.status === "done" && x.end && x.kind !== "turn_wait"
+        && (d.now || 0) - x.end < 25).sort((a, b) => b.end - a.end)[0];
+      const from = prev && byLane(prev.lane), to = byLane(it.lane);
+      if (!from || !to || from.state === "busy" || from.plan.startsWith("courier:")) continue;
+      const fp: P2 = [from.root.position.x, from.root.position.z];
+      const goal = to.steps.length ? to.steps[to.steps.length - 1].at : (to.st.at as P2);
+      const spot = near(fp, goal, 0.8);
+      setPlan(from, "courier:" + it.id, [
+        { at: spot, face: faceTo(spot, goal), anim: "ThumbsUp", once: true, carry: true },
+        { ...home(from), anim: "Idle" },
+      ]);
+    }
+    primed = true;
     for (const r of robots) {
       const lane = r.st.lane;
       const mine = items.filter((i) => i.lane === lane);
       const cur = mine.filter((i) => i.status === "running").sort((a, b) => b.start - a.start)[0];
       const last = mine.sort((a, b) => (b.end || b.start) - (a.end || a.start))[0];
       const st = cur || info[lane]?.busy ? "busy" : last?.status === "failed" ? "failed" : info[lane]?.queued ? "queued" : last ? "done" : "idle";
-      if (st !== r.state) {
-        const was = r.state;
-        r.state = st;
-        if (!r.moving) {
-          if (st === "busy") { play(r, "Wave", true); setTimeout(() => { if (r.state === "busy" && !r.moving) play(r, "Yes"); }, 1400); }
-          else if (st === "done" && was === "busy") play(r, "ThumbsUp", true);
-          else if (st === "failed" && was) play(r, "No", true);
-          else play(r, "Idle");
+      const was = r.state;
+      r.state = st;
+      if (tn < partyUntil) {
+        // the film is ready: everyone is at the party
+      } else if (r.plan.startsWith("courier:") && (r.idx < r.steps.length - 1 || !r.arrived) && st !== "busy") {
+        // still carrying a file to a colleague
+      } else if (cur) {
+        const special = workSteps(lane, cur, home(r));
+        if (lane === "director" && r.st.walk && !special) {
+          // the director paces in front of the storyboard
+          setPlan(r, "work:" + cur.id, r.st.walk.map((w) => ({ at: w, face: r.st.face, anim: "Yes", hold: 2.5 })), true);
+        } else {
+          setPlan(r, "work:" + cur.id, special || [{ ...home(r), anim: "Wave", once: true }, { ...home(r), anim: "Yes" }]);
         }
+      } else if (r.plan.startsWith("break:") && (r.idx < r.steps.length - 1 || !r.arrived)) {
+        // on a coffee break: back to the desk when it is over (or as soon as work comes)
+      } else if (lane === "producer" && live) {
+        // the producer goes round the studio: to whoever started work last (a failure first)
+        const failedLane = items.filter((i) => i.status === "failed" && i.lane !== "producer").sort((a, b) => (b.end || 0) - (a.end || 0))[0]?.lane;
+        const busyLane = items.filter((i) => i.status === "running" && i.lane !== "producer").sort((a, b) => b.start - a.start)[0]?.lane;
+        const visit = failedLane || busyLane;
+        const o = visit && byLane(visit);
+        if (o) {
+          const op: P2 = [o.root.position.x, o.root.position.z];
+          const spot = near(home(r).at, op, 0.85);
+          setPlan(r, "visit:" + visit, [{ at: spot, face: faceTo(spot, op), anim: failedLane ? "No" : "Yes", hold: 7 }, { ...home(r), anim: "Idle", hold: 8 }]);
+        } else setPlan(r, "home", [{ ...home(r), anim: "Idle" }]);
+      } else if (st === "failed") {
+        setPlan(r, "fail:" + (last?.id || ""), [{ ...home(r), anim: "No", once: true }, { ...home(r), anim: "Idle" }]);
+      } else if (st === "done" && was === "busy") {
+        setPlan(r, "done:" + (last?.id || ""), [{ ...home(r), anim: "ThumbsUp", once: true }, { ...home(r), anim: "Idle" }]);
+      } else if (!/^(done|fail):/.test(r.plan)) {
+        setPlan(r, "home", [{ ...home(r), anim: "Idle" }]);
       }
       for (const s of r.screens) {
         const on = st === "busy";
@@ -1046,6 +1217,25 @@ function buildScene(host: HTMLDivElement, onPick: (lane: string) => void) {
       r.bubble.textContent = cur ? cut(cur.title, 30) : "";
       r.bubble.style.display = cur ? "" : "none";
     }
+    // coffee breaks: now and then two agents with nothing to do meet in a corner and talk, then go back
+    if (tn > nextBreak && tn >= partyUntil) {
+      nextBreak = tn + 18 + Math.random() * 22;
+      const free = robots.filter((r) => (r.plan === "home" || /^(done|fail):/.test(r.plan)) && r.arrived && !r.path.length
+        && ["idle", "done"].includes(r.state) && !(live && r.st.lane === "producer") && tn - r.idleSince > 20);
+      const used = new Set(robots.filter((r) => r.plan.startsWith("break:")).map((r) => r.plan.split(":")[1]));
+      const corners = BREAKS.map((b, i) => ({ b, i })).filter(({ i }) => !used.has(String(i)));
+      if (free.length >= 2 && corners.length) {
+        // a corner near two free agents (with a little chance, so it is not always the same pair)
+        const dist = (r: Robot, at: P2) => Math.hypot(r.root.position.x - at[0], r.root.position.z - at[1]);
+        const options = corners.map(({ b, i }) => {
+          const two = [...free].sort((x, y) => dist(x, b[0].at) - dist(y, b[0].at)).slice(0, 2);
+          return { b, i, two, cost: dist(two[0], b[0].at) + dist(two[1], b[1].at) + Math.random() * 4 };
+        }).sort((x, y) => x.cost - y.cost);
+        const { b, i, two: [a, c] } = options[0];
+        setPlan(a, `break:${i}:a`, [{ ...b[0], anim: "Wave", once: true }, { ...b[0], anim: "Yes", hold: 7 }, { ...b[0], anim: "Idle", hold: 4 }, { ...home(a), anim: "Idle" }]);
+        setPlan(c, `break:${i}:b`, [{ ...b[1], anim: "Idle", hold: 3.5 }, { ...b[1], anim: "Yes", hold: 6 }, { ...b[1], anim: "ThumbsUp", once: true }, { ...home(c), anim: "Idle" }]);
+      }
+    }
     tags();
   };
 
@@ -1055,15 +1245,29 @@ function buildScene(host: HTMLDivElement, onPick: (lane: string) => void) {
     io.disconnect();
     controls.dispose();
     composer.dispose();
-    renderer.dispose();
     pmrem.dispose();
+    renderer.dispose();
+    renderer.forceContextLoss(); // give the WebGL context back at once (a browser keeps only ~16)
     host.innerHTML = "";
   };
   return { update, ready, dispose };
 }
 
 export default function StudioRoom3D({ pid, compact, noHead, onFail }: { pid: string; compact?: boolean; noHead?: boolean; onFail?: () => void }) {
-  const [d] = usePoll(() => api.get(`/api/projects/${pid}/activity`), 3000, [pid]);
+  const [real] = usePoll(() => api.get(`/api/projects/${pid}/activity`), 3000, [pid]);
+  // the demo: a simulated production played in the room only (see studioNav.demoActivity)
+  const [demo, setDemo] = useState<{ start: number; run: string } | null>(null);
+  const [, setTick] = useState(0);
+  useEffect(() => {
+    if (!demo) return;
+    const t = setInterval(() => {
+      if ((Date.now() - demo.start) / 1000 > DEMO_LEN + 36) setDemo(null);
+      setTick((k) => k + 1);
+    }, 1000);
+    return () => clearInterval(t);
+  }, [demo]);
+  const d = demo ? demoActivity((Date.now() - demo.start) / 1000, demo.run, NAMES) : real;
+  const liveReal = real?.progress?.state === "running" || real?.progress?.state === "waiting";
   const [sel, setSel] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const host = useRef<HTMLDivElement>(null);
@@ -1088,7 +1292,7 @@ export default function StudioRoom3D({ pid, compact, noHead, onFail }: { pid: st
     if (!d) return;
     last.current = d;
     if (!loading) world.current?.update(d, sel);
-  }, [d, sel, loading]);
+  }, [d, sel, loading, demo]);
 
   const items: any[] = d?.items || [];
   const selItems = sel ? items.filter((i) => i.lane === sel).sort((a, b) => b.start - a.start).slice(0, 8) : [];
@@ -1096,12 +1300,18 @@ export default function StudioRoom3D({ pid, compact, noHead, onFail }: { pid: st
   return (
     <div className={`room room3d ${compact ? "compact" : ""}`}>
       {!noHead && d && <ProgressHead p={d.progress} compact={compact} />}
+      {demo && <div className="r3-demo-note">🎬 הדגמה בלבד: הפקה מדומה שמתנגנת בחדר. שום דבר לא נשלח ולא משתנה בפרויקט.</div>}
       <div className="r3-host" ref={host} role="img"
            aria-label={`האולפן הווירטואלי: ${(d?.lanes || []).filter((l: any) => l.busy).map((l: any) => l.name).join(", ") || "אף סוכן לא עובד כרגע"}`}>
         {loading && <div className="r3-loading">טוען את האולפן…</div>}
       </div>
       <div className="room-legend muted">
         גרירה מסובבת את החדר · גלגלת או צביטה מקרבת · לחיצה על רובוט מראה מה הוא עשה · <span className="rm-dot q">+N</span> משימות שמחכות לו בתור
+        {!liveReal && (
+          <button className="small ghost r3-demo" onClick={() => setDemo(demo ? null : { start: Date.now(), run: "demo" + Date.now() })}>
+            {demo ? "⏹ עצור הדגמה" : "🎬 הדגמה: הפקה מדומה בחדר"}
+          </button>
+        )}
       </div>
       {sel && d && (
         <div className="atl-detail">
