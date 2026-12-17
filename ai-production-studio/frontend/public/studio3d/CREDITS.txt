@@ -5,5 +5,5 @@ nothing is loaded from the internet at run time.
   Source: three.js examples (examples/models/gltf/RobotExpressive), r170.
 - Poly Haven models (https://polyhaven.com, CC0): metal_office_desk, modern_arm_chair_01, vintage_video_camera,
   standing_chalkboard_01, potted_plant_02, wall_clock, desk_lamp_arm_01, classic_laptop, clipboard,
-  filmstrip_projector_8mm, boombox, hanging_industrial_lamp, sofa_02. 1k glTF, textures reduced to 512px WebP.
+  filmstrip_projector_8mm, boombox, hanging_industrial_lamp, sofa_02, round_wooden_table_01. 1k glTF, textures reduced to 512px WebP.
 - Poly Haven textures (CC0): brick_wall_10, wood_floor, dark_wooden_planks (1k, reduced to 512px WebP).

@@ -5,6 +5,7 @@ import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
 import { CSS2DObject, CSS2DRenderer } from "three/examples/jsm/renderers/CSS2DRenderer.js";
 import { RoomEnvironment } from "three/examples/jsm/environments/RoomEnvironment.js";
 import * as SkeletonUtils from "three/examples/jsm/utils/SkeletonUtils.js";
+import { mergeVertices } from "three/examples/jsm/utils/BufferGeometryUtils.js";
 import { RGBELoader } from "three/examples/jsm/loaders/RGBELoader.js";
 import { EffectComposer } from "three/examples/jsm/postprocessing/EffectComposer.js";
 import { RenderPass } from "three/examples/jsm/postprocessing/RenderPass.js";
@@ -13,45 +14,55 @@ import { UnrealBloomPass } from "three/examples/jsm/postprocessing/UnrealBloomPa
 import { ShaderPass } from "three/examples/jsm/postprocessing/ShaderPass.js";
 import { OutputPass } from "three/examples/jsm/postprocessing/OutputPass.js";
 import { SMAAPass } from "three/examples/jsm/postprocessing/SMAAPass.js";
-import { HorizontalTiltShiftShader } from "three/examples/jsm/shaders/HorizontalTiltShiftShader.js";
-import { VerticalTiltShiftShader } from "three/examples/jsm/shaders/VerticalTiltShiftShader.js";
 import { api } from "./api";
 import { usePoll } from "./ui";
 import { dur, ProgressHead } from "./AgentTimeline";
+import * as P from "./studioProps3D";
 
-// The virtual studio in real 3D (three.js): a production studio with a brick wall, parquet, a green-screen set,
-// desks, monitors, a sound console, the Mac that renders, warm lamps and soft shadows. Every agent is an animated
+// The virtual studio in real 3D (three.js): a large production studio seen in a cut-away, like an architect's
+// render. A recording booth behind glass (foam, drums, a microphone), a control room with a big mixing console,
+// studio monitors, outboard racks with warm under-glow, a walnut slat wall with the big progress screen, a brick
+// corner with a city window, a green-screen set with a camera, the writers' round table, an edit bay, guitars, a
+// synth, red and grey acoustic panels, track lights washing the walls and Edison bulbs. Every agent is an animated
 // robot at its station: it waves when a task starts, works while it runs (walks its beat or nods at its screen),
 // gives a thumbs-up when it is done and shakes its head when it failed. Its screens light up while it works.
 // The data is the same as the agents' time line (/activity); nothing here changes a project.
-// Models and textures are CC0 and ship with the app (public/studio3d, see CREDITS.txt): nothing is loaded from
-// the internet. Without WebGL the caller shows the flat drawing (StudioRoom.tsx) instead.
+// Models and textures are CC0 and ship with the app (public/studio3d, see CREDITS.txt); the studio gear is drawn
+// in code (studioProps3D.ts). Nothing is loaded from the internet. Without WebGL the caller shows the flat drawing.
 
 const A = "/studio3d/";
-const W = 10; // room width (x), metres
-const D = 8; // room depth (z)
-const H = 3.2; // wall height
+const W = 14.6; // room width (x), metres
+const D = 11.2; // room depth (z)
+const H = 3.4; // wall height
 
-type Kind = "grid" | "board" | "timeline" | "wave" | "graph" | "script" | "check" | "film" | "progress" | "none";
+type Kind = "daw" | "grid" | "board" | "timeline" | "wave" | "graph" | "script" | "check" | "film" | "progress" | "none";
 type Station = {
   lane: string; at: [number, number]; face: number; tint: string; walk?: [number, number][]; screen: Kind; seat?: boolean;
 };
 // face: the direction the robot looks (radians around y; 0 = towards the viewer's side, +z)
-const STATIONS: Station[] = [
-  { lane: "visual", at: [1.35, 1.95], face: Math.PI, tint: "#c58cff", screen: "grid" },
-  { lane: "director", at: [3.3, 2.0], face: 0, tint: "#e8833a", walk: [[2.8, 2.1], [4.0, 2.2]], screen: "board" },
-  { lane: "video_operator", at: [3.75, 4.95], face: -Math.PI / 2, tint: "#4a90d9", screen: "none" },
-  { lane: "film_editor", at: [5.6, 4.15], face: Math.PI, tint: "#25d0a5", screen: "timeline" },
-  { lane: "sound_editor", at: [8.3, 3.05], face: Math.PI, tint: "#f5b84b", screen: "wave" },
-  { lane: "producer", at: [7.1, 5.55], face: 0.35, tint: "#7aa2ff", walk: [[6.6, 5.7], [7.7, 5.4]], screen: "progress" },
-  { lane: "reviewer", at: [8.45, 5.2], face: -0.9, tint: "#9aa0a6", screen: "none" },
-  { lane: "preprod", at: [1.05, 6.15], face: 0, tint: "#d9534f", screen: "script" },
-  { lane: "writer", at: [1.95, 6.15], face: 0, tint: "#5cb85c", screen: "script" },
-  { lane: "prompt_engineer", at: [2.85, 6.15], face: 0, tint: "#9b59b6", screen: "script" },
-  { lane: "video_analyst", at: [4.6, 6.6], face: 0, tint: "#4ac0d9", screen: "graph" },
-  { lane: "qc", at: [6.45, 6.95], face: 0, tint: "#e0e0e0", screen: "check" },
-  { lane: "delivery", at: [8.55, 6.95], face: 0, tint: "#ff7a7a", screen: "film" },
+const look = (x: number, z: number, tx: number, tz: number) => Math.atan2(tx - x, tz - z);
+// the rooms on the right and at the front were laid out first in a smaller plan, then moved out to make
+// corridors between the rooms: anything right of SX moves DX to the right, anything in front of SZ moves DZ forward
+const SX = 9.4, SZ = 6.2, DX = 1.6, DZ = 1.2;
+const sx = (x: number) => (x >= SX ? x + DX : x);
+const sz = (z: number) => (z >= SZ ? z + DZ : z);
+const RAW: Station[] = [
+  { lane: "sound_editor", at: [1.0, 1.9], face: Math.PI / 4, tint: "#f5b84b", screen: "wave" }, // singing in the booth
+  { lane: "film_editor", at: [6.0, 4.5], face: Math.PI, tint: "#25d0a5", screen: "timeline" }, // at the console
+  { lane: "producer", at: [7.35, 4.55], face: Math.PI, tint: "#7aa2ff", walk: [[8.7, 5.5], [7.35, 4.55]], screen: "board" },
+  { lane: "director", at: [5.1, 7.4], face: look(5.1, 7.4, 4.3, 6.8), tint: "#e8833a", walk: [[5.7, 7.0], [4.9, 7.7]], screen: "board" },
+  { lane: "video_operator", at: [3.25, 5.0], face: -Math.PI / 2, tint: "#4a90d9", screen: "none" },
+  { lane: "visual", at: [1.4, 8.6], face: -Math.PI / 2, tint: "#c58cff", screen: "grid" },
+  { lane: "preprod", at: [6.55, 7.85], face: look(6.55, 7.85, 7.4, 8.0), tint: "#d9534f", screen: "script" },
+  { lane: "writer", at: [7.45, 8.85], face: look(7.45, 8.85, 7.4, 8.0), tint: "#5cb85c", screen: "script" },
+  { lane: "prompt_engineer", at: [8.25, 7.7], face: look(8.25, 7.7, 7.4, 8.0), tint: "#9b59b6", screen: "script" },
+  { lane: "reviewer", at: [10.4, 2.3], face: 0.5, tint: "#9aa0a6", screen: "none" },
+  { lane: "video_analyst", at: [12.45, 5.0], face: -Math.PI / 2, tint: "#4ac0d9", screen: "graph" },
+  { lane: "qc", at: [12.45, 6.7], face: -Math.PI / 2, tint: "#e0e0e0", screen: "check" },
+  { lane: "delivery", at: [12.45, 8.4], face: -Math.PI / 2, tint: "#ff7a7a", screen: "film" },
 ];
+const STATIONS: Station[] = RAW.map((st) => ({ ...st, at: [sx(st.at[0]), sz(st.at[1])],
+  walk: st.walk?.map(([x, z]) => [sx(x), sz(z)] as [number, number]) }));
 const NAMES: Record<string, string> = {
   producer: "מפיק ראשי", reviewer: "בודק דרישות", preprod: "קדם־הפקה", director: "במאי", visual: "מעצב חזותי",
   writer: "תסריטאי", prompt_engineer: "כותב פרומפטים", sound_editor: "עורך סאונד", video_analyst: "אנליסט וידאו",
@@ -119,7 +130,26 @@ class Screen {
       return;
     }
     const k = this.kind;
-    if (k === "grid") {
+    if (k === "daw") {
+      c.fillStyle = "#151a24";
+      c.fillRect(0, 0, w, h);
+      const cols = ["#e8833a", "#25d0a5", "#7aa2ff", "#f0c419", "#c58cff", "#ff7a7a"];
+      for (let r = 0; r < 6; r++) {
+        c.fillStyle = "#1e2533";
+        c.fillRect(0, 14 + r * 22, w, 20);
+        for (let i = 0; i < 4; i++) {
+          const x = ((i * 70 + r * 23) % (w - 40)), len = 30 + ((i * 41 + r * 17) % 50);
+          c.fillStyle = cols[r];
+          c.globalAlpha = 0.85;
+          c.fillRect(x, 16 + r * 22, len, 16);
+          c.globalAlpha = 1;
+          c.fillStyle = "rgba(0,0,0,.45)";
+          for (let q = 0; q < len; q += 2) c.fillRect(x + q, 24 + r * 22 - Math.abs(Math.sin(q * 0.7 + i)) * 6, 1, Math.abs(Math.sin(q * 0.7 + i)) * 12);
+        }
+      }
+      c.fillStyle = "#fff";
+      c.fillRect((t * 30) % w, 12, 2, h - 12);
+    } else if (k === "grid") {
       const cols = ["#e8833a", "#4a90d9", "#9b59b6", "#25d0a5", "#f0c419", "#d9534f"];
       for (let i = 0; i < 6; i++) {
         c.fillStyle = cols[(i + Math.floor(t)) % 6];
@@ -199,6 +229,7 @@ class Screen {
 }
 
 function monitor(scr: Screen, w = 0.62, h = 0.38) {
+  // a thin-bezel display on a stand
   const g = new THREE.Group();
   const dark = mat("#15171c", 0.4, 0.5);
   const stand = boxMesh(0.05, 0.3, 0.05, dark);
@@ -233,13 +264,15 @@ function play(r: Robot, name: string, once = false) {
 }
 
 // ---------------------------------------------------------------- the scene
+const put = <T extends THREE.Object3D>(o: T, x: number, y: number, z: number): T => { o.position.set(x, y, z); return o; };
+
 function buildScene(host: HTMLDivElement, onPick: (lane: string) => void) {
   const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true, powerPreference: "high-performance" });
   renderer.setPixelRatio(Math.min(2, window.devicePixelRatio || 1));
   renderer.shadowMap.enabled = true;
   renderer.shadowMap.type = THREE.PCFSoftShadowMap;
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
-  renderer.toneMappingExposure = 1.12;
+  renderer.toneMappingExposure = 1.2;
   renderer.outputColorSpace = THREE.SRGBColorSpace;
   host.appendChild(renderer.domElement);
   const labels = new CSS2DRenderer();
@@ -249,50 +282,54 @@ function buildScene(host: HTMLDivElement, onPick: (lane: string) => void) {
   const scene = new THREE.Scene();
   const pmrem = new THREE.PMREMGenerator(renderer);
   scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
-  scene.environmentIntensity = 0.35;
+  scene.environmentIntensity = 0.3;
   new RGBELoader().load(`${A}studio_1k.hdr`, (hdr) => {
     hdr.mapping = THREE.EquirectangularReflectionMapping;
     scene.environment = pmrem.fromEquirectangular(hdr).texture;
-    scene.environmentIntensity = 0.75;
+    scene.environmentIntensity = 0.85;
     hdr.dispose();
   });
 
-  const camera = new THREE.OrthographicCamera(-1, 1, 1, -1, 5, 70);
-  const target = new THREE.Vector3(W / 2, 0.9, D / 2);
-  camera.position.copy(target).add(new THREE.Vector3(1, 0.82, 1).normalize().multiplyScalar(30));
+  // a long lens from the open corner: real perspective, little distortion (like an architectural cut-away)
+  const camera = new THREE.PerspectiveCamera(28, 1.6, 1, 120);
+  const target = new THREE.Vector3(W / 2 - 0.2, 0.6, D / 2 + 0.2);
+  const camDir = new THREE.Vector3(1, 0.92, 1.12).normalize();
+  let camDist = 25;
+  camera.position.copy(target).addScaledVector(camDir, camDist);
   camera.lookAt(target);
   const controls = new OrbitControls(camera, renderer.domElement);
   controls.target.copy(target);
   controls.enableDamping = true;
   controls.enablePan = false;
-  controls.minZoom = 0.8;
-  controls.maxZoom = 2.6;
+  controls.minDistance = 7;
+  controls.maxDistance = 46;
   controls.minPolarAngle = 0.55;
-  controls.maxPolarAngle = 1.2;
-  const az = Math.atan2(1, 1);
-  controls.minAzimuthAngle = az - 0.6;
-  controls.maxAzimuthAngle = az + 0.6;
+  controls.maxPolarAngle = 1.22;
+  const az = Math.atan2(camDir.x, camDir.z);
+  controls.minAzimuthAngle = az - 0.65;
+  controls.maxAzimuthAngle = az + 0.65;
   controls.update();
 
-  // light: warm lamps, a soft key light with shadows, a little fill
-  scene.add(new THREE.HemisphereLight("#c9d4ff", "#4a3a2e", 1.0));
-  const key = new THREE.DirectionalLight("#ffeedd", 2.3);
-  key.position.set(W + 4, 9, D + 6);
+  // light: soft daylight from the open side for contact shadows; the warmth comes from the lamps in the room
+  scene.add(new THREE.HemisphereLight("#e6e2ff", "#5a4434", 1.1));
+  const key = new THREE.DirectionalLight("#fff1e0", 2.2);
+  key.position.set(W + 5, 11, D + 7);
   key.target.position.copy(target);
   key.castShadow = true;
   key.shadow.mapSize.set(2048, 2048);
-  key.shadow.camera.left = -9;
-  key.shadow.camera.right = 9;
-  key.shadow.camera.top = 9;
-  key.shadow.camera.bottom = -9;
+  key.shadow.camera.left = -13;
+  key.shadow.camera.right = 13;
+  key.shadow.camera.top = 13;
+  key.shadow.camera.bottom = -13;
+  key.shadow.camera.far = 50;
   key.shadow.bias = -0.0004;
   key.shadow.normalBias = 0.02;
-  key.shadow.radius = 4;
+  key.shadow.radius = 5;
   scene.add(key, key.target);
 
   // textures (CC0, Poly Haven)
   const tl = new THREE.TextureLoader();
-  const texSet = (name: string, rx: number, ry: number) => {
+  const texSet = (name: string, rx: number, ry: number, rough = 1) => {
     const out: Record<string, THREE.Texture> = {};
     for (const k of ["diff", "nor", "rough"]) {
       const t = tl.load(`${A}tex/${name}_${k}.webp`);
@@ -302,41 +339,170 @@ function buildScene(host: HTMLDivElement, onPick: (lane: string) => void) {
       if (k === "diff") t.colorSpace = THREE.SRGBColorSpace;
       out[k] = t;
     }
-    return new THREE.MeshStandardMaterial({ map: out.diff, normalMap: out.nor, roughnessMap: out.rough, roughness: name.includes("floor") ? 0.6 : 1 });
+    return new THREE.MeshStandardMaterial({ map: out.diff, normalMap: out.nor, roughnessMap: out.rough, roughness: rough });
   };
-  const floor = new THREE.Mesh(new THREE.PlaneGeometry(W, D), texSet("wood_floor", W / 2.2, D / 2.2));
+
+  // ---- the shell: floor, walls with a thick cut edge, a plinth
+  const floorM = texSet("wood_floor", W / 2.4, D / 2.4, 0.5);
+  floorM.color.set("#f3dcc4");
+  const floor = new THREE.Mesh(new THREE.PlaneGeometry(W, D), floorM);
   floor.rotation.x = -Math.PI / 2;
   floor.position.set(W / 2, 0, D / 2);
   floor.receiveShadow = true;
-  const brick = boxMesh(W + 0.2, H, 0.2, texSet("brick_wall_10", W / 2.2, H / 2.2));
-  brick.position.set(W / 2 - 0.1, H / 2, -0.1);
-  const wood = boxMesh(0.2, H, D, texSet("dark_wooden_planks", D / 2.4, H / 2.4));
-  wood.position.set(-0.1, H / 2, D / 2);
-  const slab = boxMesh(W + 0.2, 0.12, D + 0.2, mat("#2a2018", 0.9));
-  slab.position.set(W / 2 - 0.1, -0.075, D / 2 - 0.1); // top just under the floor (coplanar = z-fighting)
-  scene.add(floor, brick, wood, slab);
-  const cream = mat("#bdb4a5", 0.9);
-  const cap1 = boxMesh(W + 0.24, 0.06, 0.24, cream);
-  cap1.position.set(W / 2 - 0.1, H + 0.03, -0.1);
-  const cap2 = boxMesh(0.24, 0.06, D + 0.04, cream);
-  cap2.position.set(-0.1, H + 0.03, D / 2 + 0.02);
-  const plinth = boxMesh(W + 0.5, 0.28, D + 0.5, mat("#a89f90", 0.85));
-  plinth.position.set(W / 2 - 0.1, -0.26, D / 2 - 0.05);
-  scene.add(cap1, cap2, plinth);
+  scene.add(floor);
+  const T = 0.24; // wall thickness
+  const BOOTH_X = 3.6, BOOTH_Z = 3.2, BRICK_X = 9.6;
+  const plaster = P.plasterMaterial("#efe8dc", 3, 2);
+  const foam = P.foamMaterial("#5a5c63", 6, 5);
+  const brickM = texSet("brick_wall_10", (W - BRICK_X) / 1.6, H / 1.6);
+  const wallPiece = (x0: number, x1: number, m: THREE.Material) => { // on the back wall (z = 0)
+    const b = P.box(x1 - x0, H, T, m);
+    b.position.set((x0 + x1) / 2, H / 2, -T / 2);
+    scene.add(b);
+  };
+  const sidePiece = (z0: number, z1: number, m: THREE.Material) => { // on the left wall (x = 0)
+    const b = P.box(T, H, z1 - z0, m);
+    b.position.set(-T / 2, H / 2, (z0 + z1) / 2);
+    scene.add(b);
+  };
+  wallPiece(-T, BOOTH_X, foam);
+  wallPiece(BOOTH_X, BRICK_X, P.mat("#120d0a", 0.9));
+  wallPiece(BRICK_X, W, brickM);
+  sidePiece(0, BOOTH_Z, foam);
+  sidePiece(BOOTH_Z, D, plaster);
+  const slatWood = texSet("wood_floor", 0.12, 1.4, 0.55);
+  slatWood.color.set("#e9b98a");
+  scene.add(P.slatWall(BOOTH_X, BRICK_X, H, slatWood));
+  // thick cream caps on the cut edge of the walls, and the plinth
+  const capM = P.plasterMaterial("#f4efe6", 6, 1);
+  const cap1 = P.box(W + T, 0.07, T + 0.02, capM);
+  cap1.position.set(W / 2 - T / 2, H + 0.035, -T / 2);
+  const cap2 = P.box(T + 0.02, 0.07, D + T, capM);
+  cap2.position.set(-T / 2, H + 0.035, D / 2 - T / 2);
+  const endCap1 = P.box(T + 0.02, H + 0.07, 0.02, capM);
+  endCap1.position.set(-T / 2, (H + 0.07) / 2, D + 0.0);
+  const endCap2 = P.box(0.02, H + 0.07, T + 0.02, capM);
+  endCap2.position.set(W, (H + 0.07) / 2, -T / 2);
+  const plinth = P.box(W + T + 0.3, 0.3, D + T + 0.3, P.mat("#e6dfd2", 0.85));
+  plinth.position.set(W / 2 - T / 2, -0.15 - 0.001, D / 2 - T / 2);
+  scene.add(cap1, cap2, endCap1, endCap2, plinth);
+  const skirt = P.mat("#1c1410", 0.6);
+  const sk1 = P.box(W - BOOTH_X, 0.09, 0.025, skirt);
+  sk1.position.set((W + BOOTH_X) / 2, 0.045, 0.06);
+  const sk2 = P.box(0.025, 0.09, D - BOOTH_Z, skirt);
+  sk2.position.set(0.0125, 0.045, (D + BOOTH_Z) / 2);
+  scene.add(sk1, sk2);
+  // a soft shadow under the whole model
   const sh = document.createElement("canvas");
   sh.width = sh.height = 128;
   const shc = sh.getContext("2d")!;
   const gr = shc.createRadialGradient(64, 64, 10, 64, 64, 64);
-  gr.addColorStop(0, "rgba(0,0,0,.55)");
+  gr.addColorStop(0, "rgba(0,0,0,.5)");
   gr.addColorStop(1, "rgba(0,0,0,0)");
   shc.fillStyle = gr;
   shc.fillRect(0, 0, 128, 128);
-  const ground = new THREE.Mesh(new THREE.PlaneGeometry(W * 1.9, D * 1.9),
+  const ground = new THREE.Mesh(new THREE.PlaneGeometry(W * 1.8, D * 1.8),
     new THREE.MeshBasicMaterial({ map: new THREE.CanvasTexture(sh), transparent: true, depthWrite: false }));
   ground.rotation.x = -Math.PI / 2;
-  ground.position.set(W / 2 + 0.6, -0.41, D / 2 + 0.6);
+  ground.position.set(W / 2 + 0.8, -0.31, D / 2 + 0.8);
   scene.add(ground);
-  // the window: a city at night, lit windows that change now and then
+  const shell = new Set<THREE.Object3D>(scene.children); // the shell is drawn for the final size and does not move
+
+  // ---- the recording booth behind glass
+  const g1 = P.glassWall(BOOTH_X, H);
+  g1.position.set(0, 0, BOOTH_Z);
+  const g2 = P.glassWall(BOOTH_Z, H);
+  g2.position.set(BOOTH_X, 0, 0);
+  g2.rotation.y = -Math.PI / 2;
+  scene.add(g1, g2);
+  const boothRug = P.rug(2.6, 2.3, "#6b6f78");
+  boothRug.position.set(1.75, 0.007, 1.55);
+  scene.add(boothRug);
+  const kit = P.drumKit();
+  kit.position.set(2.65, 0, 0.95);
+  kit.rotation.y = Math.PI / 4;
+  scene.add(kit);
+  const mic = P.micStand();
+  mic.position.set(1.8, 0, 2.7);
+  mic.rotation.y = look(1.8, 2.7, 1.0, 1.9);
+  scene.add(mic);
+  scene.add(P.cable([[1.8, 0.01, 2.7], [2.4, 0.01, 2.95], [3.2, 0.01, 3.0], [3.55, 0.01, 2.6]]));
+
+  // ---- the control room: console, monitors, racks, the big screen on the slat wall
+  const consoleX = 6.68, consoleZ = 3.25;
+  const desk = P.mixingConsole(32);
+  desk.group.position.set(consoleX, 0, consoleZ);
+  scene.add(put(P.rug(4.6, 3.4, "#5d6068"), consoleX, 0.007, consoleZ + 0.9));
+  scene.add(desk.group);
+  const faders = desk.faders;
+  for (const [x, s] of [[4.95, 1], [8.4, -1]] as [number, number][]) {
+    const sp = P.studioMonitor(true);
+    sp.position.set(x, 0, 1.55);
+    sp.rotation.y = look(x, 1.55, consoleX, 4.6);
+    scene.add(sp);
+    const rk = P.gearRack(6);
+    rk.position.set(consoleX + s * -2.25, 0, consoleZ + 0.1);
+    rk.rotation.y = s * 0.28;
+    scene.add(rk);
+  }
+  const chair = P.officeChair();
+  chair.position.set(6.68, 0, 4.75);
+  chair.rotation.y = Math.PI;
+  scene.add(chair);
+  scene.add(P.cable([[4.5, 0.01, 3.6], [5.0, 0.01, 3.95], [5.6, 0.01, 3.8]]));
+  scene.add(P.cable([[8.9, 0.01, 3.6], [8.4, 0.01, 4.05], [7.8, 0.01, 3.8]]));
+  // the big screen on the slat wall: how far the production is
+  const wallScreen = new Screen("progress", 768, 432);
+  const tvFrame = P.rbox(3.2, 1.86, 0.07, P.mat("#0b0c0f", 0.3, 0.6), 0.02);
+  tvFrame.position.set(consoleX, 2.15, 0.13);
+  const tv = new THREE.Mesh(new THREE.PlaneGeometry(3.1, 1.75), wallScreen.mat);
+  tv.position.set(consoleX, 2.15, 0.17);
+  scene.add(tvFrame, tv);
+  const tvGlow: THREE.PointLight | null = new THREE.PointLight("#7aa2ff", 0, 4, 2);
+  tvGlow.position.set(consoleX, 2.0, 0.8);
+  scene.add(tvGlow);
+  // guitars, an amp and a synth
+  const gs = P.guitarStand([P.guitar("sunburst"), P.guitar("red")]);
+  gs.position.set(4.2, 0, 0.6);
+  gs.rotation.y = 0.35;
+  scene.add(gs);
+  const ampBox = P.amp();
+  ampBox.position.set(3.95, 0, 1.45);
+  ampBox.rotation.y = 0.9;
+  scene.add(ampBox);
+  scene.add(P.cableCoil(4.5, 1.6));
+  const syn = P.synth();
+  syn.position.set(9.2, 0, 2.1);
+  syn.rotation.y = -0.55;
+  scene.add(syn);
+
+  // on-air sign
+  const onairC = document.createElement("canvas");
+  onairC.width = 256;
+  onairC.height = 80;
+  const onairT = new THREE.CanvasTexture(onairC);
+  onairT.colorSpace = THREE.SRGBColorSpace;
+  const onairM = new THREE.MeshStandardMaterial({ map: onairT, emissiveMap: onairT, emissive: "#ffffff", emissiveIntensity: 0.4 });
+  const onair = P.rbox(0.9, 0.3, 0.06, P.mat("#111", 0.5), 0.02);
+  onair.position.set(4.25, 2.85, 0.1);
+  const onairFace = new THREE.Mesh(new THREE.PlaneGeometry(0.85, 0.26), onairM);
+  onairFace.position.set(4.25, 2.85, 0.131);
+  scene.add(onair, onairFace);
+  const drawOnair = (live: boolean) => {
+    const c = onairC.getContext("2d")!;
+    c.fillStyle = live ? "#d11a1a" : "#3a1414";
+    c.fillRect(0, 0, 256, 80);
+    c.fillStyle = live ? "#fff" : "#a77";
+    c.font = "bold 44px -apple-system, Arial, sans-serif";
+    c.textAlign = "center";
+    c.direction = "rtl";
+    c.fillText(live ? "בהפקה" : "פנוי", 128, 56);
+    onairT.needsUpdate = true;
+    onairM.emissiveIntensity = live ? 1.6 : 0.25;
+  };
+  drawOnair(false);
+
+  // ---- the brick corner: a window on the city at night, the reviewers' sofa, the Mac that renders
   const city = document.createElement("canvas");
   city.width = 512;
   city.height = 384;
@@ -359,221 +525,176 @@ function buildScene(host: HTMLDivElement, onPick: (lane: string) => void) {
   const cityT = new THREE.CanvasTexture(city);
   cityT.colorSpace = THREE.SRGBColorSpace;
   const winM = new THREE.MeshBasicMaterial({ map: cityT, toneMapped: false });
-  winM.color.setScalar(1.15);
-  const win = new THREE.Mesh(new THREE.PlaneGeometry(1.9, 1.35), winM);
-  win.position.set(1.45, 1.95, 0.012);
-  const frameM = mat("#151515", 0.4, 0.7);
-  const fr = [boxMesh(2.02, 0.07, 0.08, frameM), boxMesh(2.02, 0.07, 0.08, frameM), boxMesh(0.07, 1.45, 0.08, frameM),
-    boxMesh(0.07, 1.45, 0.08, frameM), boxMesh(0.04, 1.4, 0.06, frameM), boxMesh(1.95, 0.04, 0.06, frameM)];
-  fr[0].position.set(1.45, 2.66, 0.04); fr[1].position.set(1.45, 1.24, 0.04);
-  fr[2].position.set(0.47, 1.95, 0.04); fr[3].position.set(2.43, 1.95, 0.04);
-  fr[4].position.set(1.45, 1.95, 0.03); fr[5].position.set(1.45, 1.95, 0.03);
-  const sill = boxMesh(2.1, 0.05, 0.22, mat("#d9cfbd", 0.7));
-  sill.position.set(1.45, 1.2, 0.1);
+  winM.color.setScalar(1.1);
+  const WX = 11.3, WY = 1.85;
+  const win = new THREE.Mesh(new THREE.PlaneGeometry(2.1, 1.5), winM);
+  win.position.set(WX, WY, 0.005);
+  const frameM = P.mat("#151515", 0.4, 0.7);
+  const fr = [P.box(2.24, 0.08, 0.1, frameM), P.box(2.24, 0.08, 0.1, frameM), P.box(0.08, 1.62, 0.1, frameM),
+    P.box(0.08, 1.62, 0.1, frameM), P.box(0.04, 1.5, 0.06, frameM), P.box(2.1, 0.04, 0.06, frameM)];
+  fr[0].position.set(WX, WY + 0.79, 0.04); fr[1].position.set(WX, WY - 0.79, 0.04);
+  fr[2].position.set(WX - 1.1, WY, 0.04); fr[3].position.set(WX + 1.1, WY, 0.04);
+  fr[4].position.set(WX, WY, 0.03); fr[5].position.set(WX, WY, 0.03);
+  const sill = P.box(2.35, 0.05, 0.24, P.mat("#e8e1d4", 0.7));
+  sill.position.set(WX, WY - 0.83, 0.1);
   scene.add(win, ...fr, sill);
-  const moon = new THREE.PointLight("#9fb6ff", 1.2, 4, 1.5);
-  moon.position.set(1.45, 1.9, 0.6);
+  const moon = new THREE.PointLight("#9fb6ff", 1.0, 4, 1.5);
+  moon.position.set(WX, WY, 0.7);
   scene.add(moon);
-  // acoustic panels on the wooden wall
-  for (let i = 0; i < 3; i++) {
-    const ap = boxMesh(0.06, 0.7, 0.5, mat("#2b2f38", 1.0));
-    ap.position.set(0.03, 1.8, 6.85 + (i % 2) * 0.0 + i * 0.0 + (i - 1) * 0.55);
-    if (i === 1) ap.position.y = 1.0;
-    scene.add(ap);
+  // the Mac that renders: a tall rack in the corner, its LEDs blink while a take renders
+  const rack = P.rbox(0.7, 2.0, 0.75, P.mat("#1a1d24", 0.35, 0.6), 0.02);
+  rack.position.set(12.5, 1.0, 0.5);
+  scene.add(rack);
+  const leds: THREE.MeshStandardMaterial[] = [];
+  for (let j = 0; j < 8; j++) {
+    const slot = P.box(0.62, 0.18, 0.02, P.mat("#262b35", 0.4, 0.5));
+    slot.position.set(12.5, 0.3 + j * 0.22, 0.88);
+    const lm = new THREE.MeshStandardMaterial({ color: "#123", emissive: j % 2 ? "#25d0a5" : "#7aa2ff", emissiveIntensity: 0.1 });
+    leds.push(lm);
+    const led = new THREE.Mesh(new THREE.BoxGeometry(0.2, 0.012, 0.01), lm);
+    led.position.set(12.35, 0.3 + j * 0.22, 0.895);
+    scene.add(slot, led);
   }
-  // a rug in the producer's corner
-  const rug = new THREE.Mesh(new THREE.CircleGeometry(1.25, 48), mat("#5b3a4a", 1.0));
-  rug.rotation.x = -Math.PI / 2;
-  rug.position.set(7.0, 0.004, 5.15);
-  rug.receiveShadow = true;
-  scene.add(rug);
-  // skirting boards
-  const skirt = mat("#1c1410", 0.6);
-  const sk1 = boxMesh(W, 0.1, 0.03, skirt);
-  sk1.position.set(W / 2, 0.05, 0.015);
-  const sk2 = boxMesh(0.03, 0.1, D, skirt);
-  sk2.position.set(0.015, 0.05, D / 2);
-  scene.add(sk1, sk2);
 
-  // green-screen set on the left wall, with a curved floor
-  const green = mat("#1f9a50", 0.95);
-  const gs = new THREE.Mesh(new THREE.PlaneGeometry(2.6, 2.7), green);
-  gs.rotation.y = Math.PI / 2;
-  gs.position.set(0.02, 1.35, 5.1);
-  const gf = new THREE.Mesh(new THREE.PlaneGeometry(1.7, 2.6), green);
-  gf.rotation.x = -Math.PI / 2;
-  gf.position.set(0.85, 0.005, 5.1);
-  gf.receiveShadow = true;
-  scene.add(gs, gf);
-  // two softboxes lighting the set
-  const softbox = (x: number, z: number, ry: number) => {
+  // ---- the left wall: the green-screen set, panels, the designer's mood board
+  const green = P.mat("#1f9a50", 0.95);
+  const gsW = 2.5, gsZ = 4.75;
+  const gsWall = new THREE.Mesh(new THREE.PlaneGeometry(gsW, H - 0.5), green);
+  gsWall.rotation.y = Math.PI / 2;
+  gsWall.position.set(0.012, (H - 0.5) / 2 + 0.35, gsZ);
+  const cove = new THREE.Mesh(new THREE.CylinderGeometry(0.35, 0.35, gsW, 16, 1, true, Math.PI * 1.5, Math.PI / 2), green);
+  cove.rotation.x = Math.PI / 2;
+  cove.rotation.z = 0;
+  cove.position.set(0.36, 0.35, gsZ);
+  cove.material.side = THREE.DoubleSide;
+  const gsFloor = new THREE.Mesh(new THREE.PlaneGeometry(1.6, gsW), green);
+  gsFloor.rotation.x = -Math.PI / 2;
+  gsFloor.position.set(0.35 + 0.8, 0.004, gsZ);
+  gsFloor.receiveShadow = true;
+  scene.add(gsWall, cove, gsFloor);
+  const softbox = (x: number, z: number, ry: number, withLight: boolean) => {
     const g = new THREE.Group();
-    const pole = boxMesh(0.04, 1.7, 0.04, mat("#222", 0.4, 0.6));
-    pole.position.y = 0.85;
-    const boxM = new THREE.MeshStandardMaterial({ color: "#fff", emissive: "#fff4dc", emissiveIntensity: 1.3 });
-    const sb = boxMesh(0.55, 0.55, 0.12, mat("#1a1a1a", 0.6));
-    sb.position.y = 1.75;
-    const face = new THREE.Mesh(new THREE.PlaneGeometry(0.5, 0.5), boxM);
-    face.position.set(0, 1.75, 0.065);
+    g.add(put(P.cyl(0.018, 0.018, 1.7, P.M.satin, 8), 0, 0.85, 0));
+    const sb = P.rbox(0.6, 0.6, 0.18, P.mat("#1a1a1a", 0.6), 0.02);
+    sb.position.y = 1.8;
+    const face = new THREE.Mesh(new THREE.PlaneGeometry(0.54, 0.54),
+      new THREE.MeshStandardMaterial({ color: "#fff", emissive: "#fff4dc", emissiveIntensity: 1.6 }));
+    face.position.set(0, 1.8, 0.091);
     for (const a of [0, 2.1, 4.2]) {
-      const leg = boxMesh(0.03, 0.03, 0.45, mat("#222", 0.4, 0.6));
+      const leg = P.box(0.025, 0.025, 0.45, P.M.satin);
       leg.position.set(Math.sin(a) * 0.18, 0.02, Math.cos(a) * 0.18);
       leg.rotation.y = a;
       g.add(leg);
     }
-    g.add(pole, sb, face);
+    g.add(sb, face);
     g.position.set(x, 0, z);
     g.rotation.y = ry;
-    const l = new THREE.PointLight("#fff1d6", 3, 4, 1.6);
-    l.position.set(x + 0.2, 1.7, z);
-    scene.add(g, l);
+    scene.add(g);
+    if (withLight) {
+      const l = new THREE.PointLight("#fff1d6", 2.4, 4.5, 1.6);
+      l.position.set(x - 0.3, 1.7, z);
+      scene.add(l);
+    }
   };
-  softbox(1.6, 3.7, -2.2);
-  softbox(1.7, 6.5, -1.0);
-
-  // moodboard on the left wall (the visual designer's references)
-  const mb = document.createElement("canvas");
-  mb.width = 512;
-  mb.height = 256;
-  const mc = mb.getContext("2d")!;
-  mc.fillStyle = "#e9e4d8";
-  mc.fillRect(0, 0, 512, 256);
-  const mcol = ["#e8833a", "#4a90d9", "#9b59b6", "#25d0a5", "#f0c419", "#d9534f", "#334", "#a67c52"];
-  for (let i = 0; i < 8; i++) {
-    mc.fillStyle = mcol[i];
-    mc.fillRect(16 + (i % 4) * 124, 16 + Math.floor(i / 4) * 120, 108, 104);
-    mc.fillStyle = "rgba(255,255,255,.35)";
-    mc.beginPath();
-    mc.arc(70 + (i % 4) * 124, 70 + Math.floor(i / 4) * 120, 22, 0, 7);
-    mc.fill();
-  }
-  const mbt = new THREE.CanvasTexture(mb);
-  mbt.colorSpace = THREE.SRGBColorSpace;
-  const mboard = new THREE.Mesh(new THREE.PlaneGeometry(2.0, 1.0), new THREE.MeshStandardMaterial({ map: mbt, roughness: 0.9 }));
-  mboard.rotation.y = Math.PI / 2;
-  mboard.position.set(0.03, 1.75, 1.4);
-  scene.add(mboard);
-
-  // the big screen on the brick wall: how far the production is
-  const wallScreen = new Screen("progress", 640, 360);
-  const tvFrame = boxMesh(3.1, 1.75, 0.08, mat("#0b0c0f", 0.3, 0.6));
-  tvFrame.position.set(5.2, 2.05, 0.06);
-  const tv = new THREE.Mesh(new THREE.PlaneGeometry(3.0, 1.66), wallScreen.mat);
-  tv.position.set(5.2, 2.05, 0.105);
-  scene.add(tvFrame, tv);
-  const tvGlow: THREE.PointLight | null = new THREE.PointLight("#7aa2ff", 0, 3.5, 2);
-  if (tvGlow) {
-    tvGlow.position.set(5.2, 2.0, 0.6);
-    scene.add(tvGlow);
-  }
-
-  // on-air sign
-  const onairC = document.createElement("canvas");
-  onairC.width = 256;
-  onairC.height = 80;
-  const onairT = new THREE.CanvasTexture(onairC);
-  onairT.colorSpace = THREE.SRGBColorSpace;
-  const onairM = new THREE.MeshStandardMaterial({ map: onairT, emissiveMap: onairT, emissive: "#ffffff", emissiveIntensity: 0.4 });
-  const onair = boxMesh(1.0, 0.32, 0.06, mat("#111", 0.5));
-  onair.position.set(8.0, 2.75, 0.05);
-  const onairFace = new THREE.Mesh(new THREE.PlaneGeometry(0.96, 0.29), onairM);
-  onairFace.position.set(8.0, 2.75, 0.081);
-  scene.add(onair, onairFace);
-  const drawOnair = (live: boolean) => {
-    const c = onairC.getContext("2d")!;
-    c.fillStyle = live ? "#d11a1a" : "#3a1414";
-    c.fillRect(0, 0, 256, 80);
-    c.fillStyle = live ? "#fff" : "#a77";
-    c.font = "bold 44px -apple-system, Arial, sans-serif";
-    c.textAlign = "center";
-    c.direction = "rtl";
-    c.fillText(live ? "בהפקה" : "פנוי", 128, 56);
-    onairT.needsUpdate = true;
-    onairM.emissiveIntensity = live ? 1.4 : 0.25;
-  };
-  drawOnair(false);
-
-  // wall sconces (warm pools of light on the brick and the wood)
-  const sconce = (x: number, y: number, z: number, ry: number) => {
-    const body = boxMesh(0.14, 0.22, 0.1, mat("#2a2a2a", 0.4, 0.7));
-    body.position.set(x, y, z);
-    body.rotation.y = ry;
-    const bulb = new THREE.Mesh(new THREE.SphereGeometry(0.06, 16, 12),
-      new THREE.MeshStandardMaterial({ color: "#ffd9a0", emissive: "#ffcf8a", emissiveIntensity: 3 }));
-    bulb.position.set(x + Math.sin(ry) * 0.09, y + 0.05, z + Math.cos(ry) * 0.09);
-    const l = new THREE.PointLight("#ffbf73", 4, 3.6, 1.8);
-    l.position.copy(bulb.position);
-    scene.add(body, bulb, l);
-  };
-  sconce(3.15, 2.5, 0.06, 0);
-  sconce(9.0, 2.55, 0.06, 0);
-  sconce(0.06, 2.5, 3.0, Math.PI / 2);
-  sconce(0.06, 2.5, 7.4, Math.PI / 2);
-
-  // the Mac that renders: a rack by the brick wall, LEDs blink while a take renders
-  const rack = boxMesh(0.75, 2.0, 0.7, mat("#1a1d24", 0.35, 0.6));
-  rack.position.set(9.45, 1.0, 0.5);
-  scene.add(rack);
-  const leds: THREE.MeshStandardMaterial[] = [];
-  for (let j = 0; j < 7; j++) {
-    const slot = boxMesh(0.66, 0.2, 0.02, mat("#262b35", 0.4, 0.5));
-    slot.position.set(9.45, 0.35 + j * 0.24, 0.86);
-    const lm = new THREE.MeshStandardMaterial({ color: "#123", emissive: j % 2 ? "#25d0a5" : "#7aa2ff", emissiveIntensity: 0.1 });
-    leds.push(lm);
-    const led = new THREE.Mesh(new THREE.SphereGeometry(0.018, 8, 6), lm);
-    led.position.set(9.18, 0.35 + j * 0.24, 0.875);
-    scene.add(slot, led);
-  }
-  // sound console + speakers
-  const consoleM = mat("#23262e", 0.45, 0.3);
-  const desk2 = boxMesh(1.9, 0.78, 0.75, consoleM);
-  desk2.position.set(8.3, 0.39, 2.4);
-  const slope = boxMesh(1.85, 0.05, 0.7, mat("#2e323c", 0.4, 0.3));
-  slope.position.set(8.3, 0.84, 2.4);
-  slope.rotation.x = -0.18;
-  scene.add(desk2, slope);
-  const faders: THREE.Mesh[] = [];
-  for (let k = 0; k < 12; k++) {
-    const f = boxMesh(0.05, 0.03, 0.09, mat(k % 3 ? "#cfd3db" : "#f5b84b", 0.3, 0.6));
-    f.position.set(7.55 + k * 0.135, 0.88, 2.45);
-    f.rotation.x = -0.18;
-    faders.push(f);
-    scene.add(f);
-  }
-  for (const sx of [7.05, 9.55]) {
-    const sp = boxMesh(0.34, 0.55, 0.32, mat("#111", 0.5));
-    sp.position.set(sx, 1.12, 2.25);
-    const st = boxMesh(0.05, 0.85, 0.05, mat("#222", 0.4, 0.6));
-    st.position.set(sx, 0.42, 2.25);
-    const woof = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.11, 0.02, 24), mat("#2c2c2c", 0.6));
-    woof.rotation.x = Math.PI / 2;
-    woof.position.set(sx, 1.05, 2.42);
-    const tw = new THREE.Mesh(new THREE.CylinderGeometry(0.045, 0.045, 0.02, 20), mat("#3a3a3a", 0.4));
-    tw.rotation.x = Math.PI / 2;
-    tw.position.set(sx, 1.28, 2.42);
-    scene.add(sp, st, woof, tw);
-  }
-  // tripod for the video camera on the green-screen set
+  softbox(1.9, 3.6, look(1.9, 3.6, 0.4, gsZ), true);
+  softbox(1.9, 5.85, look(1.9, 5.85, 0.4, gsZ), false);
+  // tripod and camera aimed at the set
   const tripod = new THREE.Group();
   for (const a of [0, 2.1, 4.2]) {
-    const leg = boxMesh(0.03, 1.35, 0.03, mat("#1b1b1b", 0.4, 0.6));
+    const leg = P.box(0.025, 1.35, 0.025, P.mat("#1b1b1b", 0.4, 0.6));
     leg.position.set(Math.sin(a) * 0.22, 0.65, Math.cos(a) * 0.22);
     leg.rotation.set(Math.cos(a) * 0.3, 0, -Math.sin(a) * 0.3);
     tripod.add(leg);
   }
-  const head = boxMesh(0.14, 0.08, 0.14, mat("#222", 0.4, 0.6));
-  head.position.y = 1.32;
-  tripod.add(head);
-  tripod.position.set(3.2, 0, 4.95);
+  tripod.add(put(P.box(0.14, 0.08, 0.14, P.mat("#222", 0.4, 0.6)), 0, 1.32, 0));
+  tripod.position.set(2.75, 0, 5.0);
   scene.add(tripod);
   const recM = new THREE.MeshStandardMaterial({ color: "#300", emissive: "#ff2a2a", emissiveIntensity: 0 });
+  // acoustic panels: red and charcoal fabric, a cluster of hexagons
+  const onLeft = (o: THREE.Object3D, z: number, y: number) => { o.rotation.y = Math.PI / 2; o.position.set(0.0, y, z); scene.add(o); };
+  onLeft(P.fabricPanel(0.6, 1.4, "#9e1b22"), 7.3, 1.75);
+  onLeft(P.fabricPanel(0.6, 1.4, "#9e1b22"), 9.6, 1.75);
+  
+  const hexC = [[0, 0], [0.33, 0.0], [0.165, 0.29], [0.495, 0.29], [-0.165, 0.29], [0.165, -0.29]];
+  hexC.forEach(([dz, dy], i) => onLeft(P.hexPanel(0.18, i % 3 === 1 ? "#9e1b22" : "#3a3c42"), 8.35 + dz, 2.75 + dy));
+  // two red panels on the brick, either side of the window
+  for (const x of [9.95, 12.65]) {
+    const pnl = P.fabricPanel(0.5, 1.3, "#9e1b22");
+    pnl.position.set(x, 1.8, 0);
+    scene.add(pnl);
+  }
+  // the designer's mood board
+  const mb = document.createElement("canvas");
+  mb.width = 512;
+  mb.height = 320;
+  const mc = mb.getContext("2d")!;
+  mc.fillStyle = "#1c1d21";
+  mc.fillRect(0, 0, 512, 320);
+  const mcol = ["#e8833a", "#4a90d9", "#9b59b6", "#25d0a5", "#f0c419", "#d9534f", "#a67c52", "#ccd"];
+  for (let i = 0; i < 8; i++) {
+    const gx = 14 + (i % 4) * 124, gy = 14 + Math.floor(i / 4) * 150;
+    const gg = mc.createLinearGradient(gx, gy, gx + 110, gy + 140);
+    gg.addColorStop(0, mcol[i]);
+    gg.addColorStop(1, "#111");
+    mc.fillStyle = gg;
+    mc.fillRect(gx, gy, 110, 140);
+  }
+  const mbt = new THREE.CanvasTexture(mb);
+  mbt.colorSpace = THREE.SRGBColorSpace;
+  const mboard = new THREE.Mesh(new THREE.PlaneGeometry(1.5, 0.94), new THREE.MeshStandardMaterial({ map: mbt, roughness: 0.6 }));
+  mboard.rotation.y = Math.PI / 2;
+  mboard.position.set(0.02, 1.65, 8.45);
+  scene.add(mboard);
+
+  // ---- rugs and cables around the room
+  const tableRug = P.rug(2.9, 2.5, "#8a6a55", "#3a2a22");
+  tableRug.position.set(7.4, 0.007, 8.05);
+  scene.add(tableRug);
+
+  // ---- lights: track lights wash the walls, Edison bulbs over the console and the edit bay
+  const back = (x: number) => P.trackLight(scene, new THREE.Vector3(x, H - 0.08, 0.5), new THREE.Vector3(x, 1.0, 0.05));
+  const left = (z: number) => P.trackLight(scene, new THREE.Vector3(0.5, H - 0.08, z), new THREE.Vector3(0.05, 1.0, z));
+  [0.9, 2.6, 4.25, 9.1, 10.2, 12.4].forEach(back);
+  [7.3, 9.6].forEach(left);
+  for (const x of [5.85, 6.68, 7.5]) P.edisonBulb(scene, x, 3.85, H, 0.95, 4);
+  for (const z of [5.0, 6.7, 8.4]) P.edisonBulb(scene, 12.0, z, H, 1.05, 3);
+  P.edisonBulb(scene, 1.7, 1.5, H, 0.9, 3.5); // inside the booth
+
+  // ---- the rooms: glass partitions with a solid lower part, doorways, lit signs; a floor finish per room
+  const buildRooms = () => {
+    const wallM = P.plasterMaterial("#ece4d6", 2, 1);
+    const CZ = 6.3; // front wall of the control room and the film room
+    const RX = 11.0; // left wall of the lounge and the edit room
+    const LZ = 3.7; // front wall of the lounge
+    const along = (o: THREE.Object3D, x: number, z: number, ry = 0) => { o.position.set(x, 0, z); o.rotation.y = ry; scene.add(o); return o; };
+    along(P.partition(BOOTH_X, wallM, [[2.4, 3.4]]), 0, CZ); // film room front
+    along(P.partition(9.8 - BOOTH_X, wallM, [[5.0, 5.9]]), BOOTH_X, CZ); // control room front
+    along(P.partition(CZ - BOOTH_Z, wallM), BOOTH_X, CZ, Math.PI / 2); // between the film room and the control room
+    along(P.partition(CZ, wallM, [[3.9, 4.9]]), 9.8, CZ, Math.PI / 2); // control room right
+    along(P.partition(W - RX, wallM, [[0.3, 1.2]]), RX, LZ); // lounge front
+    along(P.partition(LZ, wallM, [], 2.7), RX, LZ, Math.PI / 2); // lounge left
+    along(P.partition(D - LZ, wallM, [[2.7, 3.7]]), RX, D, Math.PI / 2); // edit room left
+    const sign = (text: string, x: number, z: number, ry = 0) => { const s0 = P.roomSign(text); s0.position.set(x, 2.95, z); s0.rotation.y = ry; scene.add(s0); };
+    sign("אולפן צילום", 2.9, CZ + 0.08);
+    sign("חדר בקרה", 4.05, CZ + 0.08);
+    sign("חדר הקלטה", 1.8, BOOTH_Z + 0.06);
+    sign("טרקלין", RX + 0.75, LZ + 0.08);
+    sign("חדר עריכה", RX + 0.08, D - 3.2, Math.PI / 2);
+    // floor finishes: polished concrete in the film room, carpet in the edit room
+    const conc = new THREE.Mesh(new THREE.PlaneGeometry(BOOTH_X - 0.05, CZ - BOOTH_Z - 0.05), P.mat("#8d8a86", 0.55, 0.1));
+    conc.rotation.x = -Math.PI / 2;
+    conc.position.set(BOOTH_X / 2, 0.003, (CZ + BOOTH_Z) / 2);
+    conc.receiveShadow = true;
+    scene.add(conc);
+    scene.add(put(P.rug(W - RX - 0.3, D - LZ - 0.5, "#555b66", "#33363d"), (W + RX) / 2, 0.006, (D + LZ) / 2));
+  };
 
   // furniture loaded from the CC0 models
   const loader = new GLTFLoader();
   const models: Record<string, THREE.Object3D> = {};
-  const want = ["metal_office_desk", "modern_arm_chair_01", "vintage_video_camera", "standing_chalkboard_01", "potted_plant_02",
-    "wall_clock", "desk_lamp_arm_01", "classic_laptop", "clipboard", "filmstrip_projector_8mm", "boombox",
-    "hanging_industrial_lamp", "sofa_02"];
+  const want = ["metal_office_desk", "vintage_video_camera", "standing_chalkboard_01", "potted_plant_02",
+    "wall_clock", "desk_lamp_arm_01", "classic_laptop", "clipboard", "filmstrip_projector_8mm",
+    "hanging_industrial_lamp", "sofa_02", "round_wooden_table_01"];
   const place = (name: string, x: number, y: number, z: number, ry = 0, s: number | [number, number, number] = 1) => {
     const m = models[name];
     if (!m) return null;
@@ -588,130 +709,108 @@ function buildScene(host: HTMLDivElement, onPick: (lane: string) => void) {
   // robots
   const robots: Robot[] = [];
   const screens: Record<string, Screen[]> = {};
-  const addScreen = (lane: string, kind: Kind, x: number, z: number, ry: number, y = 0.79) => {
-    const s = new Screen(kind);
-    const m = monitor(s);
+  const addScreen = (lane: string, kind: Kind, x: number, z: number, ry: number, y = 0.79, w = 0.62, h = 0.38) => {
+    const s = new Screen(kind, kind === "daw" || kind === "timeline" ? 320 : 256, kind === "daw" || kind === "timeline" ? 180 : 150);
+    const m = monitor(s, w, h);
     m.position.set(x, y, z);
     m.rotation.y = ry;
     scene.add(shadows(m));
     (screens[lane] = screens[lane] || []).push(s);
     return s;
   };
-
-  // a soft beam of light: brightest at the lamp, fading to the floor and at the edges
-  const beamMat = new THREE.ShaderMaterial({
-    transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, side: THREE.DoubleSide,
-    uniforms: { color: { value: new THREE.Color("#ffcf8f") } },
-    vertexShader: `varying float vY; varying vec3 vN; varying vec3 vV;
-      void main(){ vY = uv.y; vec4 mv = modelViewMatrix * vec4(position,1.0); vN = normalize(normalMatrix*normal);
-      vV = normalize(-mv.xyz); gl_Position = projectionMatrix * mv; }`,
-    fragmentShader: `uniform vec3 color; varying float vY; varying vec3 vN; varying vec3 vV;
-      void main(){ float edge = pow(abs(dot(vN, vV)), 1.6); float a = 0.085 * pow(vY, 1.4) * edge;
-      gl_FragColor = vec4(color * a, a); }`,
-  });
-  // dust floating in the light
-  const dustN = 260;
-  const dustP = new Float32Array(dustN * 3);
-  const dustSeed = new Float32Array(dustN);
-  const lampsXZ = [[5.6, 3.5], [1.95, 6.7], [8.3, 2.5], [6.9, 5.0]];
-  for (let i = 0; i < dustN; i++) {
-    const [lx, lz] = lampsXZ[i % lampsXZ.length];
-    dustP[i * 3] = lx + (Math.random() - 0.5) * 1.2;
-    dustP[i * 3 + 1] = Math.random() * (H - 1.3);
-    dustP[i * 3 + 2] = lz + (Math.random() - 0.5) * 1.2;
-    dustSeed[i] = Math.random() * 10;
-  }
-  const dustG = new THREE.BufferGeometry();
-  dustG.setAttribute("position", new THREE.BufferAttribute(dustP, 3));
-  const dot = document.createElement("canvas");
-  dot.width = dot.height = 32;
-  const dc = dot.getContext("2d")!;
-  const dg = dc.createRadialGradient(16, 16, 0, 16, 16, 16);
-  dg.addColorStop(0, "rgba(255,230,190,1)");
-  dg.addColorStop(1, "rgba(255,230,190,0)");
-  dc.fillStyle = dg;
-  dc.fillRect(0, 0, 32, 32);
-  const dust = new THREE.Points(dustG, new THREE.PointsMaterial({ size: 0.035, map: new THREE.CanvasTexture(dot), transparent: true,
-    depthWrite: false, blending: THREE.AdditiveBlending, opacity: 0.55 }));
-  scene.add(dust);
+  // the console's three displays
+  const scrY = desk.screenY - 0.28, scrZ = consoleZ + desk.screenZ;
+  addScreen("film_editor", "timeline", consoleX - 0.86, scrZ + 0.06, 0.22, scrY, 0.8, 0.46);
+  addScreen("sound_editor", "daw", consoleX, scrZ, 0, scrY, 0.86, 0.48);
+  addScreen("producer", "board", consoleX + 0.86, scrZ + 0.06, -0.22, scrY, 0.8, 0.46);
 
   const ready = Promise.all([
     ...want.map((n) => loader.loadAsync(`${A}${n}.glb`).then((g) => { models[n] = g.scene; }).catch(() => {})),
     loader.loadAsync(`${A}RobotExpressive.glb`),
   ]).then((res) => {
     const robotG: any = res[res.length - 1];
-    // desks and props
-    place("metal_office_desk", 1.35, 0, 1.15, 0, [0.6, 1, 0.8]); // visual
-    place("modern_arm_chair_01", 1.35, 0, 2.55, Math.PI, 0.9);
-    addScreen("visual", "grid", 1.35, 1.1, 0);
-    place("desk_lamp_arm_01", 0.85, 0.79, 1.0, 0.6, 1);
-    place("standing_chalkboard_01", 3.3, 0, 1.15, 0, 1.15); // director's storyboard
-    place("metal_office_desk", 5.6, 0, 3.45, 0, [0.85, 1, 0.85]); // editor
-    addScreen("film_editor", "timeline", 5.25, 3.35, 0);
-    addScreen("film_editor", "timeline", 5.95, 3.35, 0);
-    place("modern_arm_chair_01", 5.6, 0, 4.75, Math.PI, 0.9);
-    addScreen("sound_editor", "wave", 8.3, 2.12, 0, 0.84);
-    place("boombox", 9.0, 0.83, 2.2, 0, 0.6);
-    place("metal_office_desk", 1.95, 0, 6.8, 0, 1.0); // writers' table (they sit facing the room)
-    for (const [lane, x, ry] of [["preprod", 1.05, 0.25], ["writer", 1.95, 0], ["prompt_engineer", 2.85, -0.25]] as [string, number, number][]) {
-      place("classic_laptop", x, 0.79, 6.85, Math.PI + ry, 0.75);
-      addScreen(lane, "script", x, 6.72, Math.PI + ry, 0.79).mat.side = THREE.DoubleSide;
-    }
-    place("clipboard", 2.5, 0.79, 6.6, 0.4, 1.2);
-    place("metal_office_desk", 4.6, 0, 7.25, 0, [0.55, 1, 0.75]); // analyst
-    addScreen("video_analyst", "graph", 4.6, 7.35, Math.PI);
-    place("metal_office_desk", 6.45, 0, 7.6, 0, [0.55, 1, 0.75]); // qc
-    addScreen("qc", "check", 6.45, 7.7, Math.PI);
-    place("clipboard", 6.85, 0.79, 7.4, 2.2, 1.2);
-    place("metal_office_desk", 8.55, 0, 7.6, 0, [0.55, 1, 0.75]); // delivery
-    place("filmstrip_projector_8mm", 8.3, 0.79, 7.5, -1.2, 1.4);
-    addScreen("delivery", "film", 8.85, 7.7, Math.PI);
-    place("sofa_02", 6.9, 0, 4.55, 0, 1.0); // producer's corner
-    const pt = boxMesh(1.0, 0.42, 0.55, mat("#3a2a20", 0.5));
-    pt.position.set(6.9, 0.21, 5.05);
-    scene.add(pt);
-    place("classic_laptop", 6.75, 0.42, 5.05, 0.3, 0.7);
-    screens.producer = [new Screen("progress")];
-    const cam = place("vintage_video_camera", 3.2, 1.36, 4.95, -Math.PI / 2, 3.4);
+    // the designer's desk against the left wall
+    place("metal_office_desk", 0.5, 0, 8.6, Math.PI / 2, [0.6, 1, 0.7]);
+    addScreen("visual", "grid", 0.45, 8.6, Math.PI / 2, 0.79, 0.7, 0.42);
+    place("desk_lamp_arm_01", 0.45, 0.79, 9.15, Math.PI / 2 + 0.6, 1);
+    // the director's storyboard
+    place("standing_chalkboard_01", 4.3, 0, 6.75, 0.85, 1.15);
+    // the camera on the tripod
+    const cam = place("vintage_video_camera", 2.75, 1.36, 5.0, -Math.PI / 2, 3.4);
     if (cam) {
       const rec = new THREE.Mesh(new THREE.SphereGeometry(0.025, 10, 8), recM);
-      rec.position.set(3.2, 1.78, 5.13);
+      rec.position.set(2.75, 1.78, 5.18);
       scene.add(rec);
     }
-    place("potted_plant_02", 9.45, 0, 4.2, 0.4, 1.1);
-    place("potted_plant_02", 0.45, 0, 2.95, 2.0, 0.9);
-    place("wall_clock", 7.05, 2.7, 0.02, 0, 1.0);
-    for (const [x, z] of [[5.6, 3.5], [1.95, 6.7], [8.3, 2.5], [6.9, 5.0]] as [number, number][]) {
-      place("hanging_industrial_lamp", x, H + 0.05, z, 0, 0.9);
-      const l = new THREE.SpotLight("#ffe0b8", 5.5, 4.5, 0.8, 0.75, 1.6);
-      l.position.set(x, H - 1.25, z);
-      l.target.position.set(x, 0, z);
-      scene.add(l, l.target);
-      const cone = new THREE.Mesh(new THREE.ConeGeometry(0.95, H - 1.3, 40, 1, true), beamMat);
-      cone.position.set(x, (H - 1.3) / 2, z);
-      cone.renderOrder = 2;
-      scene.add(cone);
-      const bulb = new THREE.Mesh(new THREE.SphereGeometry(0.07, 16, 10),
-        new THREE.MeshStandardMaterial({ color: "#ffe2b0", emissive: "#ffd08a", emissiveIntensity: 5 }));
-      bulb.position.set(x, H - 1.27, z);
-      scene.add(bulb);
+    // the writers' round table with their laptops
+    const table = place("round_wooden_table_01", 7.4, 0, 8.0, 0, 1.0);
+    const top = table ? new THREE.Box3().setFromObject(table).max.y : 0.75;
+    for (const lane of ["preprod", "writer", "prompt_engineer"]) {
+      const st = STATIONS.find((s) => s.lane === lane)!;
+      const dx = st.at[0] - 7.4, dz = st.at[1] - 8.0, dl = Math.hypot(dx, dz);
+      const lx = 7.4 + (dx / dl) * 0.28, lz = 8.0 + (dz / dl) * 0.28;
+      const ry = Math.atan2(dx, dz);
+      addScreen(lane, "script", lx, lz, ry, top - 0.22, 0.42, 0.26).mat.side = THREE.DoubleSide;
     }
+    place("clipboard", 7.55, top, 7.75, 0.4, 1.2);
+    for (const [dx, dz, drop] of [[-0.25, 0, 1.15], [0.2, 0.18, 1.3], [0.1, -0.25, 1.05]]) P.edisonBulb(scene, 7.4 + dx, 8.0 + dz, H, drop, 2.6);
+    // the edit bay along the right side
+    for (const [lane, kind, z] of [["video_analyst", "graph", 5.0], ["qc", "check", 6.7], ["delivery", "film", 8.4]] as [string, Kind, number][]) {
+      place("metal_office_desk", 11.75, 0, z, Math.PI / 2, [0.75, 1, 0.75]);
+      addScreen(lane, kind, 11.6, z - 0.22, Math.PI / 2, 0.79, 0.62, 0.38);
+      addScreen(lane, kind, 11.6, z + 0.42, Math.PI / 2 + 0.25, 0.79, 0.5, 0.32);
+    }
+    place("filmstrip_projector_8mm", 11.7, 0.79, 8.95, 1.4, 1.3);
+    place("clipboard", 11.8, 0.79, 6.35, 2.2, 1.2);
+    // the reviewers' corner under the window
+    place("sofa_02", WX, 0, 0.85, 0, 1.05);
+    const ct = P.rbox(1.0, 0.4, 0.55, P.mat("#3a2a20", 0.45), 0.03);
+    ct.position.set(WX, 0.2, 1.85);
+    scene.add(ct);
+    place("classic_laptop", WX - 0.15, 0.4, 1.85, 0.3, 0.7);
+    scene.add(put(P.rug(2.6, 1.9, "#7a7f88"), WX, 0.007, 1.5));
+    place("potted_plant_02", 12.55, 0, 2.3, 0.4, 1.15);
+    place("potted_plant_02", 4.0, 0, 3.7, 2.0, 0.95);
+    place("potted_plant_02", 0.45, 0, 7.0, 1.0, 0.95);
+    place("wall_clock", 9.95, 2.95, 0.03, 0, 0.9);
 
-    // the robots, one per agent, tinted in the agent's colour
+    // move the right-hand rooms and the front rooms out (see SX/SZ), then build the walls between the rooms
+    for (const o of [...scene.children]) {
+      if (shell.has(o)) continue;
+      o.position.x = sx(o.position.x);
+      o.position.z = sz(o.position.z);
+    }
+    buildRooms();
+
+    // the robots, one per agent: pearl white with the agent's colour
+    const pearl = new THREE.Color("#f2f0ec");
+    // smooth the low-poly robot once (shared by every clone): weld the vertices and recompute the normals
+    robotG.scene.traverse((c: any) => {
+      if (c.isMesh && !c.userData.smooth) {
+        const g0 = c.geometry.clone();
+        g0.deleteAttribute("normal");
+        const g1 = mergeVertices(g0, 1e-4);
+        g1.computeVertexNormals();
+        c.geometry = g1;
+        c.userData.smooth = true;
+      }
+    });
     for (const st of STATIONS) {
       const root = SkeletonUtils.clone(robotG.scene);
       root.scale.setScalar(0.3);
       root.position.set(st.at[0], 0, st.at[1]);
       root.rotation.y = st.face;
+      const tint = pearl.clone().lerp(new THREE.Color(st.tint), 0.62);
       root.traverse((c: any) => {
         if (c.isMesh) {
           c.castShadow = true;
           c.receiveShadow = true;
           const ms = Array.isArray(c.material) ? c.material : [c.material];
           c.material = ms.map((m: any) => {
+            const main = /main/i.test(m.name);
             const n = new THREE.MeshPhysicalMaterial({
-              color: /main/i.test(m.name) ? new THREE.Color(st.tint) : m.color, roughness: /main/i.test(m.name) ? 0.32 : 0.45,
-              metalness: /grey|gray/i.test(m.name) ? 0.6 : 0.15, clearcoat: 0.55, clearcoatRoughness: 0.25,
+              color: main ? tint : m.color, roughness: main ? 0.28 : 0.4,
+              metalness: /grey|gray/i.test(m.name) ? 0.7 : 0.1, clearcoat: 0.8, clearcoatRoughness: 0.18,
               emissive: m.emissive, emissiveMap: m.emissiveMap, map: m.map,
             } as any);
             n.name = m.name;
@@ -785,22 +884,26 @@ function buildScene(host: HTMLDivElement, onPick: (lane: string) => void) {
     if (o?.userData.lane) onPick(o.userData.lane);
   });
 
-  const hi = Math.min(window.innerWidth, host.clientWidth || 800) > 700;
+  // without a real GPU (software rendering) the room runs light: no ambient occlusion, ~8 frames a second,
+  // so it never slows the page down; localStorage studio.room.hq = "1" forces full quality
+  const gl = renderer.getContext();
+  const dbg = gl.getExtension("WEBGL_debug_renderer_info");
+  const gpu = dbg ? String(gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL)) : "";
+  const soft = /swiftshader|llvmpipe|softpipe|software/i.test(gpu) && localStorage.getItem("studio.room.hq") !== "1";
+  if (soft) renderer.setPixelRatio(1);
+  const hi = !soft && Math.min(window.innerWidth, host.clientWidth || 800) > 700;
   const composer = new EffectComposer(renderer, new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType, samples: 0 }));
   composer.addPass(new RenderPass(scene, camera));
   let gtao: GTAOPass | null = null;
   if (hi) {
     gtao = new GTAOPass(scene, camera, 800, 500);
     gtao.blendIntensity = 0.85;
-    gtao.updateGtaoMaterial({ radius: 0.5, distanceExponent: 1.4, thickness: 1.2, scale: 1.0, samples: 16 });
+    gtao.updateGtaoMaterial({ radius: 0.35, distanceExponent: 1.6, thickness: 1.0, scale: 1.0, samples: 16 });
     composer.addPass(gtao);
   }
-  const bloom = new UnrealBloomPass(new THREE.Vector2(800, 500), 0.42, 0.45, 0.97);
+  const bloom = new UnrealBloomPass(new THREE.Vector2(800, 500), 0.5, 0.5, 0.95);
   composer.addPass(bloom);
   composer.addPass(new OutputPass());
-  const tiltH = new ShaderPass(HorizontalTiltShiftShader);
-  const tiltV = new ShaderPass(VerticalTiltShiftShader);
-  if (hi) { composer.addPass(tiltH); composer.addPass(tiltV); }
   const grade = new ShaderPass({
     uniforms: { tDiffuse: { value: null } },
     vertexShader: "varying vec2 vUv; void main(){ vUv = uv; gl_Position = projectionMatrix*modelViewMatrix*vec4(position,1.0); }",
@@ -810,13 +913,14 @@ function buildScene(host: HTMLDivElement, onPick: (lane: string) => void) {
         col = mix(vec3(l), col, 1.12);                       // a little more colour
         col = (col - 0.5) * 1.06 + 0.5;                       // a little more contrast
         col *= vec3(1.03, 1.0, 0.96);                         // warm
-        vec2 d = vUv - 0.5; col *= 1.0 - dot(d, d) * 0.9;     // vignette
+        vec2 d = vUv - 0.5; col *= 1.0 - dot(d, d) * 0.55;    // vignette
         gl_FragColor = vec4(col, c.a); }`,
   });
   composer.addPass(grade);
   const smaa = new SMAAPass(800, 500);
   composer.addPass(smaa);
 
+  let touched = false;
   const size = () => {
     const w = host.clientWidth || 800;
     const h = Math.max(320, Math.min(640, Math.round(w * 0.62)));
@@ -824,15 +928,11 @@ function buildScene(host: HTMLDivElement, onPick: (lane: string) => void) {
     composer.setPixelRatio(renderer.getPixelRatio());
     composer.setSize(w, h);
     labels.setSize(w, h);
-    tiltH.uniforms.h.value = 1.6 / w;
-    tiltV.uniforms.v.value = 1.6 / h;
-    tiltH.uniforms.r.value = tiltV.uniforms.r.value = 0.5;
-    const aspect = w / h;
-    const view = 5.3;
-    camera.left = -view * aspect;
-    camera.right = view * aspect;
-    camera.top = view;
-    camera.bottom = -view;
+    // keep the whole room in the frame: step back until it fits the width and the height
+    camera.aspect = w / h;
+    const tv = Math.tan(THREE.MathUtils.degToRad(camera.fov / 2));
+    camDist = Math.max(9.6 / (tv * camera.aspect), 7.0 / tv);
+    if (!touched) camera.position.copy(controls.target).addScaledVector(camDir, camDist);
     camera.updateProjectionMatrix();
   };
   size();
@@ -846,18 +946,20 @@ function buildScene(host: HTMLDivElement, onPick: (lane: string) => void) {
   const io = new IntersectionObserver((es) => { visible = es[0]?.isIntersecting ?? true; });
   io.observe(host);
   let screenT = 0;
-  let touched = false;
   controls.addEventListener("start", () => { touched = true; });
   const baseAz = controls.getAzimuthalAngle();
+  let lastDraw = 0;
   const loop = () => {
     raf = requestAnimationFrame(loop);
     if (!visible || document.hidden) return;
-    const dt = Math.min(0.05, clock.getDelta());
+    if (soft && performance.now() - lastDraw < 120) return;
+    lastDraw = performance.now();
+    const dt = Math.min(soft ? 0.15 : 0.05, clock.getDelta());
     const now = clock.elapsedTime;
     if (!touched) {
       const k = Math.min(1, now / 3.2);
       const e = 1 - Math.pow(1 - k, 3);
-      camera.zoom = 0.85 + 0.4 * e;
+      camera.zoom = 0.95 + 0.25 * e;
       camera.updateProjectionMatrix();
       const az = baseAz - 0.45 * (1 - e) + Math.sin(now / 9) * 0.07 * e;
       const rad = camera.position.clone().sub(controls.target);
@@ -865,14 +967,6 @@ function buildScene(host: HTMLDivElement, onPick: (lane: string) => void) {
       camera.position.set(controls.target.x + Math.sin(az) * r, camera.position.y, controls.target.z + Math.cos(az) * r);
       camera.lookAt(controls.target);
     }
-    const pos = dustG.attributes.position as THREE.BufferAttribute;
-    for (let i = 0; i < dustN; i++) {
-      let y = pos.getY(i) + dt * (0.03 + (dustSeed[i] % 1) * 0.04);
-      if (y > H - 1.3) y = 0.05;
-      pos.setY(i, y);
-      pos.setX(i, pos.getX(i) + Math.sin(now * 0.6 + dustSeed[i]) * dt * 0.03);
-    }
-    pos.needsUpdate = true;
     for (const r of robots) {
       // walkers pace their beat while they work, and go back to their place after
       const busy = r.state === "busy";
@@ -901,7 +995,8 @@ function buildScene(host: HTMLDivElement, onPick: (lane: string) => void) {
       for (const list of Object.values(screens)) for (const s of list) if (s.on) { s.t = now; s.draw(); }
       for (let i = 0; i < leds.length; i++) leds[i].emissiveIntensity = live ? (Math.sin(now * 9 + i * 1.7) > 0 ? 3 : 0.2) : 0.1;
       recM.emissiveIntensity = live && robots.find((r) => r.st.lane === "video_operator")?.state === "busy" ? (Math.sin(now * 6) > 0 ? 4 : 0.5) : 0;
-      if (live) faders.forEach((f, k) => { f.position.z = 2.45 + Math.sin(now * 2 + k) * 0.025; });
+      if (live) faders.forEach((f, k) => { f.position.z = f.userData.z0 + Math.sin(now * 2 + k) * 0.03; });
+      desk.drawMeters(now, live);
     }
     if (touched) controls.update();
     composer.render(dt);
