@@ -3,7 +3,7 @@ import { api, dataUrl } from "../api";
 import { run, usePoll } from "../ui";
 import { setCurrentPid } from "./Home";
 import AgentTimeline, { ProgressHead } from "../AgentTimeline";
-import StudioRoom from "../StudioRoom";
+import StudioRoom from "../AgentRoom";
 
 // "My productions": every automatic run as one card — where it is, how long is left, and one button to cancel.
 

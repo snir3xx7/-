@@ -118,7 +118,29 @@ function useRendering(pid: string, reload: () => void) {
   return { busy, refresh: load };
 }
 
-function ShotCard({ pid, doc, s, reload, engine, job, refresh }: any) {
+// shots whose chosen take is older than the shot's prompt/ref/start frame, or whose timeline clip is another take
+export function useStale(pid: string, doc: any) {
+  const [stale, setStale] = useState<Record<string, { kind: string; he: string }[]>>({});
+  useEffect(() => {
+    api.get(`/api/projects/${pid}/shots/stale`).then((m: any) => setStale(m || {})).catch(() => {});
+  }, [pid, doc]);
+  return stale;
+}
+
+// one line per out-of-date shot, so the reason is readable on a phone too (no hover there)
+export function StaleNote({ stale, doc }: { stale: Record<string, { he: string }[]>; doc: any }) {
+  const ids = Object.keys(stale);
+  if (!ids.length) return null;
+  const name = (id: string) => { const i = doc.shots.findIndex((s: any) => s.id === id); return i >= 0 ? `שוט ${i + 1}` : id; };
+  return (
+    <div className="stale-note" data-stale-count={ids.length}>
+      <b>⚠️ {ids.length === 1 ? "שוט אחד לא מעודכן" : `${ids.length} שוטים לא מעודכנים`}</b>
+      {ids.map((id) => <div key={id}>{name(id)}: {stale[id].map((x) => x.he).join(" · ")}</div>)}
+    </div>
+  );
+}
+
+function ShotCard({ pid, doc, s, reload, engine, job, refresh, stale }: any) {
   const [menu, setMenu] = useState(false);
   const [edit, setEdit] = useState(false);
   const [takes, setTakes] = useState(false);
@@ -149,6 +171,7 @@ function ShotCard({ pid, doc, s, reload, engine, job, refresh }: any) {
             {job.status === "running" ? "🎬 ברינדור" : "⏳ בתור"}
           </span>
         ) : <Badge s={s.status} />}
+        {stale && <span className="badge warn" data-stale={s.id} title={stale.map((x: any) => x.he).join("\n")}>⚠️ לא מעודכן</span>}
         {s.locked && <span title="נעול">🔒</span>}
         <span className="spacer" />
         <button className="small" aria-haspopup="menu" aria-label={`תפריט שוט ${s.id}`} onClick={() => setMenu(!menu)}>
@@ -251,6 +274,7 @@ export function TimelineBar({ doc, pid }: { doc: any; pid: string }) {
 export default function BoardTab({ pid, doc, reload }: TabProps) {
   const [view, setView] = useState<"cards" | "timeline">("cards");
   const { busy, refresh } = useRendering(pid, reload);
+  const stale = useStale(pid, doc);
   const [engine, setEngine] = useState("");
   const move = async (i: number, d: number) => {
     const order = doc.shots.map((s: any) => s.id);
@@ -279,10 +303,11 @@ export default function BoardTab({ pid, doc, reload }: TabProps) {
       </div>
       {doc.shots.length === 0 && <Empty>אין שוטים. כתוב למפיק: ״תכנן קליפ של 20 שניות ב־16:9״.</Empty>}
       <TimelineBar doc={doc} pid={pid} />
+      <StaleNote stale={stale} doc={doc} />
       {view === "cards" ? (
         <div className="cards">
           {doc.shots.map((s: any) => (
-            <ShotCard key={s.id} pid={pid} doc={doc} s={s} reload={reload} engine={engine} job={busy[s.id]} refresh={refresh} />
+            <ShotCard key={s.id} pid={pid} doc={doc} s={s} reload={reload} engine={engine} job={busy[s.id]} refresh={refresh} stale={stale[s.id]} />
           ))}
         </div>
       ) : (

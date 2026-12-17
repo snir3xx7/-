@@ -1119,5 +1119,50 @@ class LoraUpload(unittest.TestCase):
         self.assertEqual(loras.choose_for_production(doc, "בלי לורה", False)["chosen"], [])
 
 
+class StaleShots(unittest.TestCase):
+    """״לא מעודכן״: the chosen take was made from older inputs than the shot has now."""
+
+    def doc(self):
+        return {
+            "references": [{"id": "r1", "asset_id": "a1"}, {"id": "r2", "asset_id": "a2"}],
+            "shots": [{"id": "s1", "selected_take": "t1", "prompt": {"version": 2}, "ref_ids": ["r1"], "start_frame": None}],
+            "takes": [{"id": "t1", "shot_id": "s1", "prompt_version": 2,
+                       "settings": {"image_ref_used": "r1", "image_ref_asset": "a1"}},
+                      {"id": "t0", "shot_id": "s1", "prompt_version": 1, "settings": {}}],
+            "timeline": {"video": [{"shot_id": "s1", "take_id": "t1"}]},
+        }
+
+    def test_up_to_date_is_not_flagged(self):
+        self.assertEqual(editor.stale_report(self.doc()), {})
+
+    def test_each_reason(self):
+        d = self.doc()
+        d["shots"][0]["prompt"]["version"] = 3
+        self.assertEqual([x["kind"] for x in editor.stale_report(d)["s1"]], ["prompt"])
+        d = self.doc()
+        d["shots"][0]["ref_ids"] = ["r2"]
+        self.assertEqual([x["kind"] for x in editor.stale_report(d)["s1"]], ["ref"])
+        d = self.doc()
+        d["references"][0]["asset_id"] = "a9"  # same reference, new picture
+        self.assertEqual([x["kind"] for x in editor.stale_report(d)["s1"]], ["ref"])
+        d = self.doc()
+        d["takes"][0]["settings"]["start_frame_used"] = "f1"
+        d["shots"][0]["start_frame"] = "f2"
+        self.assertEqual([x["kind"] for x in editor.stale_report(d)["s1"]], ["start_frame"])
+        d = self.doc()
+        d["timeline"]["video"][0]["take_id"] = "t0"
+        self.assertEqual([x["kind"] for x in editor.stale_report(d)["s1"]], ["timeline"])
+        d["timeline"]["video"][0]["locked"] = True  # a locked clip is the user's choice
+        self.assertEqual(editor.stale_report(d), {})
+
+    def test_old_takes_without_records_are_not_flagged(self):
+        d = self.doc()
+        d["takes"][0] = {"id": "t1", "shot_id": "s1", "settings": {}}
+        d["shots"][0]["prompt"]["version"] = 7
+        self.assertEqual(editor.stale_report(d), {})
+        d["takes"][0]["prompt_version"] = None  # recorded: made with no prompt, and one was written since
+        self.assertEqual([x["kind"] for x in editor.stale_report(d)["s1"]], ["prompt"])
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

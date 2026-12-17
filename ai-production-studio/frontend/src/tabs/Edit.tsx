@@ -3,6 +3,7 @@ import { api, fileUrl, fmt, ORIGIN_HE } from "../api";
 import type { TabProps } from "../pages/Project";
 import { Empty, Modal, run, Select } from "../ui";
 import { patchSection } from "./Docs";
+import { StaleNote, useStale } from "./Board";
 
 function Reframe({ pid, doc, reload, onClose }: any) {
   const [prev, setPrev] = useState<any[] | null>(null);
@@ -59,6 +60,7 @@ export default function EditTab({ pid, doc, reload }: TabProps) {
   const [reframe, setReframe] = useState(false);
   const [txt, setTxt] = useState({ text: "", start: 0, end: 2 });
   const [burnNew, setBurnNew] = useState(true);
+  const stale = useStale(pid, doc);
   const save = async (next: any, label: string) => {
     await run(patchSection(pid, "timeline", next, label));
     reload();
@@ -100,6 +102,7 @@ export default function EditTab({ pid, doc, reload }: TabProps) {
   const demo = (tl.origin_summary || {}).demo;
   return (
     <div className="col">
+      <StaleNote stale={stale} doc={doc} />
       <div className="row">
         <button onClick={build}>בנה מחדש מהטייקים</button>
         <button onClick={async () => { await run(api.post(`/api/projects/${pid}/timeline/preview`), "תצוגה קלה בתור"); }}>תצוגה קלה</button>

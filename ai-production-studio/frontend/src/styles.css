@@ -474,3 +474,29 @@ option { background: #0e1322; color: var(--text); }
 .room-list li.st-running { color: var(--ok); } .room-list li.st-failed { color: var(--err); }
 .view-switch { display: inline-flex; gap: 4px; }
 @media (prefers-reduced-motion: reduce) { .room * { animation: none !important; } }
+
+/* ---- virtual studio in 3D (StudioRoom3D.tsx) ---- */
+.room3d .r3-host { position: relative; width: 100%; min-height: 320px; border-radius: 12px; overflow: hidden; margin-top: 6px;
+  background: radial-gradient(ellipse at 50% 35%, #1b2236 0%, #0a0d16 75%); touch-action: none; }
+.room3d .r3-host canvas { display: block; }
+.room3d .r3-labels { position: absolute; inset: 0; pointer-events: none; }
+.room3d .r3-loading { position: absolute; inset: 0; display: grid; place-items: center; color: var(--muted); }
+.r3-wrap { display: flex; flex-direction: column; align-items: center; gap: 3px; transform: translateY(-6px); }
+.r3-tag { pointer-events: auto; cursor: pointer; font-size: 11px; padding: 1px 8px; border-radius: 10px; white-space: nowrap;
+  background: rgba(10,14,26,.78); color: #cfd6ea; border: 1px solid rgba(255,255,255,.14); direction: rtl; backdrop-filter: blur(3px); }
+.r3-tag.s-busy { background: rgba(37,208,165,.92); color: #04120d; font-weight: 700; border-color: transparent; }
+.r3-tag.s-failed { background: rgba(255,122,122,.9); color: #1a0505; }
+.r3-tag.s-idle { opacity: .75; }
+.r3-tag.on { box-shadow: 0 0 0 2px var(--accent); }
+.r3-q { background: var(--warn); color: #221500; font-size: 10px; font-weight: 700; border-radius: 8px; padding: 0 5px; }
+.r3-bubble { background: #fff; color: #111; font-size: 11px; padding: 3px 9px; border-radius: 10px; white-space: nowrap; direction: rtl;
+  unicode-bidi: plaintext; position: relative; box-shadow: 0 4px 14px rgba(0,0,0,.35); }
+.r3-bubble::after { content: ""; position: absolute; bottom: -5px; left: 50%; margin-left: -5px; border: 5px solid transparent;
+  border-bottom: 0; border-top-color: #fff; }
+/* the page is right-to-left: three.js places labels from the left */
+.room3d .r3-labels { direction: ltr; left: 0; top: 0; }
+.room3d .r3-labels > div { left: 0; top: 0; }
+
+/* "not up to date": the chosen take was made from older inputs than the shot has now */
+.stale-note { border: 1px solid #c9a227; background: rgba(201, 162, 39, .12); border-radius: 10px; padding: 8px 12px; font-size: 13px; line-height: 1.6; }
+.stale-note b { display: block; margin-bottom: 2px; }

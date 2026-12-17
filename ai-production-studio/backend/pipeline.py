@@ -200,6 +200,7 @@ def h_render_take(job, ctx):
             if asset and asset["type"] == "image":
                 values["image"] = comfy.upload_image(projects.asset_path(pid, asset))
                 settings["image_ref_used"] = ref["id"]
+                settings["image_ref_asset"] = asset["id"]
         settings.update({"seed": seed, "workflow": wf_row["name"], "model_files": comfy.model_files(wf.get("api") or {}),
                          "negative": values.get("negative") or ""})
         if not job.get("external_id"):
@@ -256,6 +257,7 @@ def h_render_take(job, ctx):
             if asset and asset["type"] == "image":
                 image = projects.asset_path(pid, asset)
                 settings["image_ref_used"] = ref["id"]
+                settings["image_ref_asset"] = asset["id"]
         out = takes_dir / f"{shot['id']}_{tid}.mp4"
         from . import blockout
         guide = blockout.guide_for(pid, doc, shot)
@@ -284,6 +286,7 @@ def h_render_take(job, ctx):
             if asset and asset["type"] == "image":
                 image = projects.asset_path(pid, asset)
                 settings["image_ref_used"] = ref["id"]
+                settings["image_ref_asset"] = asset["id"]
         out = takes_dir / f"{shot['id']}_{tid}.mp4"
         from . import loras as _lo
         lora_ent = _shot_loras(doc, shot, "h3", ctx, settings)

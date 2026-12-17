@@ -4,7 +4,7 @@ import { ProduceDialog } from "../Chat";
 import type { TabProps } from "../pages/Project";
 import { Badge, Empty, run, usePoll } from "../ui";
 import AgentTimeline from "../AgentTimeline";
-import StudioRoom from "../StudioRoom";
+import StudioRoom from "../AgentRoom";
 
 // the agents at work: the virtual studio (a room with a station per agent) or the time line, the same data
 function AgentViews({ pid }: { pid: string }) {

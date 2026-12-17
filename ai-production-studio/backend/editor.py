@@ -34,6 +34,41 @@ def take_usable(t: Dict[str, Any]) -> bool:
     return qc.get("verdict") == "pass" or t.get("user_approved") is True or t.get("auto_accepted") is True
 
 
+def stale_report(doc: Dict[str, Any]) -> Dict[str, List[Dict[str, str]]]:
+    """Which shots are "not up to date": the selected take was made from an older prompt,
+    reference or start frame than the shot has now, or the timeline still holds another take.
+    Only compares fields that are already recorded; a take with no record of an input is not flagged."""
+    refs = {r["id"]: r for r in doc.get("references", [])}
+    clips = {c.get("shot_id"): c for c in (doc.get("timeline") or {}).get("video") or [] if c.get("shot_id")}
+    out: Dict[str, List[Dict[str, str]]] = {}
+    for s in doc.get("shots", []):
+        why: List[Dict[str, str]] = []
+        t = _take(doc, s.get("selected_take")) if s.get("selected_take") else None
+        if t:
+            st = t.get("settings") or {}
+            pv, now = t.get("prompt_version"), (s.get("prompt") or {}).get("version")
+            if pv is not None and now is not None and pv != now:
+                why.append({"kind": "prompt", "he": f"הפרומפט עודכן (גרסה {now}) אחרי הטייק (גרסה {pv})"})
+            elif "prompt_version" in t and pv is None and now is not None and t.get("origin") != "footage":
+                why.append({"kind": "prompt", "he": "הפרומפט עודכן אחרי הטייק (הטייק נוצר בלי פרומפט)"})
+            used = st.get("image_ref_used")
+            if used:
+                first = (s.get("ref_ids") or [None])[0]
+                if first != used:
+                    why.append({"kind": "ref", "he": "הרפרנס של השוט הוחלף אחרי הטייק"})
+                elif st.get("image_ref_asset") and (refs.get(used) or {}).get("asset_id") != st["image_ref_asset"]:
+                    why.append({"kind": "ref", "he": "התמונה של הרפרנס הוחלפה אחרי הטייק"})
+            sf = st.get("start_frame_used")
+            if sf and s.get("start_frame") != sf:
+                why.append({"kind": "start_frame", "he": "פריים הפתיחה הוחלף אחרי הטייק"})
+        c = clips.get(s["id"])
+        if c and not c.get("locked") and c.get("take_id") and c["take_id"] != s.get("selected_take"):
+            why.append({"kind": "timeline", "he": "בציר הזמן עדיין יש טייק קודם — לבנות מחדש את העריכה"})
+        if why:
+            out[s["id"]] = why
+    return out
+
+
 def build_timeline(pid: str, doc: Dict[str, Any], log: Optional[Log] = None,
                    keep_locked: bool = True) -> Dict[str, Any]:
     brief = doc["brief"]

@@ -63,7 +63,9 @@ async def guard(request: Request, call_next):
     resp.headers["X-Content-Type-Options"] = "nosniff"
     resp.headers["Referrer-Policy"] = "no-referrer"
     resp.headers["Content-Security-Policy"] = ("default-src 'self'; img-src 'self' data: blob:; media-src 'self' blob:; "
-                                               "style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'; "
+                                               "style-src 'self' 'unsafe-inline'; script-src 'self'; "
+                                               # blob: = pictures inside the 3D studio's own model files (made in the page)
+                                               "connect-src 'self' blob:; "
                                                "frame-ancestors 'none'; "
                                                # only the user's own AI studio on this computer may be shown inside
                                                f"frame-src http://127.0.0.1:{aistudio.port()} http://localhost:{aistudio.port()}"
@@ -1147,6 +1149,12 @@ class ShotAction(BaseModel):
 def shots_rendering(pid: str):
     projects.get(pid)
     return pipeline.rendering_shots(pid)
+
+
+@app.get("/api/projects/{pid}/shots/stale")
+def shots_stale(pid: str):
+    """Shots whose selected take (or timeline clip) is older than the shot's current inputs."""
+    return editor.stale_report(projects.get(pid))
 
 
 @app.post("/api/projects/{pid}/shots/{sid}/action")

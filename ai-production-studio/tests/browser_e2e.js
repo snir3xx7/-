@@ -197,7 +197,14 @@ async function chat(page, text, expect) {
     await page.locator("label").filter({ hasText: "נכסי דמו" }).locator("input").check();
     await page.getByRole("button", { name: "התחל הפקה" }).click();
     // the virtual studio shows the agents at work (a station and a name tag per agent), and switches to the time line
-    await page.locator(".room-svg").waitFor({ timeout: 30000 });
+    // 3D when the browser has WebGL2, the flat drawing otherwise (or when the user picks it)
+    await page.locator(".r3-host, .room-svg").first().waitFor({ timeout: 30000 });
+    if (await page.locator(".r3-host").count()) {
+      await page.locator(".r3-loading").waitFor({ state: "detached", timeout: 120000 });
+      ok("3D studio loaded (canvas, no fallback)", (await page.locator(".r3-host canvas").count()) >= 1);
+      await page.getByRole("button", { name: "✏️ תצוגה שטוחה" }).click();
+      await page.locator(".room-svg").waitFor();
+    }
     ok("virtual studio drawn with every agent's name tag", (await page.locator(".room .rm-tag").count()) >= 13);
     await page.getByRole("button", { name: "🧭 ציר זמן" }).click();
     await page.locator(".atl").first().waitFor();
@@ -237,6 +244,19 @@ async function chat(page, text, expect) {
       setTimeout(() => res(-2), 8000);
     }));
     ok("browser <video> loads the film", playable > 20, `duration ${playable}`);
+
+    // --- "not up to date": rewriting a shot's prompt after its take was made flags the card and the edit tab
+    const doc2 = await page.evaluate((p) => fetch(`/api/projects/${p}`).then((r) => r.json()), pid2);
+    const s1 = doc2.shots.find((s) => s.selected_take && !s.locked);
+    const st = await page.evaluate(([p, s]) => fetch(`/api/projects/${p}/shots/${s}/prompt`, { method: "POST",
+      headers: { "Content-Type": "application/json" }, body: "{}" }).then((r) => r.status), [pid2, s1 && s1.id]);
+    await page.goto(`http://127.0.0.1:${PORT}/#/p/${pid2}/board`);
+    const badge = page.locator(`[data-stale="${s1 && s1.id}"]`);
+    await badge.waitFor({ timeout: 15000 }).catch(() => {});
+    ok("changed prompt → card shows ⚠️ לא מעודכן", st === 200 && (await badge.count()) === 1, `prompt ${st}`);
+    await page.goto(`http://127.0.0.1:${PORT}/#/p/${pid2}/edit`);
+    await page.locator(".stale-note").waitFor({ timeout: 15000 }).catch(() => {});
+    ok("edit tab lists the out-of-date shot", (await page.locator(".stale-note").textContent().catch(() => "")).includes("הפרומפט עודכן"));
 
     // --- music map and editor are editable in the UI
     await page.goto(`http://127.0.0.1:${PORT}/#/p/${pid2}/music`);
