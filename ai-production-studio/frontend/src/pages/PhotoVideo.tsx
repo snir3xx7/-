@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from "react";
 import { api, dataUrl, fileUrl } from "../api";
 import { run, toast } from "../ui";
+import BehindScenes from "./BehindScenes";
 
 // One photo -> a short vertical video. The server cuts two 9:16 frames from the photo itself and the usual
 // producer renders, checks, edits and exports them; this card only shows the real state of each step.
@@ -184,6 +185,7 @@ export default function PhotoVideo({ onChanged }: { onChanged: () => void }) {
               </div>
             ))}
           </div>
+          <BehindScenes st={st} pid={pid} />
           {st.film ? (
             <div className="pv-film">
               <label className="step-lb">🎉 הסרטון מוכן</label>

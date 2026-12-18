@@ -305,7 +305,8 @@ def h_render_take(job, ctx):
         prompt = _lo.add_triggers(prompt, lora_ent)
         ltx_adapter.generate(prompt, out, seed=seed, width=spec["width"], height=spec["height"], duration=take_dur,
                              fps=spec["fps"], image=image, log=ctx.log, cancel=ctx.cancelled, job_id=job["id"],
-                             guide=guide, loras=lora_ent)
+                             guide=guide, loras=lora_ent,
+                             progress=lambda d: ctx.set_partial({"live": {**d, "at": time.time()}}))
         files = [out]
         origin = "ltx"
         settings.update({"seed": seed, "model": "LTX-2.3 (" + (ltx_adapter.configured().get("mode") or "distilled") + ")"})

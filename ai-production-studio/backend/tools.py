@@ -114,7 +114,10 @@ def child_env(extra: Optional[Dict[str, str]] = None) -> Dict[str, str]:
 def run(args: List[str], *, job_id: Optional[str] = None, timeout: float = 3600,
         log: Optional[Callable[[str], None]] = None, actor: str = "tool",
         cancel_check: Optional[Callable[[], bool]] = None, cwd: Optional[str] = None,
-        env: Optional[Dict[str, str]] = None) -> Tuple[int, str, str]:
+        env: Optional[Dict[str, str]] = None,
+        on_err: Optional[Callable[[str], None]] = None) -> Tuple[int, str, str]:
+    """on_err: called with each piece of the tool's stderr AS IT COMES (pieces end at a newline or a carriage
+    return, so a progress bar redrawn in place arrives step by step, not all at the end)."""
     exe = args[0]
     base = os.path.basename(exe)
     s = config.load_settings()
@@ -148,8 +151,35 @@ def run(args: List[str], *, job_id: Optional[str] = None, timeout: float = 3600,
             sink.append(line)
         stream.close()
 
+    def live_reader(stream, sink):
+        import codecs
+        dec = codecs.getincrementaldecoder("utf-8")(errors="replace")
+        raw = stream.buffer
+        pend = ""
+        while True:
+            b = raw.read1(4096)
+            if not b:
+                break
+            t = dec.decode(b)
+            sink.append(t)
+            pend += t
+            parts = re.split(r"[\r\n]", pend)
+            pend = parts.pop()
+            for piece in parts:
+                if piece.strip():
+                    try:
+                        on_err(piece)
+                    except Exception:  # noqa: BLE001 - a display helper never breaks the render
+                        pass
+        if pend.strip():
+            try:
+                on_err(pend)
+            except Exception:  # noqa: BLE001
+                pass
+        stream.close()
+
     th1 = threading.Thread(target=reader, args=(p.stdout, out_chunks), daemon=True)
-    th2 = threading.Thread(target=reader, args=(p.stderr, err_chunks), daemon=True)
+    th2 = threading.Thread(target=live_reader if on_err else reader, args=(p.stderr, err_chunks), daemon=True)
     th1.start(); th2.start()
     cancelled = False
     try:

@@ -10,6 +10,7 @@ is the user's face, pixel for pixel. The second shot differs by framing and came
 """
 import re
 import tempfile
+import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -387,6 +388,47 @@ def _likeness(take: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
     return {"score": None, "why": idn.get("why") or ""}
 
 
+def _attempt(j: Dict[str, Any], doc: Dict[str, Any], typical: Optional[float]) -> Dict[str, Any]:
+    """One render try of a shot as the live view shows it: times, stage and step while it draws, then the take and
+    its check (a rejected take stays visible, so you see why it was drawn again). Technical data only."""
+    take = next((t for t in doc.get("takes") or [] if t.get("job_id") == j["id"]), None)
+    ta = next((a for a in doc["assets"] if take and a["id"] == take.get("asset_id")), None)
+    qc = (take or {}).get("qc") or {}
+    live = (j.get("result") or {}).get("live") if j["status"] == "running" else None
+    eng = (j.get("params") or {}).get("engine") or ""
+    return {"job_id": j["id"], "status": j["status"], "engine": eng, "created": j.get("created"),
+            "started": j.get("started"), "finished": j.get("finished"), "typical_s": typical,
+            "live": live and {k: live.get(k) for k in ("stage", "step", "steps", "percent", "left_s", "left_at",
+                                                        "done", "at")},
+            "take": ta and ta["path"], "verdict": qc.get("verdict"), "verdict_he": qc.get("verdict_he"),
+            "note": ((qc.get("visual") or {}).get("note") or "")[:240],
+            "error": j["status"] == "failed" and (j.get("error") or "")[:200] or ""}
+
+
+def _live(pid: str, doc: Dict[str, Any], sj: Dict[str, List[Dict[str, Any]]], prod: Dict[str, Any]) -> Dict[str, Any]:
+    """The behind-the-scenes panel: every render try per shot, the edit and film jobs, and the clock."""
+    from . import jobs, pipeline
+    all_j = jobs.list_jobs(pid)
+    rates: Dict[str, Optional[float]] = {}
+
+    def typical(engine: str) -> Optional[float]:
+        if engine not in rates:
+            m, measured = pipeline._rates(engine)["render_take"]
+            rates[engine] = m if measured else None
+        return rates[engine]
+
+    per = {sid: [_attempt(j, doc, typical((j.get("params") or {}).get("engine") or ""))
+                 for j in sorted(js, key=lambda j: j.get("created") or 0)] for sid, js in sj.items()}
+    edit = [{"type": j["type"], "status": j["status"], "started": j.get("started"), "finished": j.get("finished")}
+            for j in sorted(all_j, key=lambda j: j.get("created") or 0)
+            if j["type"] in ("render_preview", "render_film")]
+    t0 = min([j["created"] for j in all_j if j.get("created")] or [0]) or None
+    ends = [j.get("finished") or 0 for j in all_j]
+    busy = any(j["status"] in ("queued", "running", "held", "blocked") for j in all_j)
+    return {"now": time.time(), "started": t0, "finished": None if busy or not ends else max(ends),
+            "shots": per, "edit": edit}
+
+
 def status(pid: str) -> Dict[str, Any]:
     """What the one-photo screen shows: each stage and each shot from the real queue and project."""
     from . import editor, jobs, pipeline
@@ -421,7 +463,7 @@ def status(pid: str) -> Dict[str, Any]:
                       # likeness of the person in the take to the uploaded photo (0-10, local vision model)
                       "identity": _likeness(take)})
     film = prod.get("delivery") if prod.get("stage") == "delivered" else None
-    return {"asset_id": pv.get("asset_id"), "check": pv.get("check"), "note": pv.get("note") or "",
+    return {"live": _live(pid, doc, sj, prod), "asset_id": pv.get("asset_id"), "check": pv.get("check"), "note": pv.get("note") or "",
             "engine": prod.get("engine_label") or prod.get("engine"), "stage": prod.get("stage"),
             "active": bool(prod.get("active")), "halted": prod.get("halted") or "",
             "steps": [{"key": x["key"], "label": x.get("label"), "status": x.get("status"),

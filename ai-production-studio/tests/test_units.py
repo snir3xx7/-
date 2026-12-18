@@ -322,6 +322,40 @@ class Units(unittest.TestCase):
             srv.server_close()
             config.DATA_DIR, config.SETTINGS_PATH = old
 
+    def test_ltx_progress_reads_stages_steps_and_time_left(self):
+        from backend import ltx_adapter
+        p = ltx_adapter.Progress()
+        self.assertTrue(p.feed("[Loading transformer (ltx-2.3-distilled)] ..."))
+        self.assertEqual(p.state["stage"], "טוען את מודל הווידאו")
+        self.assertTrue(p.feed("Denoising (guided):  50%|#####     | 4/8 [00:12<00:12,  3.0s/it]"))
+        self.assertEqual((p.state["stage"], p.state["step"], p.state["steps"], p.state["percent"]),
+                         ("מצייר את הווידאו", 4, 8, 50))
+        self.assertTrue(p.feed("[estimate] stage 2: ~1h 2m remaining (4.1 s/forward)"))
+        self.assertEqual(p.state["left_s"], 3720)
+        self.assertTrue(p.feed("[Decoding video] done in 12.5s"))
+        self.assertEqual(p.state["done"][-1], {"stage": "מפענח לווידאו", "seconds": 12.5})
+        self.assertNotIn("step", p.state)
+        self.assertFalse(p.feed("some other line"))
+        self.assertFalse(p.feed(""))
+
+    def test_run_streams_stderr_pieces_split_on_carriage_returns(self):
+        # a progress bar redraws with "\r" and no newline: each redraw must reach on_err while the tool still runs
+        d = Path(tempfile.mkdtemp())
+        cli = d / "ltx-2-mlx"
+        cli.write_text(f"#!{sys.executable}\nimport sys,time\n"
+                       "for i in range(3):\n    sys.stderr.write(f'\\rbar {i}/3'); sys.stderr.flush(); time.sleep(0.05)\n"
+                       "sys.stderr.write('\\nשלום\\n')\n")
+        cli.chmod(0o755)
+        got = []
+        from backend import config
+        real = config.load_settings()
+        with mock.patch.object(tools.config, "load_settings", return_value={**real, "ltx": {"command": str(cli)}}):
+            rc, so, se = tools.run([str(cli)], job_id=None, timeout=20, log=lambda m: None,
+                                   cancel_check=lambda: False, actor="test", on_err=got.append)
+        self.assertEqual(rc, 0)
+        self.assertEqual([g for g in got if g], ["bar 0/3", "bar 1/3", "bar 2/3", "שלום"])
+        self.assertIn("שלום", se)
+
     def test_ltx_follows_the_sketch_only_with_the_guide_file(self):
         from backend import ltx_adapter
         calls = []

@@ -7,6 +7,8 @@ a render never downloads anything. The adapter never installs packages.
 """
 import glob
 import os
+import re
+import time
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
 
@@ -125,9 +127,62 @@ def frames_for(duration: float, fps: int) -> int:
     return ((n - 1 + 7) // 8) * 8 + 1
 
 
+# ltx-2-mlx writes "[stage] ...", "[stage] done in 3.2s", "[estimate] ...: ~2m 10s remaining" and a tqdm bar
+# ("Denoising:  38%|###   | 3/8 [...]") to stderr. These become the live view of a render (stage, step, time left).
+STAGES_HE = [("loading text encoder", "טוען את מודל השפה של התיאור"), ("encoding", "מקודד את התיאור"),
+             ("loading transformer", "טוען את מודל הווידאו"), ("loading decoders", "טוען את המפענחים"),
+             ("loading the temporal upsampler", "טוען את משפר התנועה"), ("attaching", "מחבר LoRA"),
+             ("denois", "מצייר את הווידאו"), ("decoding", "מפענח לווידאו"), ("upsampl", "מגדיל ומחדד"),
+             ("saving", "שומר את הקובץ"), ("writing", "שומר את הקובץ")]
+_BAR = re.compile(r"^\s*([A-Za-z][A-Za-z ()-]*?)\s*:\s*(\d+)%\|[^|]*\|\s*(\d+)/(\d+)")
+_PHASE = re.compile(r"^\[([^\]]+)\]\s*(\.\.\.|done in ([0-9.]+)s)")
+_LEFT = re.compile(r"~\s*(?:(\d+)\s*h)?\s*(?:(\d+)\s*m)?\s*(?:(\d+)\s*s)?\s*remaining")
+
+
+def stage_he(label: str) -> str:
+    low = label.lower()
+    return next((he for k, he in STAGES_HE if low.startswith(k) or k in low), label)
+
+
+class Progress:
+    """Reads ltx-2-mlx stderr pieces into a small state for the live view. feed() returns True when it changed."""
+
+    def __init__(self) -> None:
+        self.state: Dict[str, Any] = {"engine": "LTX", "stage": "מתחיל", "done": []}
+
+    def feed(self, piece: str) -> bool:
+        st = self.state
+        m = _PHASE.match(piece.strip())
+        if m:
+            label = m.group(1).strip()
+            if label.lower() == "estimate":
+                return False
+            if m.group(3):
+                st["done"] = (st["done"] + [{"stage": stage_he(label), "seconds": float(m.group(3))}])[-12:]
+                st.pop("step", None), st.pop("steps", None)
+            else:
+                st["stage"] = stage_he(label)
+            return True
+        if piece.strip().startswith("[estimate]"):
+            m = _LEFT.search(piece)
+            if m and any(m.groups()):
+                h, mi, se = (int(x or 0) for x in m.groups())
+                st["left_s"] = h * 3600 + mi * 60 + se
+                st["left_at"] = time.time()
+                return True
+            return False
+        m = _BAR.match(piece)
+        if m:
+            st["stage"] = stage_he(m.group(1))
+            st["step"], st["steps"], st["percent"] = int(m.group(3)), int(m.group(4)), int(m.group(2))
+            return True
+        return False
+
+
 def generate(prompt: str, out: Path, *, seed: Optional[int], width: int, height: int, duration: float, fps: int,
              image: Optional[Path], log: Callable[[str], None], cancel: Callable[[], bool], job_id: str,
-             guide: Optional[Path] = None, loras: Optional[List[Dict[str, Any]]] = None) -> Path:
+             guide: Optional[Path] = None, loras: Optional[List[Dict[str, Any]]] = None,
+             progress: Optional[Callable[[Dict[str, Any]], None]] = None) -> Path:
     s = configured()
     t = test_connection()
     if not t["ok"]:
@@ -162,8 +217,22 @@ def generate(prompt: str, out: Path, *, seed: Optional[int], width: int, height:
         args += ["--image", str(image), "0", "1.0"]
     if s.get("low_ram"):
         args.append("--low-ram")
+    pr, last = Progress(), [0.0, ""]
+
+    def on_err(piece: str) -> None:
+        if not pr.feed(piece):
+            return
+        st = pr.state
+        if st["stage"] != last[1]:
+            log(f"LTX: {st['stage']}")
+        # a bar redraws many times a second: the job row is written at most once a second (or on a new stage)
+        if progress and (st["stage"] != last[1] or time.time() - last[0] >= 1.0):
+            last[0], last[1] = time.time(), st["stage"]
+            progress(dict(st))
+        last[1] = st["stage"]
+
     rc, so, se = tools.run(args, job_id=job_id, timeout=float(s.get("timeout_s") or 3600), log=log,
-                           cancel_check=cancel, actor="ltx", env={"HF_HUB_OFFLINE": "1"})
+                           cancel_check=cancel, actor="ltx", env={"HF_HUB_OFFLINE": "1"}, on_err=on_err)
     if rc != 0 or not out.exists():
         raise tools.ToolError("LTX נכשל: " + (se or so)[-600:], "render_failed")
     return out

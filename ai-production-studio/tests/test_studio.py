@@ -652,6 +652,11 @@ class StudioTests(unittest.TestCase):
         self.assertEqual([(s["id"], s["status"]) for s in a["shots"]], [(s["id"], s["status"]) for s in b["shots"]])
         self.assertIn("running", [s["status"] for s in a["shots"]])
         self.assertTrue(a["active"])
+        # behind the scenes: the running try is there with its start time (ComfyUI reports no steps)
+        live_try = [x for xs in a["live"]["shots"].values() for x in xs if x["job_id"] == mid_job["id"]]
+        self.assertEqual(len(live_try), 1)
+        self.assertEqual(live_try[0]["status"], "running")
+        self.assertTrue(live_try[0]["started"] and a["live"]["started"] and a["live"]["finished"] is None)
         # the studio is restarted in the middle of the render
         Server.kill(hard=True)
         StudioTests.c = c = Server.start()
@@ -677,6 +682,15 @@ class StudioTests(unittest.TestCase):
         doc = c.get(f"/api/projects/{pid}")
         self.assertEqual(sorted(t["job_id"] for t in doc["takes"]), sorted(j["id"] for j in jl))
         self.assertEqual([s["status"] for s in st["shots"]], ["done", "done"])
+        # behind the scenes after the end: every try once, under its own shot, with its own take and check
+        tries = {sid: [x["job_id"] for x in xs] for sid, xs in st["live"]["shots"].items()}
+        self.assertEqual(sorted(sum(tries.values(), [])), sorted(j["id"] for j in jl))
+        for sid, xs in st["live"]["shots"].items():
+            for x in xs:
+                self.assertEqual(next(j for j in jl if j["id"] == x["job_id"])["params"]["shot_id"], sid)
+                self.assertTrue(x["take"] and x["verdict"] and x["finished"] >= x["started"], x)
+        self.assertEqual([e["type"] for e in st["live"]["edit"]][-1], "render_film")
+        self.assertTrue(st["live"]["finished"] and st["live"]["finished"] > st["live"]["started"])
         # each take was compared with the uploaded photo (local vision model; the mock answers 9/10)
         self.assertEqual([s["identity"]["score"] for s in st["shots"]], [9, 9], st["shots"])
         self.assertGreaterEqual(Client(LLM_PORT, "").get("/mock/state")["identity_calls"] - id0, 2)
@@ -2120,6 +2134,13 @@ a = sys.argv[1:]
 json.dump({{"args": a, "offline": os.environ.get("HF_HUB_OFFLINE")}}, open({str(log)!r}, "w"))
 g = lambda k: a[a.index(k) + 1]
 n = int(g("-f")); fps = int(g("--frame-rate"))
+import time
+e = sys.stderr
+e.write("[Loading text encoder (Gemma)] ...\\n"); e.flush(); time.sleep(0.2)
+e.write("[Loading text encoder (Gemma)] done in 0.2s\\n[estimate] stage 1: ~1m 5s remaining (2.0 s/forward)\\n")
+for i in range(9):   # a tqdm bar redraws in place with a carriage return, no newline until it ends
+    e.write(f"\\rDenoising:  {{i * 100 // 8}}%|{{'#' * i}}| {{i}}/8 [00:0{{i}}<00:10]"); e.flush(); time.sleep(0.15)
+e.write("\\n[Decoding video] ...\\n"); e.flush()
 subprocess.run(["ffmpeg", "-y", "-v", "error", "-f", "lavfi", "-i", f"testsrc2=s={{g('-W')}}x{{g('-H')}}:r={{fps}}:d={{n / fps}}",
                 "-f", "lavfi", "-i", f"sine=d={{n / fps}}", "-shortest", "-pix_fmt", "yuv420p", g("-o")], check=True)
 """)
@@ -2151,6 +2172,14 @@ subprocess.run(["ffmpeg", "-y", "-v", "error", "-f", "lavfi", "-i", f"testsrc2=s
         self.assertEqual((n - 1) % 8, 0)  # LTX needs 8k+1 frames
         self.assertEqual(int(call["args"][call["args"].index("-W") + 1]) % 64, 0)
         self.assertTrue(t.get("qc"), t)
+        # the live view: stages and steps read from the engine's stderr while it drew (never the prompt)
+        job = next(j for j in c.get(f"/api/jobs?project_id={pid}")["jobs"] if j["id"] == jid)
+        live = (job.get("result") or {}).get("live") or {}
+        self.assertEqual(live.get("steps"), 8, live)
+        self.assertIn({"stage": "טוען את מודל השפה של התיאור", "seconds": 0.2}, live.get("done") or [])
+        self.assertEqual(live.get("left_s"), 65)
+        self.assertIn("LTX: מצייר את הווידאו", job.get("log") or "")
+        self.assertIn("LTX: מפענח לווידאו", job.get("log") or "")
         c.patch("/api/settings", {"ltx": {"command": "", "model": "", "gemma": ""}})
         note("LTX-2.3 engine: only an executable named ltx-2-mlx, offline render, 8k+1 frames, sizes in 64s, "
              "the approved look frame is the start image", True, "TEST DOUBLE of the ltx-2-mlx CLI")
