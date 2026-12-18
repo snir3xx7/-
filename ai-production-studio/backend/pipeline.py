@@ -332,7 +332,7 @@ def h_render_take(job, ctx):
                 ref = next((r for r in doc.get("references", []) if r["id"] == rid), None)
                 asset = next((a for a in doc["assets"] if ref and a["id"] == ref["asset_id"]), None)
                 if asset and asset["type"] == "image":
-                    refs.append((ref["id"], projects.asset_path(pid, asset)))
+                    refs.append((ref["id"], projects.asset_path(pid, asset), ref.get("role") or ""))
             refs = refs[:h3_adapter.MAX_REFS]
             if refs:
                 image = None
@@ -345,7 +345,7 @@ def h_render_take(job, ctx):
         prompt = _lo.add_triggers(prompt, lora_ent)
         h3_adapter.generate(prompt, out, seed=seed, width=spec["width"], height=spec["height"], duration=take_dur,
                             image=image, log=ctx.log, cancel=ctx.cancelled, job_id=job["id"], loras=lora_ent,
-                            refs=[r[1] for r in refs] or None)
+                            refs=[r[1] for r in refs] or None, ref_roles=[r[2] for r in refs])
         files = [out]
         origin = "h3"
         settings.update({"seed": seed, "model": "MiniMax H3" + (" ref2va" if refs else "") + (" Turbo" if h3_adapter.turbo_ready()

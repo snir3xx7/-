@@ -297,6 +297,31 @@ def _frame_b64(image: Path, w: int, h: int, tmp: Path, job_id: str, log) -> str:
 
 
 MAX_REFS = 4
+_REF_WHAT = {"character": "the person", "location": "the place", "lighting": "the light and colour",
+             "style": "the look", "object": "the object", "color": "the colours", "composition": "the framing",
+             "motion": "the movement"}
+
+
+def ref_prompt(prompt: str, roles: List[str]) -> str:
+    """The REF2VA pack reads six labelled sections and names its pictures <Picture 1>…; the shot's own prompt
+    goes in whole as the description (built here, never rewritten by a model)."""
+    subj, keep = [], []
+    for i, r in enumerate(roles, 1):
+        what = _REF_WHAT.get(r or "", "the subject")
+        if what == "the person":
+            subj.append(f"<Subject {len(subj) + 1}> is {what} in <Picture {i}>.")
+            keep.append(f"<Picture {i}>: keep the face, hair, body and clothes exactly.")
+        else:
+            keep.append(f"<Picture {i}>: keep {what} as shown.")
+    first = prompt.strip().split(". ")[0][:300]
+    return "\n".join([
+        "subject_definitions: " + (" ".join(subj) or "The subjects are the ones shown in the pictures."),
+        "summary: " + first,
+        "retention_analysis: " + " ".join(keep),
+        "detailed_description: " + prompt.strip(),
+        "overall_soundscape: natural sound of the scene.",
+        "non_diegetic_music: none.",
+    ])
 
 
 # ---------------------------------------------------------------- music (ACE-Step through the same server)
@@ -459,7 +484,8 @@ def request_body(prompt: str, *, seed: Optional[int], width: int, height: int, d
 
 def generate(prompt: str, out: Path, *, seed: Optional[int], width: int, height: int, duration: float,
              image: Optional[Path], log: Callable[[str], None], cancel: Callable[[], bool], job_id: str,
-             loras: Optional[List[Dict[str, Any]]] = None, refs: Optional[List[Path]] = None) -> Path:
+             loras: Optional[List[Dict[str, Any]]] = None, refs: Optional[List[Path]] = None,
+             ref_roles: Optional[List[str]] = None) -> Path:
     """refs: approved reference pictures (characters, place). Used only without a first frame and only when the
     reference pack is pulled; then that pack draws the same faces and clothes from them."""
     t = test_connection()
@@ -479,7 +505,14 @@ def generate(prompt: str, out: Path, *, seed: Optional[int], width: int, height:
             log("תמונת פתיחה: נשלחה ל־H3")
         elif refs and ref_model():
             body["model"] = ref_model()
+            pack = _home() / ".mlx-serve" / "models" / body["model"]
+            if body["turbo"] and not (pack / "turbo_lora.safetensors").is_file():
+                # the reference pack has no Turbo of its own: its full step count, never the 8 Turbo steps
+                body["turbo"] = False
+                body["steps"] = max(10, int(configured().get("ref_steps") or 30))
+                log(f"חבילת הרפרנסים בלי Turbo: {body['steps']} צעדים (איטי יותר)")
             body["ref_images"] = [_ref_b64(r, i, tmp, job_id) for i, r in enumerate(refs[:MAX_REFS])]
+            body["prompt"] = ref_prompt(prompt, (list(ref_roles or []) + [""] * MAX_REFS)[:len(body["ref_images"])])
             log(f"H3 רפרנסים: {len(body['ref_images'])} תמונות מאושרות נשלחו (אותן דמויות בכל שוט)")
         security.audit("agent:video_operator", "h3.render", base_url(),
                        {**{k: v for k, v in body.items() if k not in ("first_frame_image", "ref_images", "prompt")},

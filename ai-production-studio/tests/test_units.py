@@ -1089,11 +1089,21 @@ class H3Engine(unittest.TestCase):
         self.assertEqual(h3_adapter.ref_model(), "gabrielrocco/MiniMax-H3-Ref2VA-MLX-Serve-4bit")
         out = self.t / "ref.mp4"
         lines = []
-        h3_adapter.generate("two friends talk", out, seed=3, width=1920, height=1080, duration=2.0, image=None,
-                            refs=pics, log=lines.append, cancel=lambda: False, job_id="j2")
+        h3_adapter.generate("two friends talk. They laugh.", out, seed=3, width=1920, height=1080, duration=2.0,
+                            image=None, refs=pics, ref_roles=["character", "location"], log=lines.append,
+                            cancel=lambda: False, job_id="j2")
         body = [json.loads(x) for x in self.log.read_text().splitlines()][-1]["body"]
+        # the reference pack's six labelled sections, pictures named in order, the shot's words kept whole
+        heads = [l.split(":")[0] for l in body["prompt"].splitlines()]
+        self.assertEqual(heads, ["subject_definitions", "summary", "retention_analysis", "detailed_description",
+                                 "overall_soundscape", "non_diegetic_music"])
+        self.assertIn("<Subject 1> is the person in <Picture 1>", body["prompt"])
+        self.assertIn("<Picture 2>: keep the place", body["prompt"])
+        self.assertIn("<Picture 4>", body["prompt"])
+        self.assertIn("detailed_description: two friends talk. They laugh.", body["prompt"])
         self.assertEqual(body["model"], "gabrielrocco/MiniMax-H3-Ref2VA-MLX-Serve-4bit")
         self.assertEqual(len(body["ref_images"]), 4)          # at most 4
+        self.assertEqual((body["turbo"], body["steps"]), (False, 30))   # this pack has no Turbo file
         self.assertNotIn("first_frame_image", body)
         import base64
         png = base64.b64decode(body["ref_images"][0])
