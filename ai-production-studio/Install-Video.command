@@ -1,18 +1,20 @@
 #!/bin/bash
-# אולפן הפקה AI — התקנת מנוע "מפריים לווידאו" (Wan 2.2 I2V A14B, 4 צעדים) ל־ComfyUI שכבר מותקן אצלך. לחיצה כפולה ב־Finder.
+# אולפן הפקה AI — התקנת מנוע וידאו של Wan 2.2 ל־ComfyUI שכבר מותקן אצלך. לחיצה כפולה ב־Finder.
+#   1) מפריים לווידאו (Wan 2.2 I2V A14B, 4 צעדים)   2) תנועה מסרטון לדמות (Wan 2.2 Animate, 6 צעדים)
 # מה הסקריפט עושה: מציג לכל קובץ מקור, גודל ותיקיית יעד, ומוריד רק אחרי אישורך (y). כ־30GB בסך הכול.
 # הקבצים נכנסים לתיקיות models של ComfyUI שלך. קובץ שכבר קיים בגודל הנכון לא יורד שוב, וקובץ קיים לא נדרס.
-# לא מתקין ComfyUI חדש, לא מתקין PyTorch, ולא מוסיף תוספים מלבד ComfyUI-GGUF (אם חסר, באישור נפרד).
+# לא מתקין ComfyUI חדש, לא מתקין PyTorch, ולא מוסיף תוספים מלבד ComfyUI-GGUF, ובאפשרות 2 גם comfyui_controlnet_aux
+# (זיהוי תנוחה) — כל תוסף באישור נפרד, בגרסה נעולה.
 # מותאם ל־Mac (Apple silicon): רק קבצי GGUF ו־safetensors רגילים — בלי fp8/fp4/int8, שלא עובדים על MPS;
 # ה־VAE הוא wan_2.1_vae (ה־VAE של 2.2 מיועד רק למודל ה־5B). בלי sudo ובלי שינוי הגדרות מערכת.
 # הסרה: למחוק את הקבצים שברשימה.
 cd "$(dirname "$0")" || exit 1
 say() { printf '%s\n' "$*"; }
-# for an agent that runs it for you (no typing): --comfy <ComfyUI folder> --yes
-#   --yes means: download the files listed below, and add ComfyUI-GGUF + gguf if missing. Nothing else.
-COMFY_ARG=""; AUTO_YES=""
+# for an agent that runs it for you (no typing): --comfy <ComfyUI folder> [--engine 1|2] --yes
+#   --yes means: download the files listed below, and add the add-ons listed for that engine if missing. Nothing else.
+COMFY_ARG=""; AUTO_YES=""; ENGINE_ARG=""
 while [ $# -gt 0 ]; do
-  case "$1" in --comfy) COMFY_ARG="${2%/}"; shift ;; --yes) AUTO_YES=1 ;; esac; shift
+  case "$1" in --comfy) COMFY_ARG="${2%/}"; shift ;; --engine) ENGINE_ARG="$2"; shift ;; --yes) AUTO_YES=1 ;; esac; shift
 done
 pause() { [ -n "$AUTO_YES" ] || read -r -p "Enter לסגירה" _; }
 # yes/no: y from the keyboard, or yes already given with --yes
@@ -22,8 +24,8 @@ HF="https://huggingface.co"
 
 # ---------------------------------------------------------------- the files (same list as backend/builtin_wf.py)
 # folder|file|size in bytes|url
-NAME="Wan 2.2 I2V A14B — מפריים מאושר לווידאו, 4 צעדים, רישיון Apache 2.0 (מותר מסחרי)"
-LIST=(
+NAME1="Wan 2.2 I2V A14B — מפריים מאושר לווידאו, 4 צעדים, רישיון Apache 2.0 (מותר מסחרי)"
+LIST1=(
 "diffusion_models|Wan2.2-I2V-A14B-HighNoise-Q5_K_M.gguf|10792055296|$HF/QuantStack/Wan2.2-I2V-A14B-GGUF/resolve/main/HighNoise/Wan2.2-I2V-A14B-HighNoise-Q5_K_M.gguf"
 "diffusion_models|Wan2.2-I2V-A14B-LowNoise-Q5_K_M.gguf|10792055296|$HF/QuantStack/Wan2.2-I2V-A14B-GGUF/resolve/main/LowNoise/Wan2.2-I2V-A14B-LowNoise-Q5_K_M.gguf"
 "loras|wan2.2_i2v_lightx2v_4steps_lora_v1_high_noise.safetensors|1226977424|$HF/Comfy-Org/Wan_2.2_ComfyUI_Repackaged/resolve/main/split_files/loras/wan2.2_i2v_lightx2v_4steps_lora_v1_high_noise.safetensors"
@@ -31,6 +33,34 @@ LIST=(
 "text_encoders|umt5-xxl-encoder-Q8_0.gguf|6043068256|$HF/city96/umt5-xxl-encoder-gguf/resolve/main/umt5-xxl-encoder-Q8_0.gguf"
 "vae|wan_2.1_vae.safetensors|253815318|$HF/Comfy-Org/Wan_2.2_ComfyUI_Repackaged/resolve/main/split_files/vae/wan_2.1_vae.safetensors"
 )
+NAME2="Wan 2.2 Animate — הדמות מהתמונה המאושרת זזה כמו האדם בסרטון תנועה, 6 צעדים, Apache 2.0 (מותר מסחרי)"
+LIST2=(
+"diffusion_models|Wan2.2-Animate-14B-Q5_K_M.gguf|13003659072|$HF/QuantStack/Wan2.2-Animate-14B-GGUF/resolve/main/Wan2.2-Animate-14B-Q5_K_M.gguf"
+"loras|lightx2v_I2V_14B_480p_cfg_step_distill_rank64_bf16.safetensors|738005744|$HF/Kijai/WanVideo_comfy/resolve/main/Lightx2v/lightx2v_I2V_14B_480p_cfg_step_distill_rank64_bf16.safetensors"
+"clip_vision|clip_vision_h.safetensors|1264219396|$HF/Comfy-Org/Wan_2.1_ComfyUI_repackaged/resolve/main/split_files/clip_vision/clip_vision_h.safetensors"
+"text_encoders|umt5-xxl-encoder-Q8_0.gguf|6043068256|$HF/city96/umt5-xxl-encoder-gguf/resolve/main/umt5-xxl-encoder-Q8_0.gguf"
+"vae|wan_2.1_vae.safetensors|253815318|$HF/Comfy-Org/Wan_2.2_ComfyUI_Repackaged/resolve/main/split_files/vae/wan_2.1_vae.safetensors"
+)
+# the pose detector's files, into the add-on's own folder (so it never downloads anything by itself)
+POSE=(
+"../custom_nodes/comfyui_controlnet_aux/ckpts/hr16/yolox-onnx|yolox_l.torchscript.pt|217697649|$HF/hr16/yolox-onnx/resolve/main/yolox_l.torchscript.pt"
+"../custom_nodes/comfyui_controlnet_aux/ckpts/hr16/DWPose-TorchScript-BatchSize5|dw-ll_ucoco_384_bs5.torchscript.pt|135059124|$HF/hr16/DWPose-TorchScript-BatchSize5/resolve/main/dw-ll_ucoco_384_bs5.torchscript.pt"
+)
+AUX_REPO="https://github.com/Fannovel16/comfyui_controlnet_aux"
+AUX_COMMIT="31f5a0558a8453ba1305d5fc10b4f75ed8f82b7c"
+AUX_PIP="opencv-python-headless==5.1.0.95 matplotlib==3.11.2"
+
+ENGINE="$ENGINE_ARG"
+if [ -z "$ENGINE" ] && [ -z "$AUTO_YES" ]; then
+  say "איזה מנוע להתקין?"
+  say "  1) $NAME1"
+  say "  2) $NAME2"
+  read -r -p "1 או 2 (ברירת מחדל 1): " ENGINE
+fi
+case "${ENGINE:-1}" in
+  2) NAME="$NAME2"; LIST=("${LIST2[@]}"); NEED_AUX=1; NODES="WanAnimateToVideo LoadVideo GetVideoComponents CreateVideo SaveVideo TrimVideoLatent ImageFromBatch" ;;
+  *) NAME="$NAME1"; LIST=("${LIST1[@]}"); NEED_AUX=0; NODES="WanImageToVideo CreateVideo SaveVideo KSamplerAdvanced VAEDecodeTiled" ;;
+esac
 NEED_GGUF=1
 GGUF_REPO="https://github.com/city96/ComfyUI-GGUF"
 GGUF_COMMIT="6ea2651e7df66d7585f6ffee804b20e92fb38b8a"
@@ -94,7 +124,7 @@ if [ -z "$CPY" ]; then
 fi
 
 # ---------------------------------------------------------------- ComfyUI must be new enough for Wan 2.2 (built-in nodes)
-for node in WanImageToVideo CreateVideo SaveVideo KSamplerAdvanced VAEDecodeTiled; do
+for node in $NODES; do
   if ! grep -rqsE "class $node[(:]|\"$node\"" "$COMFY/comfy_extras" "$COMFY/nodes.py" 2>/dev/null; then
     say ""
     say "⚠ ה־ComfyUI בתיקייה $COMFY ישן מדי: חסר בו הצומת $node."
@@ -133,6 +163,10 @@ say ""
 say "  להורדה עכשיו: ${#TODO[@]} קבצים, $(gb "$TOTAL")GB. פנוי בדיסק: ${FREE_GB}GB"
 if [ "$NEED_GGUF" = 1 ]; then
   say "  + תוסף ComfyUI-GGUF ($GGUF_REPO, commit ${GGUF_COMMIT:0:7}) — אישור נפרד בהמשך"
+fi
+if [ "$NEED_AUX" = 1 ]; then
+  say "  + תוסף comfyui_controlnet_aux לזיהוי תנוחה ($AUX_REPO, commit ${AUX_COMMIT:0:7}),"
+  say "    חבילות Python: $AUX_PIP, וקובצי DWPose (כ־0.35GB) — אישור נפרד בהמשך"
 fi
 NEED_GB=$(( TOTAL / 1000000000 + 2 ))
 if [ "${FREE_GB:-0}" -lt "$NEED_GB" ]; then say "אין מספיק מקום פנוי (צריך כ־${NEED_GB}GB)."; pause; exit 1; fi
@@ -196,12 +230,73 @@ if [ "$NEED_GGUF" = 1 ]; then
   fi
 fi
 
+# ---------------------------------------------------------------- pose detection (Wan Animate only)
+if [ "$NEED_AUX" = 1 ]; then
+  NODE="$COMFY/custom_nodes/comfyui_controlnet_aux"
+  say ""
+  if [ -d "$NODE" ]; then
+    say "תוסף comfyui_controlnet_aux כבר מותקן ב־$NODE — לא נוגעים בו."
+  else
+    say "Wan Animate צריך את התוסף comfyui_controlnet_aux (מזהה בסרטון התנועה את תנוחת הגוף והפנים — DWPose):"
+    say "  מקור:  $AUX_REPO"
+    say "  גרסה:  commit $AUX_COMMIT (נעולה)"
+    say "  יעד:   $NODE"
+    say "  זה משנה את התקנת ComfyUI (מוסיף תוסף). הוא טוען רק את הזיהויים שהחבילות שלהם קיימות; השאר מדולגים."
+    if agree "להתקין את התוסף?"; then
+      git clone --quiet "$AUX_REPO" "$NODE" && git -C "$NODE" -c advice.detachedHead=false checkout --quiet "$AUX_COMMIT" || {
+        rm -rf "$NODE"; say "התקנת התוסף נכשלה. לא נשאר דבר."; pause; exit 1; }
+      say "✓ comfyui_controlnet_aux הותקן."
+    else
+      say "התוסף לא הותקן. בלעדיו האולפן יראה ״חסר צומת DWPreprocessor״."
+    fi
+  fi
+  if [ -d "$NODE" ]; then
+    if [ -z "$CPY" ]; then
+      say "לא נמצא הפייתון של ComfyUI. בסביבה שממנה ComfyUI רץ צריך להריץ: pip install $AUX_PIP"
+    elif "$CPY" -c "import cv2, matplotlib" 2>/dev/null; then
+      say "החבילות cv2 ו־matplotlib כבר מותקנות ב־$CPY"
+    else
+      say ""
+      say "זיהוי התנוחה צריך שתי חבילות Python (רק אלה, בלי לשנות חבילות קיימות):"
+      say "  מקור:  pypi.org — $AUX_PIP (כ־60MB)"
+      say "  יעד:   $CPY"
+      if agree "להתקין אותן?"; then
+        # shellcheck disable=SC2086
+        "$CPY" -m pip install --disable-pip-version-check $AUX_PIP && say "✓ החבילות הותקנו" || \
+          say "ההתקנה נכשלה — הרץ ידנית: \"$CPY\" -m pip install $AUX_PIP"
+      fi
+    fi
+    for row in "${POSE[@]}"; do
+      IFS='|' read -r folder file size url <<<"$row"
+      dir="$COMFY/models/$folder"; dst="$dir/$file"; part="$dst.part"
+      if [ -f "$dst" ] && [ "$(fsize "$dst")" = "$size" ]; then say "✓ $file כבר קיים"; continue; fi
+      [ -f "$dst" ] && { say "קיים $dst בגודל אחר — לא נוגעים בו."; continue; }
+      say ""; say "קובץ לזיהוי תנוחה: $file"
+      say "  מקור:  $url"
+      say "  גודל:  $(gb "$size")GB"
+      say "  יעד:   $dst"
+      agree "להוריד?" || continue
+      mkdir -p "$dir"
+      if curl -L --fail -C - --retry 3 -o "$part" "$url" && [ "$(fsize "$part")" = "$size" ]; then
+        mv -n "$part" "$dst"; say "✓ $dst"
+      else
+        say "ההורדה של $file נכשלה או לא שלמה. הרצה נוספת תמשיך אותה."
+      fi
+    done
+  fi
+fi
+
 say ""
 say "סיום. עכשיו:"
 say "  1) באולפן: לחץ ״כבה הכול״ ואז הפעל שוב את האפליקציה — ComfyUI יופעל מחדש ויראה את הקבצים החדשים."
 say "     (אם אתה מפעיל את ComfyUI בעצמך: הפעל אותו מחדש מהתיקייה $COMFY, בלי --force-fp16.)"
+if [ "$NEED_AUX" = 1 ]; then
+say "  2) באולפן: פרויקט ← ״לוק ויזואלי״ ← ״Wan 2.2 Animate״ ← ״הוסף לאולפן״."
+say "  3) העלה לפרויקט סרטון של אדם זז, ובלוח השוטים בחר אותו כ״סרטון תנועה״ של השוט. הדמות מהפריים המאושר תזוז כמוהו."
+else
 say "  2) באולפן: פרויקט ← ״לוק ויזואלי״ ← ״מנוע מפריים לווידאו״ ← ״הוסף לאולפן״."
 say "  3) אשר פריים לכל שוט, ואז ״הפק״: כל שוט ייווצר מהפריים המאושר שלו (אותן דמויות)."
+fi
 say ""
 say "ציפייה לזמנים ב־M1 Max: כמה דקות עד כ־20 דקות לשוט של 5 שניות ב־480p. הניסיון הראשון יראה את הזמן האמיתי."
 pause

@@ -185,7 +185,7 @@ def diff_summary(a: Dict[str, Any], b: Dict[str, Any]) -> List[str]:
 SHOT_FIELDS = {"composition", "frame_size", "angle", "camera_move", "lighting", "character_ids", "action",
                "action_en", "audio", "source_assets", "start_frame", "end_frame", "model_target", "status", "duration",
                "priority", "ref_ids", "notes", "scene_id", "title", "selected_take", "selection_reason",
-               "must_include_asset", "transition_in", "reframe_x"}
+               "must_include_asset", "transition_in", "reframe_x", "source_in"}
 
 
 def find(doc: Dict[str, Any], coll: str, item_id: str) -> Dict[str, Any]:
@@ -216,6 +216,17 @@ def update_item(doc: Dict[str, Any], coll: str, item_id: str, patch: Dict[str, A
             if not (0.2 <= d <= 600):
                 raise ValueError("משך שוט חייב להיות בין 0.2 ל־600 שניות")
             patch["duration"] = round(d, 3)
+        if "source_assets" in patch:
+            ids = patch["source_assets"] or []
+            known = {a["id"] for a in doc.get("assets") or []}
+            if not isinstance(ids, list) or any(not isinstance(x, str) or x not in known for x in ids):
+                raise ValueError("חומר מקור: רק קבצים שקיימים בפרויקט")
+            patch["source_assets"] = ids[:8]
+        if "source_in" in patch:
+            v = float(patch["source_in"] or 0)
+            if not (0 <= v <= 36000):
+                raise ValueError("נקודת התחלה בחומר המקור לא תקינה")
+            patch["source_in"] = round(v, 3)
     it.update(patch)
     return it
 

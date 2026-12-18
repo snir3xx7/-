@@ -1,0 +1,267 @@
+{
+ "1": {
+  "class_type": "UnetLoaderGGUF",
+  "inputs": {
+   "unet_name": "Wan2.2-Animate-14B-Q5_K_M.gguf"
+  }
+ },
+ "2": {
+  "class_type": "LoraLoaderModelOnly",
+  "inputs": {
+   "model": [
+    "1",
+    0
+   ],
+   "lora_name": "lightx2v_I2V_14B_480p_cfg_step_distill_rank64_bf16.safetensors",
+   "strength_model": 1.0
+  }
+ },
+ "3": {
+  "class_type": "ModelSamplingSD3",
+  "inputs": {
+   "model": [
+    "2",
+    0
+   ],
+   "shift": 8.0
+  }
+ },
+ "4": {
+  "class_type": "CLIPLoaderGGUF",
+  "inputs": {
+   "clip_name": "umt5-xxl-encoder-Q8_0.gguf",
+   "type": "wan"
+  }
+ },
+ "5": {
+  "class_type": "VAELoader",
+  "inputs": {
+   "vae_name": "wan_2.1_vae.safetensors"
+  }
+ },
+ "6": {
+  "class_type": "CLIPVisionLoader",
+  "inputs": {
+   "clip_name": "clip_vision_h.safetensors"
+  }
+ },
+ "7": {
+  "class_type": "LoadImage",
+  "inputs": {
+   "image": "studio_character.png"
+  }
+ },
+ "8": {
+  "class_type": "CLIPVisionEncode",
+  "inputs": {
+   "clip_vision": [
+    "6",
+    0
+   ],
+   "image": [
+    "7",
+    0
+   ],
+   "crop": "none"
+  }
+ },
+ "9": {
+  "class_type": "CLIPTextEncode",
+  "inputs": {
+   "clip": [
+    "4",
+    0
+   ],
+   "text": "the character moves exactly like the person in the motion video, natural, cinematic"
+  }
+ },
+ "10": {
+  "class_type": "CLIPTextEncode",
+  "inputs": {
+   "clip": [
+    "4",
+    0
+   ],
+   "text": "色调艳丽，过曝，静态，细节模糊不清，字幕，风格，作品，画作，画面，静止，整体发灰，最差质量，低质量，JPEG压缩残留，丑陋的，残缺的，多余的手指，画得不好的手部，画得不好的脸部，畸形的，毁容的，形态畸形的肢体，手指融合，静止不动的画面，杂乱的背景，三条腿，背景人很多，倒着走"
+  }
+ },
+ "11": {
+  "class_type": "LoadVideo",
+  "inputs": {
+   "file": "studio_motion.mp4"
+  }
+ },
+ "12": {
+  "class_type": "GetVideoComponents",
+  "inputs": {
+   "video": [
+    "11",
+    0
+   ]
+  }
+ },
+ "13": {
+  "class_type": "DWPreprocessor",
+  "inputs": {
+   "image": [
+    "12",
+    0
+   ],
+   "detect_hand": "disable",
+   "detect_body": "disable",
+   "detect_face": "enable",
+   "resolution": 512,
+   "bbox_detector": "yolox_l.torchscript.pt",
+   "pose_estimator": "dw-ll_ucoco_384_bs5.torchscript.pt",
+   "scale_stick_for_xinsr_cn": "disable"
+  }
+ },
+ "14": {
+  "class_type": "DWPreprocessor",
+  "inputs": {
+   "image": [
+    "12",
+    0
+   ],
+   "detect_hand": "enable",
+   "detect_body": "enable",
+   "detect_face": "disable",
+   "resolution": 512,
+   "bbox_detector": "yolox_l.torchscript.pt",
+   "pose_estimator": "dw-ll_ucoco_384_bs5.torchscript.pt",
+   "scale_stick_for_xinsr_cn": "disable"
+  }
+ },
+ "15": {
+  "class_type": "WanAnimateToVideo",
+  "inputs": {
+   "positive": [
+    "9",
+    0
+   ],
+   "negative": [
+    "10",
+    0
+   ],
+   "vae": [
+    "5",
+    0
+   ],
+   "width": 640,
+   "height": 368,
+   "length": 77,
+   "batch_size": 1,
+   "clip_vision_output": [
+    "8",
+    0
+   ],
+   "reference_image": [
+    "7",
+    0
+   ],
+   "face_video": [
+    "13",
+    0
+   ],
+   "pose_video": [
+    "14",
+    0
+   ],
+   "continue_motion_max_frames": 5,
+   "video_frame_offset": 0
+  }
+ },
+ "16": {
+  "class_type": "KSampler",
+  "inputs": {
+   "model": [
+    "3",
+    0
+   ],
+   "seed": 42,
+   "steps": 6,
+   "cfg": 1.0,
+   "sampler_name": "euler",
+   "scheduler": "simple",
+   "positive": [
+    "15",
+    0
+   ],
+   "negative": [
+    "15",
+    1
+   ],
+   "latent_image": [
+    "15",
+    2
+   ],
+   "denoise": 1.0
+  }
+ },
+ "17": {
+  "class_type": "TrimVideoLatent",
+  "inputs": {
+   "samples": [
+    "16",
+    0
+   ],
+   "trim_amount": [
+    "15",
+    3
+   ]
+  }
+ },
+ "18": {
+  "class_type": "VAEDecodeTiled",
+  "inputs": {
+   "samples": [
+    "17",
+    0
+   ],
+   "vae": [
+    "5",
+    0
+   ],
+   "tile_size": 256,
+   "overlap": 64,
+   "temporal_size": 32,
+   "temporal_overlap": 8
+  }
+ },
+ "19": {
+  "class_type": "ImageFromBatch",
+  "inputs": {
+   "image": [
+    "18",
+    0
+   ],
+   "batch_index": [
+    "15",
+    4
+   ],
+   "length": 4096
+  }
+ },
+ "20": {
+  "class_type": "CreateVideo",
+  "inputs": {
+   "images": [
+    "19",
+    0
+   ],
+   "fps": 16.0
+  }
+ },
+ "21": {
+  "class_type": "SaveVideo",
+  "inputs": {
+   "video": [
+    "20",
+    0
+   ],
+   "filename_prefix": "video/studio_wan22_animate",
+   "format": "auto",
+   "codec": "auto"
+  }
+ }
+}

@@ -460,6 +460,61 @@ class StudioTests(unittest.TestCase):
         self.assertTrue(any(a["id"] == a1["id"] for a in doc["assets"]))
         self.assertTrue((DATA / "projects" / pid / a1["path"]).exists())
 
+    def test_30_wan_animate_follows_the_motion_video(self):
+        """Wan 2.2 Animate: the approved frame is the character, the shot's motion video (the user's own upload) is
+        the movement. The part of the video the take follows is sent at the take's fps, size and frame count."""
+        c = self.c
+        mock = Client(COMFY_PORT, "")
+        mock.post("/mock/config", {"delay": 0.3, "fail_next": 0, "scale": 1.0})
+        b = next(x for x in c.get("/api/workflows/builtin")["builtin"] if x["key"] == "wan22_animate")
+        self.assertEqual((b["kind"], b["installer"], b["commercial"]), ("video", "Install-Video.command", True))
+        self.assertFalse(any(t in m["file"].lower() for m in b["models"] for t in ("fp8", "fp4", "int8")))
+        self.assertIn("comfyui_controlnet_aux", [n["name"] for n in b["custom_nodes"]])
+        wid = c.post("/api/workflows/builtin/wan22_animate", {})["id"]
+        b = next(x for x in c.get("/api/workflows/builtin")["builtin"] if x["key"] == "wan22_animate")
+        self.assertTrue(b["status"]["ok"], b["status"])
+        pid = c.post("/api/projects", {"name": "Animate"})["id"]
+        c.post(f"/api/projects/{pid}/chat", {"text": "תכנן קליפ של 6 שניות ב־16:9, 2 שוטים"})
+        c.patch(f"/api/projects/{pid}", {"section": "workflow_id", "value": wid})
+        c.post(f"/api/projects/{pid}/lookbook/generate", {"engine": "demo"})
+        c.wait_jobs(pid, timeout=120)
+        fr = next(i for i in c.get(f"/api/projects/{pid}")["lookbook"] if i["kind"] == "frame" and i["ref"] == "S01")
+        c.patch(f"/api/projects/{pid}/lookbook/{fr['id']}", {"approved": True})
+        # no motion video chosen: refused with the way to fix it, nothing sent
+        sub0 = mock.get("/mock/state")["submitted"]
+        c.post(f"/api/projects/{pid}/shots/S01/action", {"action": "render", "engine": "comfyui"})
+        c.wait_jobs(pid, timeout=120)
+        jl = [j for j in c.get(f"/api/jobs?project_id={pid}")["jobs"] if j["type"] == "render_take"]
+        self.assertTrue(any("סרטון תנועה" in (j.get("error") or "") for j in jl), jl)
+        self.assertEqual(mock.get("/mock/state")["submitted"], sub0)
+        # only files of this project can be the shot's source
+        c.req("PATCH", f"/api/projects/{pid}/items/shots/S01", {"patch": {"source_assets": ["a_nope"]}}, expect=400)
+        vid = c.upload(pid, str(self.inputs / "footage.mp4"), "footage")["asset_id"]
+        c.req("PATCH", f"/api/projects/{pid}/items/shots/S01", {"patch": {"source_assets": [vid], "source_in": 1.0}})
+        c.post(f"/api/projects/{pid}/shots/S01/action", {"action": "render", "engine": "comfyui"})
+        c.wait_jobs(pid, timeout=180)
+        st = mock.get("/mock/state")
+        wf = st["last"]
+        self.assertEqual(wf["15"]["class_type"], "WanAnimateToVideo")
+        n, w, h, fps = wf["15"]["inputs"]["length"], wf["15"]["inputs"]["width"], wf["15"]["inputs"]["height"], wf["20"]["inputs"]["fps"]
+        self.assertEqual((n - 1) % 4, 0)
+        self.assertLessEqual(n, 77)
+        self.assertLessEqual(w * h, 640 * 384)
+        self.assertTrue(wf["7"]["inputs"]["image"].startswith("ref_"))            # the approved frame
+        self.assertTrue(wf["11"]["inputs"]["file"].endswith(".mp4"))              # the prepared motion clip
+        self.assertEqual(wf["14"]["inputs"]["detect_body"], "enable")
+        m = json.loads(subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-count_frames", "-show_entries",
+                                       "stream=width,height,nb_read_frames,r_frame_rate", "-of", "json", st["last_upload"]],
+                                      capture_output=True, text=True, check=True).stdout)["streams"][0]
+        self.assertEqual((m["width"], m["height"], int(m["nb_read_frames"])), (w, h, n))
+        num, den = (int(x) for x in m["r_frame_rate"].split("/"))
+        self.assertAlmostEqual(num / den, fps, places=1)
+        t = next(x for x in c.get(f"/api/projects/{pid}")["takes"] if x["shot_id"] == "S01")
+        self.assertEqual(t["settings"]["motion_video_used"], vid)
+        self.assertEqual(t["settings"]["start_frame_used"], fr["selected"])
+        note("Wan 2.2 Animate: approved frame = character, shot motion video = movement; motion clip prepared at the "
+             "take's fps/size/frames; refused without a motion video; source limited to project files", True, "MOCK ComfyUI")
+
     def test_28_comfy_cancel_restart_and_double_click(self):
         """The ComfyUI connection under the failures seen in real use (MOCK ComfyUI): a cancel never stops
         another app's render, a prompt lost in a ComfyUI restart is sent again to the same shot, a second click

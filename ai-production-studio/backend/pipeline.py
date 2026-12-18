@@ -10,6 +10,7 @@ finished work.
 import math
 import os
 import shutil
+import tempfile
 import threading
 import time
 import traceback
@@ -70,6 +71,30 @@ def _video_plan(vid: Dict[str, Any], take_dur: float, w: int, h: int) -> Dict[st
     fps = fps0 if n + 1e-6 >= need else max(float(vid.get("min_fps") or fps0), math.floor(n / take_dur * 100) / 100)
     return {"width": W, "height": H, "frames": n, "fps": fps, "seconds": round(n / fps, 2),
             "short": n / fps + 0.05 < take_dur, "slowed": fps < fps0}
+
+
+def _motion_asset(doc: Dict[str, Any], shot: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """The video the user chose for the shot's movement (the first video in its source material)."""
+    for aid in shot.get("source_assets") or []:
+        a = next((x for x in doc["assets"] if x["id"] == aid), None)
+        if a and a["type"] == "video":
+            return a
+    return None
+
+
+def _motion_clip(pid: str, asset: Dict[str, Any], shot: Dict[str, Any], values: Dict[str, Any], out: Path,
+                 job_id: str) -> Path:
+    """The part of the motion video the take follows, at the take's frame rate, size and frame count (the last
+    frame held if the video is shorter), so the movement keeps its real speed. Sound is dropped."""
+    w, h, n, fps = int(values["width"]), int(values["height"]), int(values["frames"]), float(values["fps"])
+    rc, so, se = tools.run([tools.ffmpeg(), "-y", "-v", "error", "-ss", f"{float(shot.get('source_in') or 0):.3f}",
+                            "-i", str(projects.asset_path(pid, asset)), "-an", "-vf",
+                            f"fps={fps},scale={w}:{h}:force_original_aspect_ratio=increase,crop={w}:{h},"
+                            f"tpad=stop_mode=clone:stop={n}", "-frames:v", str(n), "-c:v", "libx264",
+                            "-pix_fmt", "yuv420p", "-crf", "16", str(out)], job_id=job_id, timeout=300, actor="comfy")
+    if rc != 0 or not out.exists():
+        raise tools.ToolError("הכנת סרטון התנועה נכשלה: " + (se or so)[-300:], "bad_input")
+    return out
 
 
 # ---------------------------------------------------------------- render a take
@@ -201,6 +226,18 @@ def h_render_take(job, ctx):
                 values["image"] = comfy.upload_image(projects.asset_path(pid, asset))
                 settings["image_ref_used"] = ref["id"]
                 settings["image_ref_asset"] = asset["id"]
+        if "motion_video" in mapping:
+            mv = _motion_asset(doc, shot)
+            if not mv:
+                raise tools.ToolError("המנוע הזה מזיז את הדמות לפי סרטון: בלוח השוטים בחר לשוט ״סרטון תנועה״ "
+                                      "(וידאו של אדם זז שהעלית לפרויקט)", "bad_input")
+            settings["motion_video_used"] = mv["id"]
+            if not job.get("external_id"):
+                with tempfile.TemporaryDirectory(prefix="motion-") as td:
+                    clip = _motion_clip(pid, mv, shot, values, Path(td) / f"studio_motion_{job['id']}.mp4", job["id"])
+                    values["motion_video"] = comfy.upload_image(clip)
+                ctx.log(f"סרטון תנועה: {mv['filename']} מ־{float(shot.get('source_in') or 0):.2f} ש׳, "
+                        f"{values['frames']} פריימים ב־{values['fps']}fps")
         settings.update({"seed": seed, "workflow": wf_row["name"], "model_files": comfy.model_files(wf.get("api") or {}),
                          "negative": values.get("negative") or ""})
         if not job.get("external_id"):

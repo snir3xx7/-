@@ -35,7 +35,8 @@ OBJECT_INFO = {
     # the two ready-made "identical characters" image workflows
     "UnetLoaderGGUF": {"input": {"required": {"unet_name": [["qwen-image-edit-2511-Q6_K.gguf",
                                                              "Wan2.2-I2V-A14B-HighNoise-Q5_K_M.gguf",
-                                                             "Wan2.2-I2V-A14B-LowNoise-Q5_K_M.gguf"]]}}},
+                                                             "Wan2.2-I2V-A14B-LowNoise-Q5_K_M.gguf",
+                                                             "Wan2.2-Animate-14B-Q5_K_M.gguf"]]}}},
     # the ready-made "from frame to video" workflow (Wan 2.2 I2V A14B)
     "CLIPLoaderGGUF": {"input": {"required": {"clip_name": [["umt5-xxl-encoder-Q8_0.gguf"]], "type": [["wan"]]}}},
     "ModelSamplingSD3": {"input": {"required": {"model": ["MODEL"], "shift": ["FLOAT"]}}},
@@ -53,7 +54,8 @@ OBJECT_INFO = {
     "LoraLoaderModelOnly": {"input": {"required": {"model": ["MODEL"], "lora_name": [[
         "Qwen-Image-Edit-2511-Lightning-4steps-V1.0-bf16.safetensors",
         "wan2.2_i2v_lightx2v_4steps_lora_v1_high_noise.safetensors",
-        "wan2.2_i2v_lightx2v_4steps_lora_v1_low_noise.safetensors"]], "strength_model": ["FLOAT"]}}},
+        "wan2.2_i2v_lightx2v_4steps_lora_v1_low_noise.safetensors",
+        "lightx2v_I2V_14B_480p_cfg_step_distill_rank64_bf16.safetensors"]], "strength_model": ["FLOAT"]}}},
     "TextEncodeQwenImageEditPlus": {"input": {"required": {"clip": ["CLIP"], "prompt": ["STRING"]},
                                               "optional": {"vae": ["VAE"], "image1": ["IMAGE"], "image2": ["IMAGE"],
                                                            "image3": ["IMAGE"]}}},
@@ -70,6 +72,15 @@ OBJECT_INFO = {
     "VAEDecode": {"input": {"required": {}}},
     "VAEDecodeTiled": {"input": {"required": {"tile_size": ["INT"], "overlap": ["INT"], "temporal_size": ["INT"], "temporal_overlap": ["INT"]}}},
     "SaveImage": {"input": {"required": {"filename_prefix": ["STRING"]}}},
+    # the ready-made "motion from a video" workflow (Wan 2.2 Animate)
+    "CLIPVisionLoader": {"input": {"required": {"clip_name": [["clip_vision_h.safetensors"]]}}},
+    "CLIPVisionEncode": {"input": {"required": {"clip_vision": ["CLIP_VISION"], "image": ["IMAGE"], "crop": [["none", "center"]]}}},
+    "LoadVideo": {"input": {"required": {"file": [[], {"video_upload": True}]}}},
+    "GetVideoComponents": {"input": {"required": {"video": ["VIDEO"]}}},
+    "DWPreprocessor": {"input": {"required": {"image": ["IMAGE"]}}},
+    "WanAnimateToVideo": {"input": {"required": {"width": ["INT"], "height": ["INT"], "length": ["INT"]}}},
+    "TrimVideoLatent": {"input": {"required": {"samples": ["LATENT"], "trim_amount": ["INT"]}}},
+    "ImageFromBatch": {"input": {"required": {"image": ["IMAGE"], "batch_index": ["INT"], "length": ["INT"]}}},
 }
 
 
@@ -163,7 +174,8 @@ class H(BaseHTTPRequestHandler):
         if u.path == "/mock/state":
             return self._json({"submitted": STATE["submitted"], "prompts": list(STATE["prompts"].keys()),
                                "interrupts": STATE["interrupts"], "deleted": STATE["deleted"],
-                               "last": STATE["last"], "uploads": STATE["uploads"], "frees": STATE["frees"]})
+                               "last": STATE["last"], "uploads": STATE["uploads"], "frees": STATE["frees"],
+                               "last_upload": STATE.get("last_upload")})
         self._json({"error": "not found"}, 404)
 
     def do_POST(self):
@@ -186,7 +198,18 @@ class H(BaseHTTPRequestHandler):
             return self._json({"prompt_id": pid, "number": STATE["submitted"], "node_errors": {}})
         if u.path == "/upload/image":
             STATE["uploads"] += 1
-            return self._json({"name": f"ref_{STATE['uploads']}.png", "subfolder": "", "type": "input"})
+            ext = ".png"
+            try:   # keep what was sent (a motion video is checked by the tests)
+                head, rest = body.split(b"\r\n\r\n", 1)
+                fn = head.split(b'filename="', 1)[1].split(b'"', 1)[0].decode()
+                ext = Path(fn).suffix or ".png"
+                data = rest.rsplit(b"\r\n--", 2)[0]
+                OUT.mkdir(parents=True, exist_ok=True)
+                (OUT / f"upload_{STATE['uploads']}{ext}").write_bytes(data)
+                STATE["last_upload"] = str(OUT / f"upload_{STATE['uploads']}{ext}")
+            except (IndexError, ValueError):
+                pass
+            return self._json({"name": f"ref_{STATE['uploads']}{ext}", "subfolder": "", "type": "input"})
         if u.path == "/free":
             STATE["frees"] += 1
             return self._json({})

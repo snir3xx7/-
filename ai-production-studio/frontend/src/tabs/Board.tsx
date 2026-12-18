@@ -140,6 +140,30 @@ export function StaleNote({ stale, doc }: { stale: Record<string, { he: string }
   );
 }
 
+// the shot's own video (Wan Animate: the person whose movement the character copies; footage: the material to cut)
+function MotionPick({ doc, s, upd }: any) {
+  const vids = doc.assets.filter((a: any) => a.type === "video" && a.origin === "upload");
+  if (!vids.length) return null;
+  const cur = (s.source_assets || [])[0] || "";
+  return (
+    <div className="row motion-pick" style={{ fontSize: 12, gap: 6 }} data-motion={s.id}>
+      <label title="ב־Wan Animate הדמות מהפריים המאושר זזה כמו האדם בסרטון. בחומר מצולם: הקטע שנחתך לשוט.">
+        🎬 סרטון תנועה:{" "}
+        <select value={cur} disabled={s.locked} aria-label={`סרטון תנועה לשוט ${s.id}`}
+          onChange={(e) => upd({ source_assets: e.target.value ? [e.target.value] : [] })}>
+          <option value="">— בלי —</option>
+          {vids.map((a: any) => <option key={a.id} value={a.id}>{a.filename}</option>)}
+        </select>
+      </label>
+      {cur && (
+        <label>מ־<input type="number" min={0} step={0.5} defaultValue={s.source_in || 0} style={{ width: 56 }} disabled={s.locked}
+          aria-label={`נקודת התחלה בסרטון לשוט ${s.id}`}
+          onBlur={(e) => { const v = Number(e.target.value) || 0; if (v !== (s.source_in || 0)) upd({ source_in: v }); }} /> ש׳</label>
+      )}
+    </div>
+  );
+}
+
 function ShotCard({ pid, doc, s, reload, engine, job, refresh, stale }: any) {
   const [menu, setMenu] = useState(false);
   const [edit, setEdit] = useState(false);
@@ -196,6 +220,7 @@ function ShotCard({ pid, doc, s, reload, engine, job, refresh, stale }: any) {
         </div>
       )}
       <div style={{ marginTop: 6 }}>{s.action}</div>
+      <MotionPick doc={doc} s={s} upd={upd} />
       <div className="muted ltr" style={{ fontSize: 12 }}>
         {s.frame_size} · {s.angle} · {s.camera_move} · {s.lighting}
       </div>

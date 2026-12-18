@@ -814,6 +814,41 @@ class VideoInstallerTests(unittest.TestCase):
         self.assertEqual(r.returncode, 3, r.stdout + r.stderr)
         shutil.rmtree(t)
 
+    def test_wan_animate_option_and_same_files_as_the_app(self):
+        import shutil, subprocess, tempfile
+        root = Path(__file__).resolve().parent.parent
+        sh = (root / "Install-Video.command").read_text()
+        for key in ("wan22_i2v_a14b", "wan22_animate"):   # the script and the app list the same files
+            for m in builtin_wf.BUILTIN[key]["models"]:
+                self.assertIn(f'"{m["folder"]}|{m["file"]}|{m["size"]}|', sh, m["file"])
+                self.assertIn(m["url"].replace(builtin_wf.HF, "$HF"), sh, m["file"])
+        aux = builtin_wf.BUILTIN["wan22_animate"]["custom_nodes"][1]
+        self.assertIn(aux["commit"], sh)
+        self.assertIn(aux["pip"], sh)
+        t = Path(tempfile.mkdtemp())
+        c = t / "C"
+        for d in ("models", "comfy_extras", "custom_nodes/ComfyUI-GGUF", "custom_nodes/comfyui_controlnet_aux", "venv/bin"):
+            (c / d).mkdir(parents=True)
+        (c / "comfy_extras" / "n.py").write_text("".join(f"class {n}(x):\n" for n in (
+            "WanAnimateToVideo", "LoadVideo", "GetVideoComponents", "CreateVideo", "SaveVideo", "TrimVideoLatent",
+            "ImageFromBatch")))
+        for m in builtin_wf.BUILTIN["wan22_animate"]["models"]:
+            d = c / "models" / m["folder"]
+            d.mkdir(parents=True, exist_ok=True)
+            with open(d / m["file"], "wb") as f:
+                f.truncate(m["size"])
+        self.assertTrue((c / "custom_nodes/comfyui_controlnet_aux/ckpts/hr16/yolox-onnx/yolox_l.torchscript.pt").exists())
+        (c / "venv" / "bin" / "python").write_text("#!/bin/bash\nexit 0\n")
+        (c / "venv" / "bin" / "python").chmod(0o755)
+        r = subprocess.run(["bash", str(root / "Install-Video.command"), "--comfy", str(c), "--engine", "2", "--yes"],
+                           stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("Wan 2.2 Animate", r.stdout)
+        self.assertIn("comfyui_controlnet_aux כבר מותקן", r.stdout)
+        self.assertIn("yolox_l.torchscript.pt כבר קיים", r.stdout)
+        self.assertNotIn("מוריד", r.stdout)
+        shutil.rmtree(t)
+
 
 class ComfyWaitTests(unittest.TestCase):
     def test_a_moment_without_answer_does_not_lose_the_render(self):
