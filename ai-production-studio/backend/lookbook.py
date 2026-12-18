@@ -90,6 +90,27 @@ def _char_text(c: Dict[str, Any]) -> Tuple[str, str]:
     return he, en.strip() or he
 
 
+def _outdate(doc: Dict[str, Any], it: Dict[str, Any]) -> None:
+    """The plan for this item changed (a new idea, another shot): its pictures show the old one, so they stop
+    counting (a beach woman as the start frame of a coffee shot). They stay in the project's assets and in
+    old_images; the item is made again. Pictures the user edited or approved are never touched."""
+    old = {im["asset_id"] for im in it.get("images") or []}
+    it["old_images"] = (it.get("old_images") or []) + (it.get("images") or [])
+    it.update({"images": [], "selected": None, "approved": False, "approved_auto": False})
+    if it["kind"] == "frame":
+        shot = next((s for s in doc.get("shots", []) if s["id"] == it.get("ref")), None)
+        if shot and not shot.get("locked") and shot.get("start_frame") in old:
+            shot["start_frame"] = None
+    elif it["kind"] == "character":
+        # frames made from this character's old picture are outdated too
+        for f in doc.get("lookbook", []):
+            if f is not it and f["kind"] == "frame" and not f.get("edited") and \
+                    (not f.get("approved") or f.get("approved_auto")) and \
+                    any(r.get("asset_id") in old for im in f.get("images") or []
+                        for r in (im.get("settings") or {}).get("refs") or []):
+                _outdate(doc, f)
+
+
 def sync(doc: Dict[str, Any]) -> List[Dict[str, Any]]:
     """Builds/refreshes the lookbook from the plan without losing pictures or user edits."""
     items: List[Dict[str, Any]] = doc.setdefault("lookbook", [])
@@ -102,7 +123,9 @@ def sync(doc: Dict[str, Any]) -> List[Dict[str, Any]]:
             it = _new_item(kind, name, he, en, ref=ref, shots=shots, source=source)
             items.append(it)
             by_ref[(kind, ref)] = it
-        elif not it.get("edited") and not it.get("approved"):
+        elif not it.get("edited") and (not it.get("approved") or it.get("approved_auto")):
+            if it.get("images") and (it.get("description"), it.get("prompt_en")) != (he, en):
+                _outdate(doc, it)
             it.update({"name": name, "description": he, "prompt_en": en, "source": source})
         it["shots"] = [s for s in shots if s in shot_ids]
 

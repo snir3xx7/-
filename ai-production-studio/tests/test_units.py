@@ -1233,5 +1233,55 @@ class StaleShots(unittest.TestCase):
         self.assertEqual([x["kind"] for x in editor.stale_report(d)["s1"]], ["prompt"])
 
 
+class OutdatedLookPictures(unittest.TestCase):
+    """A shot's plan changes (a new idea): its old picture must not stay its start frame (a beach woman in a coffee clip)."""
+
+    def doc(self, approved=False, auto=True, edited=False):
+        img = {"asset_id": "a_beach", "settings": {"refs": [{"asset_id": "a_woman"}]}}
+        return {"characters": [{"id": "c1", "name": "ספל", "look": "ספל קפה חם", "look_en": "a warm coffee cup"}],
+                "scenes": [],
+                "shots": [{"id": "S01", "action": "ספל קפה על שולחן", "frame_size": "WS", "angle": "eye", "camera_move": "push",
+                           "start_frame": "a_beach" if approved else None, "character_ids": ["c1"]}],
+                "lookbook": [{"id": "L1", "kind": "frame", "ref": "S01", "name": "S01", "description": "אישה על חוף · WS · eye · track",
+                              "prompt_en": "", "images": [img], "selected": "a_beach", "approved": approved,
+                              "approved_auto": approved and auto, "edited": edited, "shots": ["S01"]}]}
+
+    def test_changed_plan_drops_the_old_picture(self):
+        d = self.doc()
+        lookbook.sync(d)
+        it = next(i for i in d["lookbook"] if i["id"] == "L1")
+        self.assertEqual((it["images"], it["selected"], it["approved"]), ([], None, False))
+        self.assertEqual(it["old_images"][0]["asset_id"], "a_beach")     # kept, not deleted
+        self.assertIn("ספל קפה", it["description"])
+
+    def test_auto_approved_frame_is_unlinked_from_its_shot(self):
+        d = self.doc(approved=True)
+        lookbook.sync(d)
+        self.assertIsNone(d["shots"][0]["start_frame"])
+
+    def test_user_choices_stay(self):
+        for kw in ({"approved": True, "auto": False}, {"edited": True}):
+            d = self.doc(**kw)
+            lookbook.sync(d)
+            it = next(i for i in d["lookbook"] if i["id"] == "L1")
+            self.assertEqual(it["selected"], "a_beach", kw)
+
+    def test_same_plan_keeps_the_picture(self):
+        d = self.doc()
+        d["lookbook"][0]["description"] = "ספל קפה על שולחן · WS · eye · push"
+        lookbook.sync(d)
+        self.assertEqual(d["lookbook"][-1]["selected"], "a_beach")
+
+    def test_new_character_picture_outdates_frames_made_from_it(self):
+        d = self.doc()
+        d["lookbook"][0]["description"] = "ספל קפה על שולחן · WS · eye · push"
+        d["lookbook"].insert(0, {"id": "Lc", "kind": "character", "ref": "c1", "name": "ספל", "description": "אישה",
+                                 "prompt_en": "a woman", "images": [{"asset_id": "a_woman"}], "selected": "a_woman",
+                                 "approved": True, "approved_auto": True, "edited": False})
+        lookbook.sync(d)
+        fr = next(i for i in d["lookbook"] if i["id"] == "L1")
+        self.assertIsNone(fr["selected"])
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
