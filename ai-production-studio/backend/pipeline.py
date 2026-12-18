@@ -345,7 +345,7 @@ def h_render_take(job, ctx):
         prompt = _lo.add_triggers(prompt, lora_ent)
         h3_adapter.generate(prompt, out, seed=seed, width=spec["width"], height=spec["height"], duration=take_dur,
                             image=image, log=ctx.log, cancel=ctx.cancelled, job_id=job["id"], loras=lora_ent,
-                            refs=[r[1] for r in refs] or None, ref_roles=[r[2] for r in refs])
+                            refs=[r[1] for r in refs] or None, ref_roles=[r[2] for r in refs], report=settings)
         files = [out]
         origin = "h3"
         settings.update({"seed": seed, "model": "MiniMax H3" + (" ref2va" if refs else "") + (" Turbo" if h3_adapter.turbo_ready()
@@ -493,6 +493,19 @@ def h_qc(job, ctx):
                 f"הבדיקה החזותית ארכה יותר מ־{QC_VISION_TIMEOUT // 60} דקות ולכן דולגה — כדאי להציץ בטייק בעצמך"
                 if slow else f"בדיקה חזותית נכשלה ולכן לא בוצעה: {e}")
             ctx.log(vis_note)
+    identity = None
+    if shot.get("source") == "photo" and asset["type"] == "video" and take.get("origin") != "demo":
+        # one photo -> video: how much the person in the take looks like the uploaded photo (shown, not a verdict)
+        from . import lookbook
+        src = next((a for a in doc["assets"] if a["id"] == (doc.get("photo_video") or {}).get("asset_id")), None)
+        if src:
+            fp = projects.assets_dir(pid, "analysis") / f"id_{take['id']}.jpg"
+            try:
+                media.frame_at(path, (tech["meta"]["duration"] or 1) * 0.5, fp, 768)
+                identity = lookbook.identity_check(pid, fp, [{"role": "character", "name": "the person in the photo",
+                                                              "asset": src, "item_id": src["id"]}], ctx.log)
+            except Exception as e:  # noqa: BLE001
+                identity = {"checked": False, "why": f"בדיקת הדמיון נכשלה: {str(e)[:160]}"}
     if tech["status"] == "fail":
         verdict = "rejected"
     elif tech["status"] == "warn" or vis_status == "needs_review":
@@ -501,6 +514,7 @@ def h_qc(job, ctx):
         verdict = "pass"
     qc = {"technical": tech, "visual": {"status": vis_status, "note": vis_note}, "verdict": verdict,
           "checked": db.now(),
+          **({"identity": identity} if identity else {}),
           "verdict_he": {"pass": "עבר", "needs_review": "דורש בדיקה אנושית", "rejected": "נפסל"}[verdict]}
     if take.get("origin") == "demo":
         qc["note_he"] = "טייק דמו: הבדיקה הטכנית אמיתית, אך התוכן סינתטי ואינו מייצג מודל."

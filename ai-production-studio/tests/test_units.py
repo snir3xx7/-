@@ -1070,9 +1070,14 @@ class H3Engine(unittest.TestCase):
                         "-frames:v", "1", str(frame)], check=True)
         out = self.t / "take.mp4"
         lines = []
+        sent = {}
         h3_adapter.generate("a cat walks at night", out, seed=7, width=1920, height=1080, duration=3.0, image=frame,
                             log=lines.append, cancel=lambda: False, job_id="j1",
-                            loras=[{"path": "/abs/style.safetensors", "name": "סגנון", "strength": 0.8}])
+                            loras=[{"path": "/abs/style.safetensors", "name": "סגנון", "strength": 0.8}],
+                            report=sent)
+        # the take records the size H3 really got, not only the delivery size
+        self.assertEqual((sent["sent_width"], sent["sent_height"]), h3_adapter.render_size(1920, 1080, 960 * 544))
+        self.assertEqual(sent["sent_frames"], h3_adapter.frames_for(3.0))
         argv = (self.t / "argv.txt").read_text()
         self.assertIn("--host 127.0.0.1", argv)
         self.assertIn("--no-plugins", argv)

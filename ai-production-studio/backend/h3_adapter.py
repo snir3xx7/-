@@ -485,8 +485,9 @@ def request_body(prompt: str, *, seed: Optional[int], width: int, height: int, d
 def generate(prompt: str, out: Path, *, seed: Optional[int], width: int, height: int, duration: float,
              image: Optional[Path], log: Callable[[str], None], cancel: Callable[[], bool], job_id: str,
              loras: Optional[List[Dict[str, Any]]] = None, refs: Optional[List[Path]] = None,
-             ref_roles: Optional[List[str]] = None) -> Path:
-    """refs: approved reference pictures (characters, place). Used only without a first frame and only when the
+             ref_roles: Optional[List[str]] = None, report: Optional[Dict[str, Any]] = None) -> Path:
+    """report: filled with what was actually sent (size, frames, steps), for the take's settings.
+    refs: approved reference pictures (characters, place). Used only without a first frame and only when the
     reference pack is pulled; then that pack draws the same faces and clothes from them."""
     t = test_connection()
     if not t["ok"]:
@@ -517,6 +518,9 @@ def generate(prompt: str, out: Path, *, seed: Optional[int], width: int, height:
         security.audit("agent:video_operator", "h3.render", base_url(),
                        {**{k: v for k, v in body.items() if k not in ("first_frame_image", "ref_images", "prompt")},
                         "ref_images": len(body.get("ref_images") or [])})
+        if report is not None:
+            report.update({"sent_width": body["width"], "sent_height": body["height"],
+                           "sent_frames": body["num_frames"], "steps": body["steps"], "turbo": bool(body["turbo"])})
         res = _call(body, float(s.get("timeout_s") or 5400), cancel, log)
         _mux(res, out, tmp, job_id, log)
     return out

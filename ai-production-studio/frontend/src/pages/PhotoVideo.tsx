@@ -15,12 +15,19 @@ const side = (b: number[]) => {
   return c < 0.38 ? "משמאל" : c > 0.62 ? "מימין" : "באמצע";
 };
 
+const ENGINES = [
+  { id: "", label: "אוטומטי", hint: "האולפן בוחר מנוע שמחובר (קודם Wan ב־ComfyUI, אחר כך H3 או LTX)." },
+  { id: "ltx", label: "⚡ מהיר (LTX)", hint: "טיוטה מהירה: במדידות על המק בערך 6 דקות לשוט." },
+  { id: "comfyui", label: "🎞 איכותי (Wan)", hint: "Wan 2.2 דרך ComfyUI: במדידות על המק בערך 17 דקות לשוט." },
+];
+
 export default function PhotoVideo({ onChanged }: { onChanged: () => void }) {
   const [pid, setPid] = useState<string>(() => localStorage.getItem(KEY) || "");
   const [chk, setChk] = useState<any>(null);
   const [st, setSt] = useState<any>(null);
   const [person, setPerson] = useState<number | null>(null);
   const [prompt, setPrompt] = useState("");
+  const [engine, setEngine] = useState("");   // "" = the studio picks; "ltx" = fast; "comfyui" = Wan, slower
   const [busy, setBusy] = useState("");
   const fileIn = useRef<HTMLInputElement>(null);
 
@@ -68,6 +75,7 @@ export default function PhotoVideo({ onChanged }: { onChanged: () => void }) {
     try {
       const r = await run(api.post(`/api/projects/${pid}/photo-video`, {
         asset_id: chk.asset_id, person: chk.need_pick ? person : null, prompt,
+        engine: engine || null,
       }));
       if (r) { setSt(r); toast("התחלנו. אפשר לסגור את הדפדפן: ההפקה ממשיכה לבד"); onChanged(); }
     } finally {
@@ -82,7 +90,7 @@ export default function PhotoVideo({ onChanged }: { onChanged: () => void }) {
 
   const reset = () => {
     localStorage.removeItem(KEY);
-    setPid(""); setChk(null); setSt(null); setPerson(null); setPrompt("");
+    setPid(""); setChk(null); setSt(null); setPerson(null); setPrompt(""); setEngine("");
   };
 
   const started = !!(st && st.shots && st.shots.length);
@@ -122,6 +130,16 @@ export default function PhotoVideo({ onChanged }: { onChanged: () => void }) {
           <label className="step-lb">מה יקרה בסרטון? (לא חובה)</label>
           <textarea className="hero-input" style={{ minHeight: 60 }} value={prompt} onChange={(e) => setPrompt(e.target.value)}
             placeholder="למשל: מחייכת למצלמה ברוח קלה" disabled={!!busy} aria-label="תיאור לסרטון" />
+          <label className="step-lb">מהירות</label>
+          <div className="row pv-engine" role="radiogroup" aria-label="מהירות">
+            {ENGINES.map((e) => (
+              <button key={e.id} role="radio" aria-checked={engine === e.id} className={`small ${engine === e.id ? "" : "ghost"}`}
+                onClick={() => setEngine(e.id)} disabled={!!busy} title={e.hint}>
+                {engine === e.id ? "✓ " : ""}{e.label}
+              </button>
+            ))}
+          </div>
+          <div className="hint">{ENGINES.find((e) => e.id === engine)?.hint}</div>
           <div className="row" style={{ justifyContent: "center" }}>
             <button onClick={start} disabled={!!busy || (chk.need_pick && person === null)}>
               {busy ? <><span className="spinner" /> {busy}</> : "🎬 צור סרטון"}
@@ -154,6 +172,11 @@ export default function PhotoVideo({ onChanged }: { onChanged: () => void }) {
                   <img src={fileUrl(pid, s.frame)} alt={`תמונת פתיחה ${s.id}`} />
                 ) : null}
                 {s.attempts > 0 && <div className="hint">ניסיונות: {s.attempts}</div>}
+                {s.identity && (s.identity.score != null
+                  ? <div className={`hint ${s.identity.score < 6 ? "warn" : ""}`} title={s.identity.differences || ""}>
+                      דמיון לתמונה: {s.identity.score}/10{s.identity.score < 6 ? " · כדאי ליצור שוב או להחליף תמונה" : ""}
+                    </div>
+                  : <div className="hint">דמיון לתמונה לא נבדק: {s.identity.why}</div>)}
                 {s.error && s.status === "failed" && <div className="hint warn">{s.error}</div>}
                 {!st.active && (s.status === "failed" || s.status === "done") && (
                   <button className="small ghost" onClick={() => redo(s.id)}>↻ צור את השוט הזה מחדש</button>

@@ -377,6 +377,16 @@ def redo_shot(pid: str, sid: str) -> Dict[str, Any]:
     return status(pid)
 
 
+def _likeness(take: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+    idn = ((take or {}).get("qc") or {}).get("identity")
+    if not idn:
+        return None
+    if idn.get("checked"):
+        p = (idn.get("per") or [{}])[0]
+        return {"score": idn.get("min"), "differences": p.get("differences_he") or ""}
+    return {"score": None, "why": idn.get("why") or ""}
+
+
 def status(pid: str) -> Dict[str, Any]:
     """What the one-photo screen shows: each stage and each shot from the real queue and project."""
     from . import editor, jobs, pipeline
@@ -407,7 +417,9 @@ def status(pid: str) -> Dict[str, Any]:
                       "take": ta and ta["path"], "take_id": take and take["id"],
                       "attempts": sum(max(1, int(j.get("attempts") or 1)) for j in js),
                       "error": last and last["status"] == "failed" and (last.get("error") or "")[:300] or "",
-                      "job_id": last and last["id"]})
+                      "job_id": last and last["id"],
+                      # likeness of the person in the take to the uploaded photo (0-10, local vision model)
+                      "identity": _likeness(take)})
     film = prod.get("delivery") if prod.get("stage") == "delivered" else None
     return {"asset_id": pv.get("asset_id"), "check": pv.get("check"), "note": pv.get("note") or "",
             "engine": prod.get("engine_label") or prod.get("engine"), "stage": prod.get("stage"),

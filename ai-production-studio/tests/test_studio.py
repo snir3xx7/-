@@ -615,6 +615,79 @@ class StudioTests(unittest.TestCase):
         note("Wan 2.2 Animate: approved frame = character, shot motion video = movement; motion clip prepared at the "
              "take's fps/size/frames; refused without a motion video; source limited to project files", True, "MOCK ComfyUI")
 
+    def test_32_one_photo_refresh_and_restart_mid_render(self):
+        """One photo -> video through the (MOCK) ComfyUI with the built-in Wan I2V workflow, chosen automatically:
+        a page refresh in the middle shows the same state, a studio restart in the middle re-attaches to the
+        render (each shot is sent once, one take each) and the vertical film still comes out."""
+        c = self.c
+        mock = Client(COMFY_PORT, "")
+        c.post("/api/workflows/builtin/wan22_i2v_a14b", {})
+        tmp = Path(tempfile.mkdtemp())
+        pic = tmp / "one.png"
+        subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc2=s=832x1216", "-frames:v", "1", str(pic)],
+                       check=True)
+        mock.post("/mock/config", {"delay": 5, "fail_next": 0, "scale": 1.0})
+        sub0 = mock.get("/mock/state")["submitted"]
+        c.patch("/api/settings", {"llm": {"enabled": True, "base_url": f"http://127.0.0.1:{LLM_PORT}/v1",
+                                          "model": "mock-model", "vision": True}})
+        self.addCleanup(lambda: StudioTests.c.patch("/api/settings", {"llm": {"enabled": False, "vision": False}}))
+        id0 = Client(LLM_PORT, "").get("/mock/state")["identity_calls"]
+        pid = c.post("/api/projects", {"name": "תמונה לסרטון — רענון"})["id"]
+        aid = c.upload(pid, str(pic), "auto")["asset_id"]
+        c.post(f"/api/projects/{pid}/photo-video/check", {"asset_id": aid})
+        st = c.post(f"/api/projects/{pid}/photo-video", {"asset_id": aid, "person": 0})
+        self.assertEqual(c.get(f"/api/projects/{pid}")["photo_video"]["engine"], "comfyui", st)
+
+        def running():
+            approve_pending(c, pid)
+            s = c.get(f"/api/projects/{pid}/photo-video")
+            j = next((x for x in c.get(f"/api/jobs?project_id={pid}")["jobs"]
+                      if x["type"] == "render_take" and x["status"] == "running" and x.get("external_id")), None)
+            return j and s
+        wait_until(running, 90, what="a shot rendering in ComfyUI")
+        mid_job = next(x for x in c.get(f"/api/jobs?project_id={pid}")["jobs"]
+                       if x["type"] == "render_take" and x["status"] == "running" and x.get("external_id"))
+        # the page is refreshed: the same state comes back from the server, not from the page
+        a, b = c.get(f"/api/projects/{pid}/photo-video"), c.get(f"/api/projects/{pid}/photo-video")
+        self.assertEqual([(s["id"], s["status"]) for s in a["shots"]], [(s["id"], s["status"]) for s in b["shots"]])
+        self.assertIn("running", [s["status"] for s in a["shots"]])
+        self.assertTrue(a["active"])
+        # the studio is restarted in the middle of the render
+        Server.kill(hard=True)
+        StudioTests.c = c = Server.start()
+        after = c.get(f"/api/projects/{pid}/photo-video")
+        self.assertNotIn("failed", [s["status"] for s in after["shots"]], after)
+
+        def delivered():
+            approve_pending(c, pid)
+            s = c.get(f"/api/projects/{pid}/photo-video")
+            return s if s["stage"] == "delivered" else None
+        st = wait_until(delivered, 300, 1.0, "film delivered after the restart")
+        self.assertIn("WanImageToVideo", {n["class_type"] for n in mock.get("/mock/state")["last"].values()})
+        jl = [j for j in c.get(f"/api/jobs?project_id={pid}")["jobs"] if j["type"] == "render_take"]
+        # the job that was rendering during the restart kept its ComfyUI prompt and was not sent again;
+        # every render job was sent once (the mock vision QC asks for review, so the auto mode may try again:
+        # each try is its own job and its own take, never a duplicate of another)
+        same = next(j for j in jl if j["id"] == mid_job["id"])
+        self.assertEqual(same["external_id"], mid_job["external_id"])
+        self.assertIn("לא נשלחה שוב", same["log"])
+        self.assertEqual(mock.get("/mock/state")["submitted"] - sub0, len(jl), "each render job sent once")
+        self.assertEqual(len({j["external_id"] for j in jl}), len(jl))
+        self.assertEqual({j["params"]["shot_id"] for j in jl}, {"S01", "S02"})
+        doc = c.get(f"/api/projects/{pid}")
+        self.assertEqual(sorted(t["job_id"] for t in doc["takes"]), sorted(j["id"] for j in jl))
+        self.assertEqual([s["status"] for s in st["shots"]], ["done", "done"])
+        # each take was compared with the uploaded photo (local vision model; the mock answers 9/10)
+        self.assertEqual([s["identity"]["score"] for s in st["shots"]], [9, 9], st["shots"])
+        self.assertGreaterEqual(Client(LLM_PORT, "").get("/mock/state")["identity_calls"] - id0, 2)
+        m = json.loads(subprocess.run(["ffprobe", "-v", "error", "-show_entries", "stream=width,height", "-of", "json",
+                                       str(DATA / st["film"]["path"])], capture_output=True, text=True, check=True).stdout)
+        self.assertGreater(m["streams"][0]["height"], m["streams"][0]["width"])
+        note("one photo -> video through MOCK ComfyUI (Wan I2V chosen automatically): refresh mid-render shows the "
+             "same state, studio restart mid-render re-attaches, each shot sent once, one take each, likeness to the photo "
+             "scored per take, vertical film",
+             True, "MOCK — not verified against a real ComfyUI")
+
     def test_28_comfy_cancel_restart_and_double_click(self):
         """The ComfyUI connection under the failures seen in real use (MOCK ComfyUI): a cancel never stops
         another app's render, a prompt lost in a ComfyUI restart is sent again to the same shot, a second click
