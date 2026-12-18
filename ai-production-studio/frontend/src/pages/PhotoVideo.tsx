@@ -89,6 +89,11 @@ export default function PhotoVideo({ onChanged }: { onChanged: () => void }) {
     if (r) { setSt(r); toast(`${sid} נוצר מחדש. השוט השני נשאר כמו שהוא`); }
   };
 
+  const keep = async (sid: string) => {
+    const r = await run(api.post(`/api/projects/${pid}/photo-video/keep/${sid}`, {}));
+    if (r) { setSt(r); toast(`${sid} נשאר כמו שהוא`); }
+  };
+
   const reset = () => {
     localStorage.removeItem(KEY);
     setPid(""); setChk(null); setSt(null); setPerson(null); setPrompt(""); setEngine("");
@@ -186,6 +191,26 @@ export default function PhotoVideo({ onChanged }: { onChanged: () => void }) {
             ))}
           </div>
           <BehindScenes st={st} pid={pid} />
+          {st.film && !st.active && st.shots.some((s: any) => s.issue) && (
+            <div className="pv-issues" role="alert">
+              <b>🕵️ הסוכן מצא משהו שכדאי לבדוק</b>
+              {st.shots.filter((s: any) => s.issue).map((s: any) => (
+                <div key={s.id} className="pv-issue" data-issue={s.id}>
+                  <div>
+                    <b>{s.id} · {s.title}:</b>{" "}
+                    {s.issue.kind === "likeness" ? "הדמות פחות דומה לתמונה" : s.issue.kind === "auto"
+                      ? "אף ניסיון לא עבר נקי, נבחר הטוב מביניהם" : "הערה קטנה של בודק האיכות"}
+                    {s.issue.note && <div className="hint">{s.issue.note}</div>}
+                  </div>
+                  <div className="row" style={{ gap: 6 }}>
+                    <button className="small" onClick={() => redo(s.id)}>↻ צור רק את השוט הזה מחדש</button>
+                    <button className="small ghost" onClick={() => keep(s.id)}>✓ השאר כמו שהוא</button>
+                  </div>
+                </div>
+              ))}
+              <div className="hint">יצירה מחדש מציירת רק את השוט הזה ומרכיבה את הסרטון שוב. הטייק הקודם והסרטון הקודם נשמרים.</div>
+            </div>
+          )}
           {st.film ? (
             <div className="pv-film">
               <label className="step-lb">🎉 הסרטון מוכן</label>

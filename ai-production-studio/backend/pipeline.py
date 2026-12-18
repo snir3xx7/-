@@ -7,8 +7,10 @@ review/approval as needed → mix, render and file verification → delivery.
 next needed step, so the flow continues after a restart without repeating
 finished work.
 """
+import ast
 import math
 import os
+import re
 import shutil
 import tempfile
 import threading
@@ -429,6 +431,29 @@ def _footage_take(pid, shot, tid, ctx):
 QC_VISION_TIMEOUT = 240
 
 
+PHOTO_MIN_LIKENESS = 6    # one photo -> video: below this (0-10) the take is drawn again
+PHOTO_MAX_TRIES = 2       # one photo -> video: the first try and at most one more
+
+
+def _vis_short(note: str) -> str:
+    """The vision check's answer in a few words (its artifacts and notes), not the raw JSON."""
+    m = re.search(r"\{.*\}", note or "", re.S)
+    if not m:
+        return (note or "")[:160]
+    try:
+        ans = ast.literal_eval(m.group(0))
+    except Exception:  # noqa: BLE001
+        return (note or "")[:160]
+    if not isinstance(ans, dict):
+        return str(ans)[:160]
+    bits = [str(x) for x in ans.get("artifacts") or []] + ([str(ans["notes"])] if ans.get("notes") else [])
+    if ans.get("action_ok") is False and not bits:
+        bits.append("הפעולה לא כמו שתוכנן")
+    if ans.get("character_match") is False and not bits:
+        bits.append("הדמות לא נראית אותו דבר בכל הפריימים")
+    return "; ".join(bits)[:200] or "בודק האיכות לא אישר את הטייק במלואו, בלי פירוט"
+
+
 @jobs.handler("qc_take")
 def h_qc(job, ctx):
     pid = job["project_id"]
@@ -507,8 +532,20 @@ def h_qc(job, ctx):
                                                               "asset": src, "item_id": src["id"]}], ctx.log)
             except Exception as e:  # noqa: BLE001
                 identity = {"checked": False, "why": f"בדיקת הדמיון נכשלה: {str(e)[:160]}"}
+    flag = None
     if tech["status"] == "fail":
         verdict = "rejected"
+    elif shot.get("source") == "photo" and take.get("origin") != "demo":
+        # one photo -> video: only a broken file or a person who does not look like the photo is drawn again.
+        # A small remark of the vision check keeps the take and is shown at the end, with "redo only this shot".
+        low = bool(identity and identity.get("checked") and identity.get("min") is not None
+                   and float(identity["min"]) < PHOTO_MIN_LIKENESS)
+        verdict = "needs_review" if low else "pass"
+        if low:
+            flag = {"kind": "likeness", "note": f"הדמיון לתמונה נמוך ({identity['min']}/10)"}
+        elif tech["status"] == "warn" or vis_status == "needs_review":
+            flag = {"kind": "minor", "note": "; ".join(_doubt_list({"qc": {"technical": tech, "visual": {
+                "status": vis_status, "note": _vis_short(vis_note)}}})[:3])}
     elif tech["status"] == "warn" or vis_status == "needs_review":
         verdict = "needs_review"
     else:
@@ -516,6 +553,7 @@ def h_qc(job, ctx):
     qc = {"technical": tech, "visual": {"status": vis_status, "note": vis_note}, "verdict": verdict,
           "checked": db.now(),
           **({"identity": identity} if identity else {}),
+          **({"flag": flag} if flag else {}),
           "verdict_he": {"pass": "עבר", "needs_review": "דורש בדיקה אנושית", "rejected": "נפסל"}[verdict]}
     if take.get("origin") == "demo":
         qc["note_he"] = "טייק דמו: הבדיקה הטכנית אמיתית, אך התוכן סינתטי ואינו מייצג מודל."
@@ -1249,6 +1287,8 @@ def _advance(pid: str) -> None:
     max_att = int(config.load_settings()["queue"]["max_attempts"])
     if (prod.get("options") or {}).get("quick"):
         max_att = min(max_att, 2)   # quick mode: one retake at most, then the best take is kept
+    if (prod.get("options") or {}).get("photo"):
+        max_att = min(max_att, PHOTO_MAX_TRIES)   # one photo -> video: one retake at most
 
     def goto(new_stage, label):
         def mut(d):
@@ -1472,7 +1512,8 @@ def _advance(pid: str) -> None:
             tries = sum(max(1, int(j.get("attempts") or 1)) for j in js if not j["params"].get("ab")) - int((prod.get("retry_base") or {}).get(s["id"], 0))
             if needs_review and auto_on and tries >= max_att:
                 # full automation: no one to ask — take the best doubtful take and say so in the delivery report
-                best = min(needs_review, key=_doubts)
+                best = (max(needs_review, key=_likeness_of) if s.get("source") == "photo"
+                        else min(needs_review, key=_doubts))
                 _auto_accept(pid, s["id"], best, max_att)
                 continue  # the shot is usable now; nothing else will wake the production up, so don't wait
             if needs_review and not auto_on:
@@ -1732,6 +1773,11 @@ def _doubt_list(t: Dict[str, Any]) -> List[str]:
     if (qc.get("visual") or {}).get("status") == "needs_review":
         out.append("בדיקה חזותית: " + str((qc.get("visual") or {}).get("note") or "")[:120])
     return out
+
+
+def _likeness_of(t: Dict[str, Any]) -> float:
+    idn = (t.get("qc") or {}).get("identity") or {}
+    return float(idn.get("min") or 0) if idn.get("checked") else 0.0
 
 
 def _doubts(t: Dict[str, Any]) -> int:

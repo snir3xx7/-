@@ -378,6 +378,35 @@ def redo_shot(pid: str, sid: str) -> Dict[str, Any]:
     return status(pid)
 
 
+def keep_shot(pid: str, sid: str) -> Dict[str, Any]:
+    """The flagged shot stays as it is: the take is marked as kept by the user and the alert goes away."""
+    doc = projects.get(pid)
+    shot = next((s for s in doc.get("shots") or [] if s["id"] == sid), None)
+    if not doc.get("photo_video") or not shot or not shot.get("selected_take"):
+        raise PhotoError("השוט לא נמצא או שאין לו טייק")
+
+    def mut(d):
+        s = next(x for x in d["shots"] if x["id"] == sid)
+        t = next(x for x in d["takes"] if x["id"] == s["selected_take"])
+        t["flag_kept"] = db.now()
+    projects.mutate(pid, mut, f"תמונה לסרטון: {sid} נשאר כמו שהוא", "user")
+    security.audit("user", "photo_video.keep", pid, {"shot": sid})
+    return status(pid)
+
+
+def _issue(take: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+    """What the checks found in the chosen take of a shot, unless the user already chose to keep it."""
+    if not take or take.get("flag_kept"):
+        return None
+    qc = take.get("qc") or {}
+    f = qc.get("flag")
+    if f:
+        return {"kind": f.get("kind"), "note": f.get("note") or ""}
+    if take.get("auto_accepted"):
+        return {"kind": "auto", "note": take.get("auto_note") or ""}
+    return None
+
+
 def _likeness(take: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
     idn = ((take or {}).get("qc") or {}).get("identity")
     if not idn:
@@ -461,7 +490,9 @@ def status(pid: str) -> Dict[str, Any]:
                       "error": last and last["status"] == "failed" and (last.get("error") or "")[:300] or "",
                       "job_id": last and last["id"],
                       # likeness of the person in the take to the uploaded photo (0-10, local vision model)
-                      "identity": _likeness(take)})
+                      "identity": _likeness(take),
+                      # a problem the checks found in the chosen take: shown at the end with redo / keep
+                      "issue": _issue(take) if take and st == "done" else None})
     film = prod.get("delivery") if prod.get("stage") == "delivered" else None
     return {"live": _live(pid, doc, sj, prod), "asset_id": pv.get("asset_id"), "check": pv.get("check"), "note": pv.get("note") or "",
             "engine": prod.get("engine_label") or prod.get("engine"), "stage": prod.get("stage"),

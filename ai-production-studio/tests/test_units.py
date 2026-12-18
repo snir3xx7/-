@@ -322,6 +322,14 @@ class Units(unittest.TestCase):
             srv.server_close()
             config.DATA_DIR, config.SETTINGS_PATH = old
 
+    def test_vision_remark_is_short_not_raw(self):
+        from backend import pipeline
+        n = "מודל חזותי (3 פריימים מדוגמים): {'action_ok': False, 'character_match': True, 'artifacts': ['hand blur'], 'notes': 'head tilt'}"
+        self.assertEqual(pipeline._vis_short(n), "hand blur; head tilt")
+        self.assertEqual(pipeline._vis_short("x: {'action_ok': False, 'artifacts': []}"), "הפעולה לא כמו שתוכנן")
+        self.assertNotIn("{", pipeline._vis_short("x: {'text': 'MOCK'}"))
+        self.assertEqual(pipeline._vis_short("plain"), "plain")
+
     def test_ltx_progress_reads_stages_steps_and_time_left(self):
         from backend import ltx_adapter
         p = ltx_adapter.Progress()

@@ -1458,6 +1458,15 @@ def photo_video_redo(pid: str, sid: str):
         err(409, str(e))
 
 
+@app.post("/api/projects/{pid}/photo-video/keep/{sid}")
+def photo_video_keep(pid: str, sid: str):
+    """Keep a shot the checks flagged as it is (the alert goes away; nothing is rendered or deleted)."""
+    try:
+        return photo_video.keep_shot(pid, sid)
+    except photo_video.PhotoError as e:
+        err(409, str(e))
+
+
 @app.get("/api/music/engine")
 def music_engine():
     """Is ACE-Step ready in MLX-Serve? (the server the H3 engine uses)"""

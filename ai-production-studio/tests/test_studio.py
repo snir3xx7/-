@@ -697,10 +697,73 @@ class StudioTests(unittest.TestCase):
         m = json.loads(subprocess.run(["ffprobe", "-v", "error", "-show_entries", "stream=width,height", "-of", "json",
                                        str(DATA / st["film"]["path"])], capture_output=True, text=True, check=True).stdout)
         self.assertGreater(m["streams"][0]["height"], m["streams"][0]["width"])
+        # the mock vision check always has a remark: for a photo shot that keeps the take (no retake) and is
+        # shown at the end as an alert with "redo only this shot" / "keep it"
+        self.assertEqual(len(jl), 2, "a small remark does not draw the shot again")
+        self.assertEqual([(s["issue"] or {}).get("kind") for s in st["shots"]], ["minor", "minor"], st["shots"])
+        self.assertNotIn("{", st["shots"][0]["issue"]["note"])   # a short remark, not the raw answer
+        film1 = st["film"]["path"]
+        take1 = {s["id"]: s["take_id"] for s in st["shots"]}
+        st = c.post(f"/api/projects/{pid}/photo-video/keep/S01", {})
+        self.assertIsNone(st["shots"][0]["issue"])
+        self.assertEqual(st["shots"][0]["take_id"], take1["S01"])
+        n_sub = mock.get("/mock/state")["submitted"]
+        c.post(f"/api/projects/{pid}/photo-video/redo/S02", {})
+        st = wait_until(delivered, 300, 1.0, "film exported again after redoing S02")
+        self.assertEqual(mock.get("/mock/state")["submitted"] - n_sub, 1, "only S02 was drawn again")
+        self.assertEqual(st["shots"][0]["take_id"], take1["S01"])
+        self.assertNotEqual(st["shots"][1]["take_id"], take1["S02"])
+        doc = c.get(f"/api/projects/{pid}")
+        self.assertIn(take1["S02"], [t["id"] for t in doc["takes"]], "the earlier take is kept")
+        self.assertNotEqual(st["film"]["path"], film1)
+        self.assertTrue((DATA / film1).exists(), "the earlier film is kept")
+        self.assertIsNone(st["shots"][0]["issue"])
+        note("one photo -> video: a small QC remark keeps the take; at the end the alert offers redo-only-this-shot "
+             "or keep; redo draws one shot once, keeps the other shot, the old take and the old film",
+             True, "MOCK ComfyUI + MOCK vision model")
         note("one photo -> video through MOCK ComfyUI (Wan I2V chosen automatically): refresh mid-render shows the "
              "same state, studio restart mid-render re-attaches, each shot sent once, one take each, likeness to the photo "
              "scored per take, vertical film",
              True, "MOCK — not verified against a real ComfyUI")
+
+    def test_32b_one_photo_low_likeness_draws_again_once(self):
+        """A take whose person does not look like the photo (score < 6) is drawn again, at most once per shot;
+        when both tries are weak the closest one is kept and the end alert says so."""
+        c = self.c
+        mock = Client(COMFY_PORT, "")
+        lm = Client(LLM_PORT, "")
+        c.post("/api/workflows/builtin/wan22_i2v_a14b", {})
+        pic = Path(tempfile.mkdtemp()) / "one.png"
+        subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc2=s=832x1216", "-frames:v", "1", str(pic)],
+                       check=True)
+        mock.post("/mock/config", {"delay": 1, "fail_next": 0, "scale": 1.0})
+        c.patch("/api/settings", {"llm": {"enabled": True, "base_url": f"http://127.0.0.1:{LLM_PORT}/v1",
+                                          "model": "mock-model", "vision": True}})
+        self.addCleanup(lambda: StudioTests.c.patch("/api/settings", {"llm": {"enabled": False, "vision": False}}))
+        self.addCleanup(lambda: lm.post("/mock/config", {"identity_scores": []}))
+        lm.post("/mock/config", {"identity_scores": [3, 3, 3, 4]})   # every try weak, then the mock answers 9
+        pid = c.post("/api/projects", {"name": "תמונה לסרטון — דמיון"})["id"]
+        aid = c.upload(pid, str(pic), "auto")["asset_id"]
+        c.post(f"/api/projects/{pid}/photo-video/check", {"asset_id": aid})
+        c.post(f"/api/projects/{pid}/photo-video", {"asset_id": aid, "person": 0})
+
+        def delivered():
+            approve_pending(c, pid)
+            s = c.get(f"/api/projects/{pid}/photo-video")
+            return s if s["stage"] == "delivered" else None
+        st = wait_until(delivered, 300, 1.0, "film delivered with weak likeness")
+        jl = [j for j in c.get(f"/api/jobs?project_id={pid}")["jobs"] if j["type"] == "render_take"]
+        per = {sid: len([j for j in jl if j["params"]["shot_id"] == sid]) for sid in ("S01", "S02")}
+        self.assertEqual(per, {"S01": 2, "S02": 2}, "one retake at most per shot")
+        self.assertEqual([s["issue"]["kind"] for s in st["shots"]], ["likeness", "likeness"], st["shots"])
+        doc = c.get(f"/api/projects/{pid}")
+        # the kept take is the closer of the two tries (4 beats 3 where there was a choice)
+        for s in doc["shots"]:
+            t = next(x for x in doc["takes"] if x["id"] == s["selected_take"])
+            tries = [x for x in doc["takes"] if x["shot_id"] == s["id"]]
+            self.assertEqual(t["qc"]["identity"]["min"], max(x["qc"]["identity"]["min"] for x in tries))
+        note("one photo -> video: a person who does not look like the photo is drawn again at most once, the closest "
+             "try is kept and flagged at the end", True, "MOCK ComfyUI + MOCK vision model")
 
     def test_28_comfy_cancel_restart_and_double_click(self):
         """The ComfyUI connection under the failures seen in real use (MOCK ComfyUI): a cancel never stops
