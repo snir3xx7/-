@@ -9,7 +9,7 @@ say() { printf '%s\n' "$*"; }
 pause() { read -r -p "Enter לסגירה" _; }
 HF="https://huggingface.co"
 
-# ---------------------------------------------------------------- the two options (same list as backend/builtin_wf.py)
+# ---------------------------------------------------------------- the options (same list as backend/builtin_wf.py)
 # folder|file|size in bytes|url
 OPT1_NAME="Qwen-Image-Edit 2511 — רישיון Apache 2.0, מותר מסחרי, עד 3 תמונות רפרנס"
 OPT1=(
@@ -23,6 +23,12 @@ OPT2=(
 "diffusion_models|qwen_image_2.1_turbo_bf16.safetensors|14230280616|$HF/Comfy-Org/Qwen-Image-2.1/resolve/main/diffusion_models/qwen_image_2.1_turbo_bf16.safetensors"
 "text_encoders|qwen3vl_8b_bf16.safetensors|17534334616|$HF/Comfy-Org/Qwen-Image-2.1/resolve/main/text_encoders/qwen3vl_8b_bf16.safetensors"
 "vae|qwen_image_2.1_vae_bf16.safetensors|675509688|$HF/Comfy-Org/Qwen-Image-2.1/resolve/main/vae/qwen_image_2.1_vae_bf16.safetensors"
+)
+OPT3_NAME="Z-Image Turbo — תמונה מטקסט, מהיר וריאליסטי, רישיון Apache 2.0 (בלי תמונות רפרנס)"
+OPT3=(
+"diffusion_models|z_image_turbo_bf16.safetensors|12309866400|$HF/Comfy-Org/Z-Image-Turbo/resolve/main/split_files/diffusion_models/z_image_turbo_bf16.safetensors"
+"text_encoders|qwen_3_4b.safetensors|8044982048|$HF/Comfy-Org/Z-Image-Turbo/resolve/main/split_files/text_encoders/qwen_3_4b.safetensors"
+"vae|ae.safetensors|335304388|$HF/Comfy-Org/Z-Image-Turbo/resolve/main/split_files/vae/ae.safetensors"
 )
 GGUF_REPO="https://github.com/city96/ComfyUI-GGUF"
 GGUF_COMMIT="6ea2651e7df66d7585f6ffee804b20e92fb38b8a"
@@ -89,11 +95,13 @@ say ""
 say "איזה מנוע להתקין?"
 say "  1) $OPT1_NAME"
 say "  2) $OPT2_NAME"
+say "  3) $OPT3_NAME"
 say "  (אם הסרטונים מיועדים ללקוח או לפרסום — בחר 1)"
-read -r -p "1 או 2: " pick
+read -r -p "1, 2 או 3: " pick
 case "$pick" in
   1) LIST=("${OPT1[@]}"); NAME="$OPT1_NAME"; NEED_GGUF=1 ;;
   2) LIST=("${OPT2[@]}"); NAME="$OPT2_NAME"; NEED_GGUF=0 ;;
+  3) LIST=("${OPT3[@]}"); NAME="$OPT3_NAME"; NEED_GGUF=0 ;;
   *) say "לא נבחר דבר. לא הותקן דבר."; pause; exit 1 ;;
 esac
 

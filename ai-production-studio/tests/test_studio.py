@@ -1723,7 +1723,8 @@ class StudioTests(unittest.TestCase):
             # the ready-made workflows: listed with license and sizes, added only when asked
             bl = c.get("/api/workflows/builtin")["builtin"]
             keys = {b["key"]: b for b in bl}
-            self.assertEqual(set(keys), {"qwen_edit_2511", "qwen_image_21_turbo", "wan22_i2v_a14b"})
+            self.assertEqual(set(keys), {"qwen_edit_2511", "qwen_image_21_turbo", "zimage_turbo", "wan22_i2v_a14b"})
+            self.assertTrue(keys["zimage_turbo"]["commercial"])
             self.assertTrue(keys["qwen_edit_2511"]["commercial"])
             self.assertFalse(keys["qwen_image_21_turbo"]["commercial"])
             self.assertGreater(keys["qwen_edit_2511"]["total_gb"], 30)

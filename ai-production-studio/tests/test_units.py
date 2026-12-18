@@ -598,7 +598,7 @@ class BuiltinWorkflowTests(unittest.TestCase):
                 self.assertIn(v["field"], api[v["node"]]["inputs"], (key, v))
             one = comfy.apply_mapping(api, b["mapping"], {"prompt": "x", "image": "a.png"}, prune_unset=True)
             loads = [k for k, n in one.items() if n["class_type"] == "LoadImage"]
-            self.assertEqual(loads, [b["mapping"]["image"]["node"]])
+            self.assertEqual(loads, [b["mapping"]["image"]["node"]] if "image" in b["mapping"] else [])
             gone = {b["mapping"][k]["node"] for k in ("image2", "image3", "image4") if k in b["mapping"]}
             for n in one.values():
                 for v in n["inputs"].values():
@@ -606,7 +606,7 @@ class BuiltinWorkflowTests(unittest.TestCase):
             # without prune nothing is removed
             full = comfy.apply_mapping(api, b["mapping"], {"prompt": "x"})
             self.assertEqual(len(full), len(api))
-            self.assertEqual(sum(m["size"] for m in b["models"]) > 30e9, True)
+            self.assertEqual(sum(m["size"] for m in b["models"]) > 10e9, True)   # whole model files, not placeholders
 
     def test_old_copy_takes_the_shipped_graph(self):
         """Wan was added before the update (whole-video decode, 848x480): after it, the same id runs the lighter graph."""
