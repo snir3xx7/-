@@ -399,9 +399,12 @@ async function chat(page, text, expect) {
     const wan = await page.locator('[data-builtin-key="wan22_i2v_a14b"]').getByText("Install-Video.command").count()
       + await page.locator('[data-builtin="video"]').getByText("Install-Video.command").count();
     ok("video engine panel: Wan 2.2 listed with its installer", wan > 0, `${wan}`);
+    await page.locator('[data-builtin-key="wan22_animate"]').waitFor({ timeout: 10000 }).catch(() => {});
+    const anim = await page.locator('[data-builtin-key="wan22_animate"]').getByText("סרטון תנועה").count();
+    ok("video engine panel: Wan 2.2 Animate (motion from a video) listed", anim === 1, `${anim}`);
     await shot("22-look-identical-engine");
-    ok("identical-characters engine: 2 options with license, added on click, honest status without ComfyUI",
-      nOpts === 2 && comm === 1 && nonComm === 1, `${nOpts} options`);
+    ok("image engines: 3 options with license (2 identical-characters + Z-Image), added on click, honest status without ComfyUI",
+      nOpts === 3 && comm === 1 && nonComm === 1, `${nOpts} options`);
     await page.goto(`http://127.0.0.1:${PORT}/#/p/${pid}/board`);
     await page.waitForTimeout(800);
     ok("board cards show the camera diagram", (await page.locator(".shot .cam-diagram").count()) === 5);

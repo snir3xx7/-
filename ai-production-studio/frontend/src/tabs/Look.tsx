@@ -176,7 +176,7 @@ function CharacterEngines({ onAdded, kind = "image" }: { onAdded: () => void; ki
                 <span className={`badge ${b.commercial ? "b-approved" : "b-failed"}`}>{b.commercial ? "מסחרי מותר" : "לא מסחרי"}</span>
               </div>
               <div className="muted" style={{ fontSize: 12 }}>רישיון: {b.license_he}</div>
-              <div className="muted" style={{ fontSize: 12 }}>{kind === "video" ? "מתחיל מהפריים המאושר" : `עד ${b.slots} תמונות רפרנס בכל פריים`} · {b.speed_he} · הורדה של כ־{b.total_gb}GB</div>
+              <div className="muted" style={{ fontSize: 12 }}>{kind === "video" ? (b.key === "wan22_animate" ? "פריים מאושר + סרטון תנועה לשוט (בלוח השוטים)" : "מתחיל מהפריים המאושר") : `עד ${b.slots} תמונות רפרנס בכל פריים`} · {b.speed_he} · הורדה של כ־{b.total_gb}GB</div>
               <details>
                 <summary className="muted" style={{ fontSize: 12 }}>קבצים ({b.models.length}{b.custom_nodes.length ? " + תוסף ComfyUI" : ""})</summary>
                 <ul className="ltr mono" style={{ fontSize: 11 }}>
