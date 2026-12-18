@@ -1009,8 +1009,8 @@ def _look_stage(pid, doc, prod, mode, engine, goto):
         kinds = ("character", "location", "prop") if look["phase"] == 0 else ("frame",)
         want_ids = [i["id"] for i in doc.get("lookbook", []) if i["kind"] in kinds]
         if look["phase"] == 1:
-            up = set((prod.get("upgrade") or {}).get("shots") or [])
-            if up:      # upgrading a draft: a starting frame only for the shots being made again
+            up = set((prod.get("upgrade") or {}).get("shots") or []) or set(prod.get("frames_for") or [])
+            if up:      # upgrading a draft / shots sent back for a frame: a starting frame only for those
                 want_ids = [i["id"] for i in doc.get("lookbook", []) if i["kind"] == "frame" and i.get("ref") in up]
             elif (prod.get("options") or {}).get("draft"):
                 want_ids = []   # the fast draft engine starts from text; frames are made at upgrade, if needed
@@ -1027,7 +1027,7 @@ def _look_stage(pid, doc, prod, mode, engine, goto):
         return _advance(pid)
     # phase 2 done
     note = ""
-    up_shots = set((prod.get("upgrade") or {}).get("shots") or [])
+    up_shots = set((prod.get("upgrade") or {}).get("shots") or []) or set(prod.get("frames_for") or [])
     if auto_ok or up_shots:
         res = {"n": 0}
 
@@ -1038,11 +1038,13 @@ def _look_stage(pid, doc, prod, mode, engine, goto):
                 if up_shots and not auto_ok and it.get("ref") not in up_shots:
                     continue
                 # a shot tied to a real reference picture (a product, a person) keeps that reference
-                if it["kind"] == "frame" and it.get("selected") and not it.get("approved") and shot \
-                        and not shot.get("ref_ids"):
+                # (an approved frame whose shot lost its link, e.g. after a new idea, is linked again)
+                if it["kind"] == "frame" and it.get("selected") and shot and not shot.get("ref_ids") \
+                        and (not it.get("approved") or not shot.get("start_frame")):
                     lookbook.approve(d, it["id"], None, True, auto=True)
                     res["n"] += 1
             d["production"]["look"] = {**look, "phase": 3}
+            d["production"].pop("frames_for", None)
         projects.mutate(pid, m_fr, "לוק: פריימים אושרו אוטומטית כתמונות פתיחה", "producer")
         if res["n"]:
             note = f"; {res['n']} פריימים אושרו אוטומטית כתמונת פתיחה לשוט"
@@ -1093,6 +1095,56 @@ def _shot_jobs(pid: str) -> Dict[str, List[Dict[str, Any]]]:
         if j["type"] == "render_take":
             res.setdefault(j["params"]["shot_id"], []).append(j)
     return res
+
+
+def _missing_frames(doc, prod, engine) -> List[str]:
+    """Shots an image-to-video engine cannot start: no start frame and no reference picture."""
+    if engine != "comfyui":
+        return []
+    wf_row = db.q1("SELECT data FROM workflows WHERE id=?", (prod.get("workflow_id") or doc.get("workflow_id"),))
+    if not ((db.jload(wf_row["data"], {}) if wf_row else {}).get("video") or {}).get("needs_image"):
+        return []
+    have = {a["id"] for a in doc.get("assets") or [] if a["type"] == "image"}
+    return [s["id"] for s in doc["shots"] if not _usable(doc, s) and not s.get("reuse_of") and not s.get("ref_ids")
+            and s.get("start_frame") not in have]
+
+
+def _ensure_frames(pid, doc, prod, mode, engine, goto) -> bool:
+    """Before anything is filmed: every shot the engine has to start from a picture has one. The producer links an
+    approved frame that lost its link, and otherwise (full automation) goes back to make the missing frames itself,
+    instead of stopping to ask. True when the production moved (back to the look stage, or stopped)."""
+    miss = _missing_frames(doc, prod, engine)
+    if not miss:
+        return False
+
+    def m_link(d):
+        for it in d.get("lookbook", []):
+            sh = next((x for x in d["shots"] if x["id"] == it.get("ref")), None)
+            if it["kind"] == "frame" and it.get("approved") and it.get("selected") and sh and sh["id"] in miss \
+                    and not sh.get("locked"):
+                sh["start_frame"] = it["selected"]
+    projects.mutate(pid, m_link, "חיבור מחדש של פריימים מאושרים לשוטים", "producer")
+    doc = projects.get(pid)
+    miss = _missing_frames(doc, prod, engine)
+    if not miss:
+        return False
+    if mode != "auto" or prod.get("frames_retry", 0) >= 1:
+        _halt(pid, f"למנוע הזה צריך תמונת פתיחה לכל שוט, וחסרה ל: {', '.join(miss)}. "
+                   "צור ואשר פריים בטאב ״לוק ויזואלי״ ולחץ ״המשך הפקה״.")
+        return True
+
+    def m_back(d):
+        p = d["production"]
+        p["frames_retry"] = p.get("frames_retry", 0) + 1
+        p["frames_for"] = miss
+        lk = p.get("look") or {}
+        # the look stage ran before: straight to the frames; it never ran: it starts again and picks its engine
+        p["look"] = {**lk, "phase": 1, "jobs": []} if lk.get("engine") else {}
+        p.setdefault("notes", []).append({"t": db.now(), "he": f"המפיק חוזר ללוק: חסרה תמונת פתיחה ל־{', '.join(miss)}"})
+    projects.mutate(pid, m_back, "חסרים פריימים: חוזרים ללוק", "producer")
+    goto("look", f"חסרה תמונת פתיחה ל־{len(miss)} שוטים — המפיק יוצר אותן")
+    _advance(pid)
+    return True
 
 
 def _usable(doc, shot) -> bool:
@@ -1237,6 +1289,8 @@ def _advance(pid: str) -> None:
             goto("budget", "אין צורך בטייק מבחן")
             return _advance(pid)
         tjid = prod.get("test_job")
+        if not tjid and _ensure_frames(pid, doc, prod, mode, engine, goto):
+            return
         if not tjid:
             target = next((s for s in doc["shots"] if not _usable(doc, s) and not s.get("locked")
                            and not s.get("reuse_of")), None)

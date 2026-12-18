@@ -2,6 +2,7 @@
 
 Run:  .venv/bin/python -m unittest tests.test_units -v
 """
+import json
 import sys
 import tempfile
 import unittest
@@ -1131,6 +1132,60 @@ class StudioRobotRoutes(unittest.TestCase):
         r = subprocess.run(["node", str(root / "tests" / "studio_nav_test.js")], capture_output=True, text=True, timeout=120)
         self.assertEqual(r.returncode, 0, r.stdout[-2000:] + r.stderr[-2000:])
         self.assertIn("routes OK", r.stdout)
+
+
+class FramesBeforeFilming(unittest.TestCase):
+    """Full automation: an image-to-video engine never stops at the test take for a missing start frame (seen on the
+    Mac: S01's frame was approved in the look tab but no longer linked to the shot after a new idea)."""
+
+    def _run(self, doc, mode="auto"):
+        from backend import pipeline
+        prod = doc["production"]
+        calls = {"goto": [], "halt": [], "advance": 0}
+
+        def mutate(pid, fn, *a, **k):
+            fn(doc)
+            return doc
+        with mock.patch.object(pipeline.db, "q1", return_value={"data": json.dumps({"video": {"needs_image": True}})}), \
+                mock.patch.object(pipeline.projects, "mutate", side_effect=mutate), \
+                mock.patch.object(pipeline.projects, "get", return_value=doc), \
+                mock.patch.object(pipeline, "_halt", side_effect=lambda pid, why: calls["halt"].append(why)), \
+                mock.patch.object(pipeline, "_advance", side_effect=lambda pid: calls.__setitem__("advance", calls["advance"] + 1)):
+            moved = pipeline._ensure_frames("p1", doc, prod, mode, "comfyui", lambda st, label: calls["goto"].append(st))
+        return moved, calls
+
+    def _doc(self, approved=True):
+        return {"workflow_id": "wf1", "takes": [], "references": [],
+                "assets": [{"id": "a1", "type": "image"}, {"id": "a2", "type": "image"}],
+                "shots": [{"id": "S01", "start_frame": None, "ref_ids": []}, {"id": "S02", "start_frame": "a2", "ref_ids": []}],
+                "lookbook": [{"id": "L1", "kind": "frame", "ref": "S01", "selected": "a1" if approved else None,
+                              "approved": approved, "images": [{"asset_id": "a1"}] if approved else []}],
+                "production": {"stage": "test", "look": {"engine": {"id": "comfyui"}, "phase": 3}}}
+
+    def test_approved_frame_is_linked_again_and_filming_goes_on(self):
+        doc = self._doc(approved=True)
+        moved, calls = self._run(doc)
+        self.assertFalse(moved)
+        self.assertEqual(doc["shots"][0]["start_frame"], "a1")
+        self.assertEqual(calls["halt"], [])
+
+    def test_missing_frame_sends_the_producer_back_to_make_it(self):
+        doc = self._doc(approved=False)
+        moved, calls = self._run(doc)
+        self.assertTrue(moved)
+        self.assertEqual(calls["goto"], ["look"])
+        self.assertEqual(calls["halt"], [])
+        self.assertEqual(doc["production"]["frames_for"], ["S01"])
+        self.assertEqual(doc["production"]["look"]["phase"], 1)
+
+    def test_second_time_or_manual_mode_stops_with_a_clear_message(self):
+        doc = self._doc(approved=False)
+        doc["production"]["frames_retry"] = 1
+        moved, calls = self._run(doc)
+        self.assertTrue(moved)
+        self.assertIn("S01", calls["halt"][0])
+        moved, calls = self._run(self._doc(approved=False), mode="concept_test_roughcut")
+        self.assertTrue(calls["halt"])
 
 
 class StaleShots(unittest.TestCase):
