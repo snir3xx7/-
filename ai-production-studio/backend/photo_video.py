@@ -333,9 +333,51 @@ def start(pid: str, asset_id: str, *, person: Optional[int] = None, prompt: str 
     return pipeline.start(pid, engine, opts)
 
 
+def fix_segment(pid: str, sid: str, start: float, end: float) -> Dict[str, Any]:
+    """Only seconds start..end of the shot's chosen take are drawn again (LTX retake); the rest of the take, the
+    other shot, every earlier take and the earlier film stay. The new take goes through the same check, and the
+    film is edited and exported again."""
+    from . import ltx_adapter, pipeline
+    doc = projects.get(pid)
+    shot = next((s for s in doc.get("shots") or [] if s["id"] == sid), None)
+    if not doc.get("photo_video") or not shot:
+        raise PhotoError("השוט לא נמצא")
+    take = next((t for t in doc.get("takes") or [] if t["id"] == shot.get("selected_take")), None)
+    ta = next((a for a in doc["assets"] if take and a["id"] == take.get("asset_id")), None)
+    if not ta:
+        raise PhotoError("לשוט עוד אין טייק לתקן")
+    dur = float((ta.get("meta") or {}).get("duration") or 0)
+    start, end = round(float(start), 2), round(float(end), 2)
+    if not (0 <= start < end <= dur + 0.05) or end - start < 0.3:
+        raise PhotoError(f"בחר קטע של לפחות 0.3 שניות בתוך הטייק (0–{dur:.1f} שניות)")
+    if not ltx_adapter.test_connection().get("ok"):
+        raise PhotoError("תיקון קטע דורש את LTX, והוא לא מחובר")
+    cmd = ltx_adapter.configured()["command"]
+    if not ltx_adapter.has_option(cmd, "retake", "--start"):
+        raise PhotoError("הגרסה המותקנת של LTX לא יודעת לתקן קטע")
+    _prepare_again(pid, sid, f"מתקן את {sid}: שניות {start:.1f}–{end:.1f}")
+    from . import jobs as jobs_mod
+    prod = projects.get(pid).get("production") or {}
+    jobs_mod.enqueue(pid, "render_take", f"תיקון קטע {sid} ({start:.1f}–{end:.1f} ש׳)",
+                     {"shot_id": sid, "engine": "ltx", "retake": {"take_id": take["id"], "start": start, "end": end}},
+                     heavy=True, priority=5, batch_id=prod.get("batch_id") or ("b_" + pid))
+    security.audit("user", "photo_video.fix_segment", pid, {"shot": sid, "start": start, "end": end})
+    pipeline.advance(pid)
+    return status(pid)
+
+
 def redo_shot(pid: str, sid: str) -> Dict[str, Any]:
     """One shot made again; the other shot keeps its take. Earlier takes stay in the project, and the film is
     edited and exported again (a new file; the earlier export stays)."""
+    _prepare_again(pid, sid, f"יוצר מחדש את {sid}")
+    security.audit("user", "photo_video.redo", pid, {"shot": sid})
+    from . import pipeline
+    pipeline.advance(pid)
+    return status(pid)
+
+
+def _prepare_again(pid: str, sid: str, step_note: str) -> None:
+    """The production goes back to the rendering stage for this one shot; its current take is kept aside."""
     from . import approvals, pipeline
     doc = projects.get(pid)
     prod = doc.get("production") or {}
@@ -370,12 +412,9 @@ def redo_shot(pid: str, sid: str) -> Dict[str, Any]:
             if st["key"] in ("rendering", "takes_review", "edit", "roughcut", "final", "delivered"):
                 st["status"] = "pending"
                 st.pop("detail", None)
-        pipeline._set_step(d, "rendering", "active", f"יוצר מחדש את {sid}")
-        p.setdefault("notes", []).append(f"יצירה מחדש של {sid} בלבד")
-    projects.mutate(pid, mut, f"תמונה לסרטון: {sid} מחדש", "user")
-    security.audit("user", "photo_video.redo", pid, {"shot": sid})
-    pipeline.advance(pid)
-    return status(pid)
+        pipeline._set_step(d, "rendering", "active", step_note)
+        p.setdefault("notes", []).append(step_note)
+    projects.mutate(pid, mut, f"תמונה לסרטון: {step_note}", "user")
 
 
 def keep_shot(pid: str, sid: str) -> Dict[str, Any]:
@@ -392,6 +431,15 @@ def keep_shot(pid: str, sid: str) -> Dict[str, Any]:
     projects.mutate(pid, mut, f"תמונה לסרטון: {sid} נשאר כמו שהוא", "user")
     security.audit("user", "photo_video.keep", pid, {"shot": sid})
     return status(pid)
+
+
+def _can_fix_segment() -> bool:
+    from . import ltx_adapter
+    try:
+        return bool(ltx_adapter.test_connection().get("ok")
+                    and ltx_adapter.has_option(ltx_adapter.configured()["command"], "retake", "--start"))
+    except Exception:  # noqa: BLE001
+        return False
 
 
 def _issue(take: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
@@ -492,9 +540,10 @@ def status(pid: str) -> Dict[str, Any]:
                       # likeness of the person in the take to the uploaded photo (0-10, local vision model)
                       "identity": _likeness(take),
                       # a problem the checks found in the chosen take: shown at the end with redo / keep
-                      "issue": _issue(take) if take and st == "done" else None})
+                      "issue": _issue(take) if take and st == "done" else None,
+                      "take_duration": ta and (ta.get("meta") or {}).get("duration")})
     film = prod.get("delivery") if prod.get("stage") == "delivered" else None
-    return {"live": _live(pid, doc, sj, prod), "asset_id": pv.get("asset_id"), "check": pv.get("check"), "note": pv.get("note") or "",
+    return {"live": _live(pid, doc, sj, prod), "can_fix_segment": _can_fix_segment(), "asset_id": pv.get("asset_id"), "check": pv.get("check"), "note": pv.get("note") or "",
             "engine": prod.get("engine_label") or prod.get("engine"), "stage": prod.get("stage"),
             "active": bool(prod.get("active")), "halted": prod.get("halted") or "",
             "steps": [{"key": x["key"], "label": x.get("label"), "status": x.get("status"),

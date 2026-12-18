@@ -89,6 +89,14 @@ export default function PhotoVideo({ onChanged }: { onChanged: () => void }) {
     if (r) { setSt(r); toast(`${sid} נוצר מחדש. השוט השני נשאר כמו שהוא`); }
   };
 
+  const [fixing, setFixing] = useState<{ sid: string; start: number; end: number } | null>(null);
+  const fix = async () => {
+    if (!fixing) return;
+    const r = await run(api.post(`/api/projects/${pid}/photo-video/fix/${fixing.sid}`,
+      { start: fixing.start, end: fixing.end }));
+    if (r) { setSt(r); toast(`מתקן רק את ${fixing.start}–${fixing.end} שניות ב־${fixing.sid}`); setFixing(null); }
+  };
+
   const keep = async (sid: string) => {
     const r = await run(api.post(`/api/projects/${pid}/photo-video/keep/${sid}`, {}));
     if (r) { setSt(r); toast(`${sid} נשאר כמו שהוא`); }
@@ -204,11 +212,31 @@ export default function PhotoVideo({ onChanged }: { onChanged: () => void }) {
                   </div>
                   <div className="row" style={{ gap: 6 }}>
                     <button className="small" onClick={() => redo(s.id)}>↻ צור רק את השוט הזה מחדש</button>
+                    {st.can_fix_segment && s.take_duration > 0.5 && (
+                      <button className="small ghost" onClick={() => {
+                        const d = s.take_duration, mid = Math.round(d * 5) / 10;
+                        setFixing({ sid: s.id, start: Math.max(0, Math.round((mid - 0.5) * 10) / 10),
+                                    end: Math.min(d, Math.round((mid + 0.5) * 10) / 10) });
+                      }}>✂️ תקן רק קטע</button>
+                    )}
                     <button className="small ghost" onClick={() => keep(s.id)}>✓ השאר כמו שהוא</button>
                   </div>
+                  {fixing?.sid === s.id && (
+                    <div className="pv-fix" data-fix={s.id}>
+                      <span>לצייר מחדש רק משנייה</span>
+                      <input type="number" min={0} max={s.take_duration} step={0.1} value={fixing?.start ?? 0}
+                             aria-label="משנייה" onChange={(e) => { const v = Number(e.target.value); setFixing((f) => f && { ...f, start: v }); }} />
+                      <span>עד שנייה</span>
+                      <input type="number" min={0} max={s.take_duration} step={0.1} value={fixing?.end ?? 0}
+                             aria-label="עד שנייה" onChange={(e) => { const v = Number(e.target.value); setFixing((f) => f && { ...f, end: v }); }} />
+                      <span className="hint">(הטייק באורך {Number(s.take_duration).toFixed(1)} ש׳)</span>
+                      <button className="small" onClick={fix} disabled={!fixing || !(fixing.end - fixing.start >= 0.3)}>✂️ תקן</button>
+                      <button className="small ghost" onClick={() => setFixing(null)}>ביטול</button>
+                    </div>
+                  )}
                 </div>
               ))}
-              <div className="hint">יצירה מחדש מציירת רק את השוט הזה ומרכיבה את הסרטון שוב. הטייק הקודם והסרטון הקודם נשמרים.</div>
+              <div className="hint">יצירה מחדש מציירת רק את השוט הזה, ו״תקן רק קטע״ מצייר מחדש רק את השניות שבחרת. אחר כך הסרטון מורכב שוב. הטייק הקודם והסרטון הקודם נשמרים.</div>
             </div>
           )}
           {st.film ? (

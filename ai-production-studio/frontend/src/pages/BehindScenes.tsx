@@ -46,6 +46,12 @@ function Attempt({ a, n, pid, now }: { a: any; n: number; pid: string; now: numb
                 <i style={{ width: `${bar}%` }} className={pct == null ? "est" : ""} />
               </div>
             )}
+            {lv?.preview && (
+              <div className="bts-preview">
+                <img src={fileUrl(pid, lv.preview)} alt="תצוגה חיה של הקטע בזמן הציור" />
+                <span>👁 כך הקטע נראה עכשיו, באמצע הציור</span>
+              </div>
+            )}
             {lv?.done?.length > 0 && (
               <div className="bts-done">
                 {lv.done.map((d: any, i: number) => <span key={i}>✓ {d.stage} ({d.seconds.toFixed(1)} ש׳)</span>)}

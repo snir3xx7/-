@@ -369,6 +369,8 @@ class Units(unittest.TestCase):
         calls = []
 
         def fake_run(args, **kw):
+            if "--help" in args:     # the option check of the installed version (no new options here)
+                return 0, "usage: ltx-2-mlx", ""
             calls.append(args)
             Path(args[args.index("-o") + 1]).write_bytes(b"x")
             return 0, "", ""

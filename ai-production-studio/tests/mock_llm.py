@@ -32,6 +32,13 @@ def answer(system: str, user: str) -> dict:
         if "משהו" in msg:
             return {"action": "ask", "question": "MOCK: לאיזה שוט התכוונת?"}
         return {"action": "none"}
+    if "You check a short generated video made from one photo" in system:
+        # MOCK of the combined one-photo check: likeness score from the same queue, always one small remark
+        STATE["identity_calls"] += 1
+        STATE["photo_qc_calls"] = STATE.get("photo_qc_calls", 0) + 1
+        sc = STATE["identity_scores"].pop(0) if STATE["identity_scores"] else 9
+        return {"action_ok": False, "artifacts": ["MOCK hand blur"], "notes": "MOCK",
+                "same_person_score": sc, "differences_he": "" if sc >= 7 else "MOCK: שיער אחר"}
     if "compare a character reference picture" in system:
         STATE["identity_calls"] += 1
         sc = STATE["identity_scores"].pop(0) if STATE["identity_scores"] else 9

@@ -176,7 +176,26 @@ def h_render_take(job, ctx):
         ctx.log("כשל מדומה לבדיקה (פרמטר בדיקה fail_times)")
         time.sleep(0.3)
         raise tools.ToolError("כשל מדומה באמצע עבודה (בדיקה)", "render_failed")
-    if engine == "demo":
+    if p.get("retake"):
+        # only a stretch of an earlier take is drawn again (ltx-2-mlx retake); the rest of it stays as it was
+        rt = p["retake"]
+        src_t = next((t for t in doc["takes"] if t["id"] == rt["take_id"]), None)
+        src_a = next((a for a in doc["assets"] if src_t and a["id"] == src_t.get("asset_id")), None)
+        if not src_a:
+            raise tools.ToolError("הטייק שאותו מתקנים לא נמצא", "bad_input")
+        out = takes_dir / f"{shot['id']}_{tid}.mp4"
+        seed = seed if seed is not None else int(time.time()) % 2_000_000_000
+        ltx_adapter.retake(src_t.get("prompt_text") or prompt, projects.asset_path(pid, src_a), out,
+                           start=float(rt["start"]), end=float(rt["end"]), seed=seed, log=ctx.log,
+                           cancel=ctx.cancelled, job_id=job["id"],
+                           progress=lambda d: ctx.set_partial({"live": {**d, "at": time.time()}}))
+        prompt = src_t.get("prompt_text") or prompt
+        files = [out]
+        origin = "ltx"
+        settings.update({"seed": seed, "model": "LTX-2.3 retake", "retake_of": src_t["id"],
+                         "retake_start": float(rt["start"]), "retake_end": float(rt["end"]),
+                         "duration": (src_a.get("meta") or {}).get("duration") or take_dur})
+    elif engine == "demo":
         hue = (hash(shot["id"]) & 0xFFFFFF) | 0x202020
         out = takes_dir / f"{shot['id']}_{tid}_DEMO.mp4"
         media.demo_clip(out, f"{shot['id']} take", take_dur, spec["width"], spec["height"], spec["fps"], hue,
@@ -431,6 +450,51 @@ def _footage_take(pid, shot, tid, ctx):
 QC_VISION_TIMEOUT = 240
 
 
+PHOTO_QC_SYS = ("You check a short generated video made from one photo. Image 1 is the uploaded photo of the "
+                "person. Images 2-4 are frames of the video at 20%, 50% and 80%. Return ONLY JSON: "
+                "{\"action_ok\": true|false, \"artifacts\": [string], \"notes\": string, "
+                "\"same_person_score\": 0-10, \"differences_he\": string}. action_ok: the frames show the "
+                "planned action. artifacts: visible defects (warped hands, melting face, garbled text, flicker). "
+                "same_person_score: how surely the person in the video is the person in image 1 (face, hair, age, "
+                "clothes): 10 identical, 8 clearly the same, 6 similar but changed, 4 doubtful, 0 someone else. "
+                "differences_he: a short Hebrew list of the visible differences. Judge only what you see.")
+
+
+def _photo_vision_check(pid, take, path, src, shot, tech, ctx, llm_s):
+    """Visual check + likeness to the uploaded photo in one call of the local vision model."""
+    from . import llm
+    frames = []
+    try:
+        for k, frac in enumerate((0.2, 0.5, 0.8)):
+            fp = projects.assets_dir(pid, "analysis") / f"qc_{take['id']}_{k}.jpg"
+            media.frame_at(path, (tech["meta"]["duration"] or 1) * frac, fp, 512)
+            frames.append(fp)
+        ans = llm.chat_json(PHOTO_QC_SYS, f"Planned action: {shot.get('action_en')}; {shot.get('camera_move')}.",
+                            images=[projects.asset_path(pid, src), *frames], actor="qc",
+                            timeout=QC_VISION_TIMEOUT, effort="low",
+                            model=(llm_s.get("qc_vision_model") or "").strip() or None)
+    except Exception as e:  # noqa: BLE001
+        slow = "timed out" in str(e).lower() or "timeout" in str(e).lower()
+        note = (f"הבדיקה החזותית ארכה יותר מ־{QC_VISION_TIMEOUT // 60} דקות ולכן דולגה — כדאי להציץ בטייק בעצמך"
+                if slow else f"בדיקה חזותית נכשלה ולכן לא בוצעה: {e}")
+        ctx.log(note)
+        return "not_performed", note, {"checked": False, "why": note[:200]}
+    qc_part = {k: ans.get(k) for k in ("action_ok", "artifacts", "notes")}
+    vis_status = "pass" if ans.get("action_ok") and not ans.get("artifacts") else "needs_review"
+    try:
+        sc = max(0, min(10, int(round(float(ans.get("same_person_score"))))))
+    except (TypeError, ValueError):
+        sc = None
+    diff = str(ans.get("differences_he") or "")[:300]
+    identity = ({"checked": True, "min": sc, "combined": True,
+                 "per": [{"item_id": src["id"], "name": "the person in the photo", "score": sc,
+                          "present": sc > 0, "differences_he": diff}]}
+                if sc is not None else {"checked": False, "why": "המודל החזותי לא החזיר ציון דמיון"})
+    if sc is not None:
+        ctx.log(f"בדיקה משולבת: דמיון לתמונה {sc}/10" + (f" ({diff})" if diff else ""))
+    return vis_status, f"מודל חזותי (3 פריימים + התמונה, בדיקה אחת): {qc_part}", identity
+
+
 PHOTO_MIN_LIKENESS = 6    # one photo -> video: below this (0-10) the take is drawn again
 PHOTO_MAX_TRIES = 2       # one photo -> video: the first try and at most one more
 
@@ -490,8 +554,16 @@ def h_qc(job, ctx):
     vis_status = "not_performed"
     vis_note = "לא בוצעה בדיקה חזותית — אין מודל חזותי מחובר. נדרש מבט אנושי בעריכה הגסה."
     llm_s = config.load_settings()["llm"]
+    identity = None
+    photo_src = None
+    if shot.get("source") == "photo" and asset["type"] == "video" and take.get("origin") != "demo":
+        photo_src = next((a for a in doc["assets"] if a["id"] == (doc.get("photo_video") or {}).get("asset_id")), None)
     if take.get("origin") == "demo":
         vis_note = "טייק דמו (סינתטי בכוונה): אין בדיקה חזותית מול הרעיון."
+    elif photo_src and llm_s.get("enabled") and llm_s.get("vision"):
+        # one photo -> video: the visual check and the likeness to the photo in ONE look of the vision model
+        # (measured on the Mac: a check took 83 s on average, and the two used to be separate calls)
+        vis_status, vis_note, identity = _photo_vision_check(pid, take, path, photo_src, shot, tech, ctx, llm_s)
     elif llm_s.get("enabled") and llm_s.get("vision") and asset["type"] == "video":
         try:
             from . import llm
@@ -519,9 +591,8 @@ def h_qc(job, ctx):
                 f"הבדיקה החזותית ארכה יותר מ־{QC_VISION_TIMEOUT // 60} דקות ולכן דולגה — כדאי להציץ בטייק בעצמך"
                 if slow else f"בדיקה חזותית נכשלה ולכן לא בוצעה: {e}")
             ctx.log(vis_note)
-    identity = None
-    if shot.get("source") == "photo" and asset["type"] == "video" and take.get("origin") != "demo":
-        # one photo -> video: how much the person in the take looks like the uploaded photo (shown, not a verdict)
+    if photo_src and identity is None and asset["type"] == "video":
+        # one photo -> video without the combined look: how much the person looks like the uploaded photo
         from . import lookbook
         src = next((a for a in doc["assets"] if a["id"] == (doc.get("photo_video") or {}).get("asset_id")), None)
         if src:

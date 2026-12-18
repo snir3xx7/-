@@ -13,7 +13,7 @@ import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
+from fastapi import Body, FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTextResponse, RedirectResponse, Response
 from pydantic import BaseModel
@@ -1455,6 +1455,15 @@ def photo_video_redo(pid: str, sid: str):
     try:
         return photo_video.redo_shot(pid, sid)
     except photo_video.PhotoError as e:
+        err(409, str(e))
+
+
+@app.post("/api/projects/{pid}/photo-video/fix/{sid}")
+def photo_video_fix(pid: str, sid: str, body: Dict[str, Any] = Body(...)):
+    """Draw only seconds start..end of the shot again (LTX retake); the rest of the take stays."""
+    try:
+        return photo_video.fix_segment(pid, sid, float(body.get("start", 0)), float(body.get("end", 0)))
+    except (photo_video.PhotoError, ValueError, TypeError) as e:
         err(409, str(e))
 
 

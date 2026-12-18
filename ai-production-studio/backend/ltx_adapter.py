@@ -74,6 +74,40 @@ def configured() -> Dict[str, Any]:
     return config.load_settings()["ltx"]
 
 
+_help_cache: Dict[str, str] = {}
+
+
+def has_option(cmd: str, sub: str, flag: str) -> bool:
+    """Does the installed ltx-2-mlx offer this option? Read once from its own --help (nothing is installed)."""
+    key = f"{cmd}|{sub}"
+    if key not in _help_cache:
+        try:
+            rc, so, se = tools.run([cmd, sub, "--help"], timeout=60, actor="ltx")
+            _help_cache[key] = (so or "") + (se or "") if rc == 0 else ""
+        except tools.ToolError:
+            _help_cache[key] = ""
+    return flag in _help_cache[key]
+
+
+# what a render should not draw (through --nag on the distilled model, a few percent per step): the garbled
+# letters seen on badges and signs, and the flicker seen in the first one-photo film on the Mac
+NAG_NEGATIVE = ("garbled text, distorted letters, unreadable writing, misspelled sign, watermark, subtitles, "
+                "flicker, morphing face, extra fingers")
+
+
+def _preview_dir(out: Path, job_id: str) -> Path:
+    """Where the in-progress previews of a render go: the project's analysis folder, one folder per job."""
+    return out.parent.parent / "analysis" / f"live_{job_id}"
+
+
+def _latest_preview(d: Path) -> Optional[str]:
+    try:
+        xs = sorted(d.glob("*.webp"), key=lambda p: p.stat().st_mtime)
+    except OSError:
+        return None
+    return xs[-1].name if xs else None
+
+
 def valid_command(cmd: str) -> bool:
     return bool(cmd) and os.path.basename(cmd) == "ltx-2-mlx" and os.path.isfile(cmd) and os.access(cmd, os.X_OK)
 
@@ -217,12 +251,27 @@ def generate(prompt: str, out: Path, *, seed: Optional[int], width: int, height:
         args += ["--image", str(image), "0", "1.0"]
     if s.get("low_ram"):
         args.append("--low-ram")
+    sub = args[1]
+    if s.get("nag", True) and sub == "generate" and mode == "distilled" and has_option(s["command"], "generate", "--nag"):
+        args += ["--nag", "--negative-prompt", NAG_NEGATIVE]
+        log("LTX: הנחיה שלילית פעילה (בלי טקסט משובש והבהוב)")
+    pdir = _preview_dir(out, job_id)
+    live_preview = bool(progress and s.get("live_preview", True)
+                        and has_option(s["command"], sub, "--stepwise-image-output-dir"))
+    if live_preview:
+        # an animated preview of the clip every second step while it is drawn (shown in "behind the scenes")
+        pdir.mkdir(parents=True, exist_ok=True)
+        args += ["--stepwise-image-output-dir", str(pdir), "--stepwise-interval", "2", "--stepwise-frames", "4"]
     pr, last = Progress(), [0.0, ""]
 
     def on_err(piece: str) -> None:
         if not pr.feed(piece):
             return
         st = pr.state
+        if live_preview:
+            name = _latest_preview(pdir)
+            if name:
+                st["preview"] = f"analysis/{pdir.name}/{name}"
         if st["stage"] != last[1]:
             log(f"LTX: {st['stage']}")
         # a bar redraws many times a second: the job row is written at most once a second (or on a new stage)
@@ -235,4 +284,58 @@ def generate(prompt: str, out: Path, *, seed: Optional[int], width: int, height:
                            cancel_check=cancel, actor="ltx", env={"HF_HUB_OFFLINE": "1"}, on_err=on_err)
     if rc != 0 or not out.exists():
         raise tools.ToolError("LTX נכשל: " + (se or so)[-600:], "render_failed")
+    return out
+
+
+def retake(prompt: str, video: Path, out: Path, *, start: float, end: float, seed: Optional[int],
+           log: Callable[[str], None], cancel: Callable[[], bool], job_id: str,
+           progress: Optional[Callable[[Dict[str, Any]], None]] = None) -> Path:
+    """Draw seconds start..end of an existing clip again; the frames before and after stay. The sound of the clip
+    is kept (--no-regen-audio) where the installed version offers it."""
+    s = configured()
+    t = test_connection()
+    if not t["ok"]:
+        raise tools.ToolError(t["error"], t.get("kind", "not_configured"))
+    if not has_option(s["command"], "retake", "--start"):
+        raise tools.ToolError("הגרסה המותקנת של ltx-2-mlx לא כוללת תיקון של קטע (retake)", "not_configured")
+    if not 0 <= start < end:
+        raise tools.ToolError("טווח הזמן לתיקון לא תקין", "bad_input")
+    args = [s["command"], "retake", "--prompt", prompt, "--video", str(video), "--start", f"{start:.2f}",
+            "--end", f"{end:.2f}", "--model", s["model"], "--gemma", s["gemma"], "-o", str(out)]
+    if (s.get("mode") or "distilled") == "distilled" and has_option(s["command"], "retake", "--distilled"):
+        args.append("--distilled")
+    if has_option(s["command"], "retake", "--no-regen-audio"):
+        args.append("--no-regen-audio")
+    if seed is not None:
+        args += ["--seed", str(int(seed))]
+    if s.get("low_ram"):
+        args.append("--low-ram")
+    pdir = _preview_dir(out, job_id)
+    live_preview = bool(progress and s.get("live_preview", True)
+                        and has_option(s["command"], "retake", "--stepwise-image-output-dir"))
+    if live_preview:
+        pdir.mkdir(parents=True, exist_ok=True)
+        args += ["--stepwise-image-output-dir", str(pdir), "--stepwise-interval", "2", "--stepwise-frames", "4"]
+    log(f"LTX: מתקן רק את הקטע {start:.1f}–{end:.1f} שניות")
+    pr, last = Progress(), [0.0, ""]
+
+    def on_err(piece: str) -> None:
+        if not pr.feed(piece):
+            return
+        st = pr.state
+        if live_preview:
+            name = _latest_preview(pdir)
+            if name:
+                st["preview"] = f"analysis/{pdir.name}/{name}"
+        if st["stage"] != last[1]:
+            log(f"LTX: {st['stage']}")
+        if progress and (st["stage"] != last[1] or time.time() - last[0] >= 1.0):
+            last[0] = time.time()
+            progress(dict(st))
+        last[1] = st["stage"]
+
+    rc, so, se = tools.run(args, job_id=job_id, timeout=float(s.get("timeout_s") or 3600), log=log,
+                           cancel_check=cancel, actor="ltx", env={"HF_HUB_OFFLINE": "1"}, on_err=on_err)
+    if rc != 0 or not out.exists():
+        raise tools.ToolError("תיקון הקטע ב־LTX נכשל: " + (se or so)[-600:], "render_failed")
     return out

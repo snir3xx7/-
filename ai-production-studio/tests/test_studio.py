@@ -181,6 +181,42 @@ def drive_production(c, pid, timeout=600, on_tick=None):
     return wait_until(tick, timeout, 1.0, "production delivered")
 
 
+
+def make_fake_ltx(cli: Path, log: Path) -> None:
+    """TEST DOUBLE of the ltx-2-mlx CLI: answers --help with the options of the real 0.18 version, records the
+    arguments of each call (last call in `log`, every call in `log`.jsonl), prints stage lines, a carriage-return
+    progress bar and an [estimate] line to stderr, writes animated-preview files when asked, and writes a short MP4
+    with FFmpeg (generate) or copies the input clip (retake)."""
+    cli.write_text(f"""#!{PY}
+import json, subprocess, sys, os, shutil, time
+a = sys.argv[1:]
+if "--help" in a:
+    print("usage: ltx-2-mlx " + a[0] + " --prompt --output --lora --nag --negative-prompt --distilled "
+          "--stepwise-image-output-dir --stepwise-interval --stepwise-frames --start --end --video --no-regen-audio")
+    sys.exit(0)
+rec = {{"args": a, "offline": os.environ.get("HF_HUB_OFFLINE")}}
+json.dump(rec, open({str(log)!r}, "w"))
+open({str(log)!r} + ".jsonl", "a").write(json.dumps(rec) + "\\n")
+g = lambda k: a[a.index(k) + 1]
+e = sys.stderr
+e.write("[Loading text encoder (Gemma)] ...\\n"); e.flush(); time.sleep(0.2)
+e.write("[Loading text encoder (Gemma)] done in 0.2s\\n[estimate] stage 1: ~1m 5s remaining (2.0 s/forward)\\n")
+pv = g("--stepwise-image-output-dir") if "--stepwise-image-output-dir" in a else None
+for i in range(9):   # a tqdm bar redraws in place with a carriage return, no newline until it ends
+    if pv and i % 2 == 0:
+        open(os.path.join(pv, f"step_{{i:03d}}.webp"), "wb").write(b"RIFF....WEBP")
+    e.write(f"\\rDenoising:  {{i * 100 // 8}}%|{{'#' * i}}| {{i}}/8 [00:0{{i}}<00:10]"); e.flush(); time.sleep(0.15)
+e.write("\\n[Decoding video] ...\\n"); e.flush()
+if a[0] == "retake":
+    shutil.copyfile(g("--video"), g("-o"))
+    sys.exit(0)
+n = int(g("-f")); fps = int(g("--frame-rate"))
+subprocess.run(["ffmpeg", "-y", "-v", "error", "-f", "lavfi", "-i", f"testsrc2=s={{g('-W')}}x{{g('-H')}}:r={{fps}}:d={{n / fps}}",
+                "-f", "lavfi", "-i", f"sine=d={{n / fps}}", "-shortest", "-pix_fmt", "yuv420p", g("-o")], check=True)
+""")
+    cli.chmod(0o755)
+
+
 class StudioTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -519,8 +555,9 @@ class StudioTests(unittest.TestCase):
             c.req("POST", f"/api/projects/{pid}/photo-video", {"asset_id": aid, "person": 1, "engine": "demo"},
                   expect=409)
             c.post(f"/api/projects/{pid}/photo-video/redo/S02", {})
+            st = wait_until(lambda: (lambda x: x if x["stage"] == "delivered" and not x["active"] else None)(
+                c.get(f"/api/projects/{pid}/photo-video")), 240, 0.5, "film delivered after redoing S02")
             c.wait_jobs(pid, timeout=240)
-            st = c.get(f"/api/projects/{pid}/photo-video")
             by = {s["id"]: s for s in st["shots"]}
             self.assertEqual((by["S01"]["status"], by["S02"]["status"]), ("done", "done"), st)
             self.assertEqual(by["S01"]["take_id"], s01_take)
@@ -535,9 +572,11 @@ class StudioTests(unittest.TestCase):
             # making shot 1 again after delivery: its earlier take stays, a new export is added, shot 2 untouched
             n_s02 = len([j for j in jl if j["type"] == "render_take" and j["params"]["shot_id"] == "S02"])
             c.post(f"/api/projects/{pid}/photo-video/redo/S01", {})
+            # wait for the delivery itself, not for a moment with no job (the edit is queued right after the check)
+            st = wait_until(lambda: (lambda x: x if x["stage"] == "delivered" and not x["active"] else None)(
+                c.get(f"/api/projects/{pid}/photo-video")), 240, 0.5, "film delivered after redoing S01")
             c.wait_jobs(pid, timeout=240)
             doc = c.get(f"/api/projects/{pid}")
-            st = c.get(f"/api/projects/{pid}/photo-video")
             self.assertEqual(st["stage"], "delivered", st)
             self.assertIn(s01_take, [t["id"] for t in doc["takes"]])
             self.assertNotEqual(next(s for s in doc["shots"] if s["id"] == "S01")["selected_take"], s01_take)
@@ -764,6 +803,70 @@ class StudioTests(unittest.TestCase):
             self.assertEqual(t["qc"]["identity"]["min"], max(x["qc"]["identity"]["min"] for x in tries))
         note("one photo -> video: a person who does not look like the photo is drawn again at most once, the closest "
              "try is kept and flagged at the end", True, "MOCK ComfyUI + MOCK vision model")
+
+    def test_32c_one_photo_fix_only_a_segment_with_ltx(self):
+        """One photo -> video with LTX (TEST DOUBLE CLI): each take gets ONE combined look of the vision model
+        (visual check + likeness); afterwards only seconds 0.5-1.5 of S02 are drawn again (ltx-2-mlx retake):
+        the new take comes from the old one, the old take, the other shot and the old film stay."""
+        c = self.c
+        root = WORK / "ltx_pv"
+        (root / "bin").mkdir(parents=True, exist_ok=True)
+        for d in ("model", "gemma"):
+            (root / d).mkdir(exist_ok=True)
+            (root / d / "config.json").write_text("{}")
+        log = root / "calls.json"
+        cli = root / "bin" / "ltx-2-mlx"
+        make_fake_ltx(cli, log)
+        c.patch("/api/settings", {"ltx": {"command": str(cli), "model": str(root / "model"),
+                                          "gemma": str(root / "gemma"), "mode": "distilled"}})
+        self.addCleanup(lambda: StudioTests.c.patch("/api/settings", {"ltx": {"command": "", "model": "", "gemma": ""}}))
+        c.patch("/api/settings", {"llm": {"enabled": True, "base_url": f"http://127.0.0.1:{LLM_PORT}/v1",
+                                          "model": "mock-model", "vision": True}})
+        self.addCleanup(lambda: StudioTests.c.patch("/api/settings", {"llm": {"enabled": False, "vision": False}}))
+        lm = Client(LLM_PORT, "")
+        q0 = lm.get("/mock/state").get("photo_qc_calls", 0)
+        pic = Path(tempfile.mkdtemp()) / "one.png"
+        subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc2=s=832x1216", "-frames:v", "1", str(pic)],
+                       check=True)
+        pid = c.post("/api/projects", {"name": "תמונה לסרטון — תיקון קטע"})["id"]
+        aid = c.upload(pid, str(pic), "auto")["asset_id"]
+        c.post(f"/api/projects/{pid}/photo-video/check", {"asset_id": aid})
+        c.post(f"/api/projects/{pid}/photo-video", {"asset_id": aid, "person": 0, "engine": "ltx"})
+
+        def delivered():
+            approve_pending(c, pid)
+            s = c.get(f"/api/projects/{pid}/photo-video")
+            return s if s["stage"] == "delivered" and not s["active"] else None
+        st = wait_until(delivered, 300, 1.0, "LTX film delivered")
+        self.assertTrue(st["can_fix_segment"])
+        doc = c.get(f"/api/projects/{pid}")
+        self.assertEqual(lm.get("/mock/state")["photo_qc_calls"] - q0, len(doc["takes"]), "one vision call per take")
+        for t in doc["takes"]:
+            self.assertTrue(t["qc"]["identity"]["combined"] and t["qc"]["identity"]["min"] == 9, t["qc"])
+        self.assertIn("MOCK hand blur", st["shots"][1]["issue"]["note"])
+        film1, take1 = st["film"]["path"], {s["id"]: s["take_id"] for s in st["shots"]}
+        old = next(t for t in doc["takes"] if t["id"] == take1["S02"])
+        old_path = next(a["path"] for a in doc["assets"] if a["id"] == old["asset_id"])
+        c.post(f"/api/projects/{pid}/photo-video/fix/S02", {"start": 0.0, "end": 0.1}, expect=409)   # too short
+        c.post(f"/api/projects/{pid}/photo-video/fix/S02", {"start": 0.5, "end": 1.5})
+        st = wait_until(delivered, 300, 1.0, "film exported again after fixing a segment")
+        calls = [json.loads(x) for x in (root / "calls.json.jsonl").read_text().splitlines()]
+        rts = [x["args"] for x in calls if x["args"][0] == "retake"]
+        self.assertEqual(len(rts), 1, "the segment was drawn once")
+        a = rts[0]
+        self.assertEqual((a[a.index("--start") + 1], a[a.index("--end") + 1]), ("0.50", "1.50"))
+        self.assertTrue(a[a.index("--video") + 1].endswith(old_path), a)
+        self.assertIn("--no-regen-audio", a)
+        doc = c.get(f"/api/projects/{pid}")
+        new = next(t for t in doc["takes"] if t["id"] == st["shots"][1]["take_id"])
+        self.assertEqual(new["settings"]["retake_of"], old["id"])
+        self.assertEqual(st["shots"][0]["take_id"], take1["S01"])
+        self.assertIn(old["id"], [t["id"] for t in doc["takes"]], "the earlier take is kept")
+        self.assertNotEqual(st["film"]["path"], film1)
+        self.assertTrue((DATA / film1).exists(), "the earlier film is kept")
+        note("one photo -> video with LTX: one combined vision look per take; 'fix only a segment' draws seconds "
+             "0.5-1.5 of S02 once from its own take (sound kept), keeps S01, the old take and the old film",
+             True, "TEST DOUBLE of ltx-2-mlx + MOCK vision model")
 
     def test_28_comfy_cancel_restart_and_double_click(self):
         """The ComfyUI connection under the failures seen in real use (MOCK ComfyUI): a cancel never stops
@@ -2191,23 +2294,7 @@ class StudioTests(unittest.TestCase):
         log = root / "calls.json"
         cli = root / "bin" / "ltx-2-mlx"
         # TEST DOUBLE of the ltx-2-mlx CLI: records its arguments and writes a short MP4 with FFmpeg
-        cli.write_text(f"""#!{PY}
-import json, subprocess, sys, os
-a = sys.argv[1:]
-json.dump({{"args": a, "offline": os.environ.get("HF_HUB_OFFLINE")}}, open({str(log)!r}, "w"))
-g = lambda k: a[a.index(k) + 1]
-n = int(g("-f")); fps = int(g("--frame-rate"))
-import time
-e = sys.stderr
-e.write("[Loading text encoder (Gemma)] ...\\n"); e.flush(); time.sleep(0.2)
-e.write("[Loading text encoder (Gemma)] done in 0.2s\\n[estimate] stage 1: ~1m 5s remaining (2.0 s/forward)\\n")
-for i in range(9):   # a tqdm bar redraws in place with a carriage return, no newline until it ends
-    e.write(f"\\rDenoising:  {{i * 100 // 8}}%|{{'#' * i}}| {{i}}/8 [00:0{{i}}<00:10]"); e.flush(); time.sleep(0.15)
-e.write("\\n[Decoding video] ...\\n"); e.flush()
-subprocess.run(["ffmpeg", "-y", "-v", "error", "-f", "lavfi", "-i", f"testsrc2=s={{g('-W')}}x{{g('-H')}}:r={{fps}}:d={{n / fps}}",
-                "-f", "lavfi", "-i", f"sine=d={{n / fps}}", "-shortest", "-pix_fmt", "yuv420p", g("-o")], check=True)
-""")
-        cli.chmod(0o755)
+        make_fake_ltx(cli, log)
         c.patch("/api/settings", {"ltx": {"command": str(root / "bin" / "sh")}}, expect=400)  # only ltx-2-mlx
         c.patch("/api/settings", {"ltx": {"model": "/etc"}}, expect=400)  # no config.json there
         c.patch("/api/settings", {"ltx": {"command": str(cli), "model": str(root / "model"),
@@ -2243,6 +2330,11 @@ subprocess.run(["ffmpeg", "-y", "-v", "error", "-f", "lavfi", "-i", f"testsrc2=s
         self.assertEqual(live.get("left_s"), 65)
         self.assertIn("LTX: מצייר את הווידאו", job.get("log") or "")
         self.assertIn("LTX: מפענח לווידאו", job.get("log") or "")
+        # the animated preview written while it drew, and the negative prompt against garbled text (--nag)
+        self.assertTrue(live.get("preview", "").startswith(f"analysis/live_{jid}/"), live)
+        self.assertTrue((DATA / "projects" / pid / live["preview"]).is_file())
+        self.assertIn("--nag", call["args"])
+        self.assertIn("garbled text", call["args"][call["args"].index("--negative-prompt") + 1])
         c.patch("/api/settings", {"ltx": {"command": "", "model": "", "gemma": ""}})
         note("LTX-2.3 engine: only an executable named ltx-2-mlx, offline render, 8k+1 frames, sizes in 64s, "
              "the approved look frame is the start image", True, "TEST DOUBLE of the ltx-2-mlx CLI")
