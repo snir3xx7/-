@@ -100,20 +100,39 @@ def _up() -> bool:
         return False
 
 
+def _is_ref(name: str) -> bool:
+    return "ref2va" in name.lower()
+
+
+def _h3_names() -> List[str]:
+    """H3 video packs: the ones the server lists, else the ones pulled into ~/.mlx-serve/models.
+    The H3 *Image* pack (stills) is not a video model and is left out."""
+    try:
+        names = [m.get("id") or "" for m in (_get("/v1/models").get("data") or [])]
+    except Exception:  # noqa: BLE001 — server off: look on disk
+        names = ["/".join(Path(p).parts[-2:]) for p in sorted(glob.glob(str(_home() / ".mlx-serve" / "models" / "*" / "*")))]
+    return [n for n in names if "h3" in n.lower() and "h3-image" not in n.lower()]
+
+
 def model_id() -> str:
-    """The name the server lists for the H3 pack (it loads models by name)."""
+    """The name the server lists for the H3 pack (it loads models by name): the first-frame/text pack, never
+    the reference pack, which only follows reference pictures."""
     s = configured()
     if s.get("model"):
         return s["model"]
-    try:
-        names = [m.get("id") for m in (_get("/v1/models").get("data") or [])]
-    except Exception:  # noqa: BLE001
-        names = []
-    pick = next((n for n in names if n and "h3" in n.lower()), "")
+    pick = next((n for n in _h3_names() if not _is_ref(n)), "")
     if pick:
         return pick
     d = s.get("model_dir") or ""
     return "/".join(Path(d).parts[-2:]) if d else ""
+
+
+def ref_model() -> str:
+    """The H3 reference pack (ref2va: the same characters from up to 4 approved pictures), if one is pulled."""
+    s = configured()
+    if s.get("ref_model"):
+        return s["ref_model"]
+    return next((n for n in _h3_names() if _is_ref(n)), "")
 
 
 def turbo_ready() -> bool:
@@ -215,7 +234,12 @@ def unload(log: Optional[Callable[[str], None]] = None) -> bool:
     if not _up():
         return False
     try:
-        _post("/v1/unload-model", {"model": model_id()}, 60)
+        for m in [model_id(), ref_model()]:
+            if m:
+                try:
+                    _post("/v1/unload-model", {"model": m}, 60)
+                except Exception:  # noqa: BLE001 — that one was not loaded
+                    pass
         if log:
             log("שחררתי זיכרון: מודל H3 פורק (ייטען שוב לבד בשוט הבא)")
         return True
@@ -269,6 +293,89 @@ def _frame_b64(image: Path, w: int, h: int, tmp: Path, job_id: str, log) -> str:
                             str(out)], job_id=job_id, timeout=60, actor="h3")
     if rc != 0 or not out.exists():
         raise tools.ToolError("הכנת פריים הפתיחה נכשלה: " + (se or so)[-300:], "bad_input")
+    return base64.b64encode(out.read_bytes()).decode()
+
+
+MAX_REFS = 4
+
+
+# ---------------------------------------------------------------- music (ACE-Step through the same server)
+
+def music_model() -> str:
+    """The ACE-Step pack the server lists (it makes songs and instrumentals), if one is pulled."""
+    s = configured()
+    if s.get("music_model"):
+        return s["music_model"]
+    try:
+        data = _get("/v1/models").get("data") or []
+    except Exception:  # noqa: BLE001
+        return ""
+    return next((m.get("id") or "" for m in data
+                 if m.get("modality") == "music" or "ace-step" in (m.get("id") or "").lower()), "")
+
+
+MUSIC_MAX_S = 240
+
+
+def make_music(prompt: str, out: Path, *, lyrics: str, duration: float, seed: Optional[int],
+               log: Callable[[str], None], cancel: Callable[[], bool]) -> Path:
+    """A song or instrumental from a style description (and lyrics, or "[instrumental]"), saved as WAV."""
+    if not valid_url(base_url()):
+        raise tools.ToolError("כתובת שרת MLX-Serve חייבת להיות במחשב הזה (127.0.0.1)", "not_allowed")
+    ensure(log, cancel)
+    model = music_model()
+    if not model:
+        raise tools.ToolError("מודל המוזיקה ACE-Step לא נמצא ב־MLX-Serve. מורידים אותו פעם אחת בטרמינל: "
+                              "mlx-serve pull ddalcu/ACE-Step-1.5-XL-Turbo-MLX-Serve-4bit", "not_configured")
+    dur = max(5, min(MUSIC_MAX_S, int(round(duration))))
+    body: Dict[str, Any] = {"model": model, "prompt": prompt[:1000], "lyrics": (lyrics or "[instrumental]")[:4000],
+                            "duration_seconds": dur}
+    if seed is not None:
+        body["seed"] = int(seed)
+    security.audit("agent:music", "ace.music", base_url(), {"model": model, "duration_seconds": dur,
+                                                            "lyrics": bool(lyrics and lyrics != "[instrumental]")})
+    log(f"ACE-Step: {dur} שניות" + (" עם מילים" if lyrics and lyrics != "[instrumental]" else " בלי מילים"))
+    box: Dict[str, Any] = {}
+
+    def run():
+        try:
+            req = urllib.request.Request(base_url() + "/v1/audio/music-generations", data=json.dumps(body).encode(),
+                                         headers={"Content-Type": "application/json"})
+            with urllib.request.urlopen(req, timeout=1800) as r:
+                box["wav"] = r.read()
+        except urllib.error.HTTPError as e:
+            try:
+                msg = json.loads(e.read().decode() or "{}").get("error")
+                msg = msg.get("message") if isinstance(msg, dict) else msg
+            except Exception:  # noqa: BLE001
+                msg = ""
+            box["err"] = tools.ToolError(f"ACE-Step נכשל ({e.code}): {str(msg or e.reason)[:300]}", "render_failed")
+        except Exception as e:  # noqa: BLE001
+            box["err"] = tools.ToolError(f"ACE-Step נכשל: {str(e)[:300]}", "render_failed")
+
+    th = threading.Thread(target=run, daemon=True)
+    th.start()
+    while th.is_alive():
+        th.join(1)
+        if cancel():
+            raise tools.ToolError("בוטל", "cancelled")
+    if "err" in box:
+        raise box["err"]
+    wav = box.get("wav") or b""
+    if wav[:4] != b"RIFF" or wav[8:12] != b"WAVE" or len(wav) < 1000:
+        raise tools.ToolError("ACE-Step החזיר תשובה שאינה קובץ שמע", "render_failed")
+    out.write_bytes(wav)
+    return out
+
+
+def _ref_b64(image: Path, i: int, tmp: Path, job_id: str) -> str:
+    """A reference picture as base64 PNG, whole (not cropped), its long side at most 1024."""
+    out = tmp / f"ref{i}.png"
+    rc, so, se = tools.run([tools.ffmpeg(), "-y", "-v", "error", "-i", str(image), "-vf",
+                            "scale='min(1024,iw)':'min(1024,ih)':force_original_aspect_ratio=decrease",
+                            "-frames:v", "1", str(out)], job_id=job_id, timeout=60, actor="h3")
+    if rc != 0 or not out.exists():
+        raise tools.ToolError("הכנת תמונת רפרנס נכשלה: " + (se or so)[-300:], "bad_input")
     return base64.b64encode(out.read_bytes()).decode()
 
 
@@ -352,7 +459,9 @@ def request_body(prompt: str, *, seed: Optional[int], width: int, height: int, d
 
 def generate(prompt: str, out: Path, *, seed: Optional[int], width: int, height: int, duration: float,
              image: Optional[Path], log: Callable[[str], None], cancel: Callable[[], bool], job_id: str,
-             loras: Optional[List[Dict[str, Any]]] = None) -> Path:
+             loras: Optional[List[Dict[str, Any]]] = None, refs: Optional[List[Path]] = None) -> Path:
+    """refs: approved reference pictures (characters, place). Used only without a first frame and only when the
+    reference pack is pulled; then that pack draws the same faces and clothes from them."""
     t = test_connection()
     if not t["ok"]:
         raise tools.ToolError(t["error"], t.get("kind", "not_configured"))
@@ -368,8 +477,13 @@ def generate(prompt: str, out: Path, *, seed: Optional[int], width: int, height:
         if image is not None:
             body["first_frame_image"] = _frame_b64(image, body["width"], body["height"], tmp, job_id, log)
             log("תמונת פתיחה: נשלחה ל־H3")
+        elif refs and ref_model():
+            body["model"] = ref_model()
+            body["ref_images"] = [_ref_b64(r, i, tmp, job_id) for i, r in enumerate(refs[:MAX_REFS])]
+            log(f"H3 רפרנסים: {len(body['ref_images'])} תמונות מאושרות נשלחו (אותן דמויות בכל שוט)")
         security.audit("agent:video_operator", "h3.render", base_url(),
-                       {k: v for k, v in body.items() if k not in ("first_frame_image", "prompt")})
+                       {**{k: v for k, v in body.items() if k not in ("first_frame_image", "ref_images", "prompt")},
+                        "ref_images": len(body.get("ref_images") or [])})
         res = _call(body, float(s.get("timeout_s") or 5400), cancel, log)
         _mux(res, out, tmp, job_id, log)
     return out

@@ -419,6 +419,47 @@ class StudioTests(unittest.TestCase):
              "submit/poll/download, restart re-attach without resubmission, render failure, server down", True,
              "MOCK — not verified against a real ComfyUI")
 
+    def test_29_music_from_ace_step(self):
+        """A song made on this computer (ACE-Step through MLX-Serve): it becomes the project's song only when there is
+        none, is analysed, and a second one never replaces the first without being asked."""
+        import socket
+        c = self.c
+        sk = socket.socket(); sk.bind(("127.0.0.1", 0)); port = sk.getsockname()[1]; sk.close()
+        mock = subprocess.Popen([PY, str(ROOT / "tests" / "mock_h3.py"), str(port), str(WORK / "h3req.jsonl")])
+        self.addCleanup(mock.kill)
+        old = c.get("/api/settings")["h3"]
+        self.addCleanup(lambda: c.patch("/api/settings", {"h3": old}))
+        c.patch("/api/settings", {"h3": {"url": f"http://127.0.0.1:{port}"}})
+        wait_until(lambda: c.get("/api/music/engine")["model"], 20, what="ACE in the mock")
+        pid = c.post("/api/projects", {"name": "מוזיקה מקומית"})["id"]
+        c.post(f"/api/projects/{pid}/music/generate", {"prompt": " "}, expect=400)
+        j1 = c.post(f"/api/projects/{pid}/music/generate", {"prompt": "calm guitar", "duration": 3})["job_id"]
+        done = lambda j: next((x for x in c.get(f"/api/jobs?project_id={pid}")["jobs"]
+                               if x["id"] == j and x["status"] in ("succeeded", "failed")), None)
+        r1 = wait_until(lambda: done(j1), 120, what="music job")
+        self.assertEqual(r1["status"], "succeeded", r1.get("error"))
+        doc = c.get(f"/api/projects/{pid}")
+        a1 = next(a for a in doc["assets"] if a["id"] == r1["result"]["asset_id"])
+        self.assertEqual((a1["type"], a1["origin"]), ("audio", "generated"))
+        self.assertEqual(doc["music"]["asset_id"], a1["id"])
+        an = wait_until(lambda: next((x for x in c.get(f"/api/jobs?project_id={pid}")["jobs"]
+                                      if x["type"] == "analyze_audio" and x["status"] in ("succeeded", "failed")), None),
+                        120, what="analysis")
+        self.assertEqual(an["status"], "succeeded", an.get("error"))
+        # a second one without "replace": kept as a file, the song stays
+        j2 = c.post(f"/api/projects/{pid}/music/generate", {"prompt": "drums", "duration": 3})["job_id"]
+        r2 = wait_until(lambda: done(j2), 120, what="second music job")
+        doc = c.get(f"/api/projects/{pid}")
+        self.assertEqual(doc["music"]["asset_id"], a1["id"])
+        self.assertFalse(r2["result"]["is_song"])
+        # with "replace": the new one is the song, the old file is still in the project
+        j3 = c.post(f"/api/projects/{pid}/music/generate", {"prompt": "piano", "duration": 3, "replace": True})["job_id"]
+        r3 = wait_until(lambda: done(j3), 120, what="replacing music job")
+        doc = c.get(f"/api/projects/{pid}")
+        self.assertEqual(doc["music"]["asset_id"], r3["result"]["asset_id"])
+        self.assertTrue(any(a["id"] == a1["id"] for a in doc["assets"]))
+        self.assertTrue((DATA / "projects" / pid / a1["path"]).exists())
+
     def test_28_comfy_cancel_restart_and_double_click(self):
         """The ComfyUI connection under the failures seen in real use (MOCK ComfyUI): a cancel never stops
         another app's render, a prompt lost in a ComfyUI restart is sent again to the same shot, a second click

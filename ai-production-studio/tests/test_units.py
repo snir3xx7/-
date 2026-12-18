@@ -1036,6 +1036,67 @@ class H3Engine(unittest.TestCase):
         self.assertTrue(h3_adapter.unload())
         self.assertTrue(h3_adapter.stop_ours())
 
+    def test_reference_pack_takes_the_approved_pictures(self):
+        import json, os, subprocess
+        from backend import config, h3_adapter, tools
+        os.environ["MOCK_H3_REF"] = "1"
+        self.addCleanup(os.environ.pop, "MOCK_H3_REF", None)
+        self._fake_binary()
+        config.save_settings({"h3": {**h3_adapter.discover(), "url": f"http://127.0.0.1:{self.port}"}})
+        pics = []
+        for i, c in enumerate(("red", "blue", "green", "white", "black")):
+            pics.append(self.t / f"r{i}.png")
+            subprocess.run([tools.ffmpeg(), "-y", "-v", "error", "-f", "lavfi", "-i", f"color={c}:s=2000x1000",
+                            "-frames:v", "1", str(pics[-1])], check=True)
+        h3_adapter.ensure()
+        # the text/first-frame pack stays the default even when the reference pack is listed first
+        self.assertEqual(h3_adapter.model_id(), "ddalcu/MiniMax-H3-FL2VA-MLX-Serve-4bit")
+        self.assertEqual(h3_adapter.ref_model(), "gabrielrocco/MiniMax-H3-Ref2VA-MLX-Serve-4bit")
+        out = self.t / "ref.mp4"
+        lines = []
+        h3_adapter.generate("two friends talk", out, seed=3, width=1920, height=1080, duration=2.0, image=None,
+                            refs=pics, log=lines.append, cancel=lambda: False, job_id="j2")
+        body = [json.loads(x) for x in self.log.read_text().splitlines()][-1]["body"]
+        self.assertEqual(body["model"], "gabrielrocco/MiniMax-H3-Ref2VA-MLX-Serve-4bit")
+        self.assertEqual(len(body["ref_images"]), 4)          # at most 4
+        self.assertNotIn("first_frame_image", body)
+        import base64
+        png = base64.b64decode(body["ref_images"][0])
+        w, h = int.from_bytes(png[16:20], "big"), int.from_bytes(png[20:24], "big")
+        self.assertEqual((w, h), (1024, 512))                  # whole picture, long side 1024, not cropped
+        self.assertTrue(out.exists())
+        # a first frame wins: the normal pack, no references
+        h3_adapter.generate("x", self.t / "ff.mp4", seed=3, width=640, height=360, duration=1.0, image=pics[0],
+                            refs=pics, log=lines.append, cancel=lambda: False, job_id="j3")
+        body = [json.loads(x) for x in self.log.read_text().splitlines()][-1]["body"]
+        self.assertEqual(body["model"], "ddalcu/MiniMax-H3-FL2VA-MLX-Serve-4bit")
+        self.assertNotIn("ref_images", body)
+        self.assertTrue(h3_adapter.unload())
+
+    def test_music_from_ace_step(self):
+        import json
+        from backend import config, h3_adapter, media, tools
+        self._fake_binary()
+        config.save_settings({"h3": {**h3_adapter.discover(), "url": f"http://127.0.0.1:{self.port}"}})
+        h3_adapter.ensure()
+        self.assertEqual(h3_adapter.music_model(), "ddalcu/ACE-Step-1.5-XL-Turbo-MLX-Serve-4bit")
+        self.assertEqual(h3_adapter.model_id(), "ddalcu/MiniMax-H3-FL2VA-MLX-Serve-4bit")   # never the music pack
+        out = self.t / "song.wav"
+        lines = []
+        h3_adapter.make_music("warm acoustic guitar", out, lyrics="", duration=999, seed=4, log=lines.append,
+                              cancel=lambda: False)
+        body = [json.loads(x) for x in self.log.read_text().splitlines()][-1]["body"]
+        self.assertEqual(body["duration_seconds"], h3_adapter.MUSIC_MAX_S)   # capped
+        self.assertEqual(body["lyrics"], "[instrumental]")
+        self.assertEqual(body["seed"], 4)
+        m = media.probe(out)
+        self.assertTrue(m.get("has_audio") or m.get("duration"), m)
+        with self.assertRaises(tools.ToolError):   # a bad answer is refused, nothing written
+            config.save_settings({"h3": {**config.load_settings()["h3"], "music_model": "nope"}})
+            h3_adapter.make_music("x", self.t / "bad.wav", lyrics="", duration=5, seed=None, log=lines.append,
+                                  cancel=lambda: False)
+        self.assertFalse((self.t / "bad.wav").exists())
+
     def test_refuses_a_server_elsewhere(self):
         from backend import config, h3_adapter, tools
         config.save_settings({"h3": {"url": "http://10.0.0.2:11234"}})

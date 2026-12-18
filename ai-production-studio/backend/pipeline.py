@@ -287,15 +287,31 @@ def h_render_take(job, ctx):
                 image = projects.asset_path(pid, asset)
                 settings["image_ref_used"] = ref["id"]
                 settings["image_ref_asset"] = asset["id"]
+        refs = []
+        if not sf and h3_adapter.ref_model():
+            # the reference pack keeps the same faces from up to 4 approved pictures, instead of the first one
+            # becoming the opening frame
+            for rid in shot.get("ref_ids") or []:
+                ref = next((r for r in doc.get("references", []) if r["id"] == rid), None)
+                asset = next((a for a in doc["assets"] if ref and a["id"] == ref["asset_id"]), None)
+                if asset and asset["type"] == "image":
+                    refs.append((ref["id"], projects.asset_path(pid, asset)))
+            refs = refs[:h3_adapter.MAX_REFS]
+            if refs:
+                image = None
+                settings.pop("image_ref_used", None)
+                settings.pop("image_ref_asset", None)
+                settings["refs_used"] = [r[0] for r in refs]
         out = takes_dir / f"{shot['id']}_{tid}.mp4"
         from . import loras as _lo
         lora_ent = _shot_loras(doc, shot, "h3", ctx, settings)
         prompt = _lo.add_triggers(prompt, lora_ent)
         h3_adapter.generate(prompt, out, seed=seed, width=spec["width"], height=spec["height"], duration=take_dur,
-                            image=image, log=ctx.log, cancel=ctx.cancelled, job_id=job["id"], loras=lora_ent)
+                            image=image, log=ctx.log, cancel=ctx.cancelled, job_id=job["id"], loras=lora_ent,
+                            refs=[r[1] for r in refs] or None)
         files = [out]
         origin = "h3"
-        settings.update({"seed": seed, "model": "MiniMax H3" + (" Turbo" if h3_adapter.turbo_ready()
+        settings.update({"seed": seed, "model": "MiniMax H3" + (" ref2va" if refs else "") + (" Turbo" if h3_adapter.turbo_ready()
                                                                 and h3_adapter.configured().get("turbo", True) else "")})
     elif engine == "mlx":
         out = projects.assets_dir(pid, "stills") / f"{shot['id']}_{tid}.png"

@@ -18,7 +18,7 @@ from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTextResponse, RedirectResponse, Response
 from pydantic import BaseModel
 
-from . import (activity, remote, aistudio, approvals, bridge, builtin_wf, cloud, loras, comfy, comfylaunch, config, db, editor, exports, jobs, h3_adapter, llm, lookbook, ltx_adapter, media, mlx_adapter, moments, reference, updater, enhance, lyrics,
+from . import (activity, remote, aistudio, approvals, bridge, builtin_wf, cloud, loras, comfy, comfylaunch, config, db, editor, exports, jobs, h3_adapter, llm, lookbook, ltx_adapter, media, mlx_adapter, moments, music_gen, reference, updater, enhance, lyrics,
                orchestrator, pipeline, planner, projects, security, skills, speech, syscheck, tools, turbomlx)
 
 app = FastAPI(title="אולפן הפקה AI", docs_url=None, redoc_url=None, openapi_url=None)
@@ -1406,6 +1406,38 @@ def music_analyze(pid: str, body: AssetRef):
         d["music"] = {**(d.get("music") or {}), "asset_id": a["id"]}
     projects.mutate(pid, mut, "בחירת שיר", "user")
     return {"job_id": jobs.enqueue(pid, "analyze_audio", f"ניתוח {a['filename']}", {"asset_id": a["id"]})}
+
+
+class MusicGen(BaseModel):
+    prompt: str
+    lyrics: str = ""
+    duration: float = 30
+    seed: Optional[int] = None
+    replace: bool = False
+
+
+@app.get("/api/music/engine")
+def music_engine():
+    """Is ACE-Step ready in MLX-Serve? (the server the H3 engine uses)"""
+    try:
+        up = h3_adapter._up()
+        model = h3_adapter.music_model() if up else ""
+    except Exception:  # noqa: BLE001
+        up, model = False, ""
+    return {"ok": bool(model) or (not up and h3_adapter.can_launch()), "running": up, "model": model,
+            "max_s": h3_adapter.MUSIC_MAX_S}
+
+
+@app.post("/api/projects/{pid}/music/generate")
+def music_generate(pid: str, body: MusicGen):
+    projects.get(pid)
+    if not body.prompt.strip():
+        err(400, "תאר את הסגנון: כלים, קצב, מצב רוח")
+    jid = jobs.enqueue(pid, "music_generate", "מוזיקה חדשה (ACE-Step)",
+                       {"prompt": body.prompt.strip(), "lyrics": body.lyrics.strip(),
+                        "duration": max(5.0, min(float(h3_adapter.MUSIC_MAX_S), body.duration)),
+                        "seed": body.seed, "replace": body.replace, "engine": "ace"}, heavy=True, max_attempts=2)
+    return {"job_id": jid}
 
 
 @app.post("/api/projects/{pid}/music/board")

@@ -65,6 +65,46 @@ function Wave({ an, audio }: { an: any; audio: React.RefObject<HTMLAudioElement>
   );
 }
 
+function MusicMaker({ pid, hasSong }: { pid: string; hasSong: boolean }) {
+  const [eng, setEng] = useState<any>(null);
+  const [style, setStyle] = useState("");
+  const [lyrics, setLyrics] = useState("");
+  const [secs, setSecs] = useState(30);
+  const [replace, setReplace] = useState(false);
+  const [busy, setBusy] = useState(false);
+  useEffect(() => { api.get("/api/music/engine").then(setEng).catch(() => setEng({ ok: false })); }, []);
+  if (eng && !eng.ok) return null;  // no ACE-Step on this computer: nothing to offer
+  const go = async () => {
+    setBusy(true);
+    const r = await run(api.post(`/api/projects/${pid}/music/generate`,
+      { prompt: style, lyrics, duration: secs, replace: hasSong && replace }),
+      hasSong && !replace ? "בתור — יישמר בקבצים, השיר הנוכחי נשאר" : "בתור — כשיסתיים ייכנס כשיר של הפרויקט וינותח");
+    setBusy(false);
+    if (r) setStyle("");
+  };
+  return (
+    <details className="panel" open={!hasSong}>
+      <summary><b>🎵 צור מוזיקה במחשב הזה (ACE‑Step)</b></summary>
+      <div className="col" style={{ marginTop: 8 }}>
+        <input value={style} onChange={(e) => setStyle(e.target.value)} dir="auto"
+          placeholder="סגנון: כלים, קצב, מצב רוח (באנגלית עובד הכי טוב) — למשל: warm acoustic guitar, 90 bpm, hopeful" />
+        <textarea value={lyrics} onChange={(e) => setLyrics(e.target.value)} rows={3} dir="auto"
+          placeholder="מילים (לא חובה). ריק = בלי שירה" />
+        <div className="row">
+          <label>אורך: <input type="number" min={5} max={eng?.max_s || 240} value={secs}
+            onChange={(e) => setSecs(Number(e.target.value) || 30)} style={{ width: 70 }} /> שניות</label>
+          {hasSong && (
+            <label><input type="checkbox" checked={replace} onChange={(e) => setReplace(e.target.checked)} />
+              {" "}להחליף את השיר הנוכחי (הקובץ הישן נשמר)</label>)}
+          <span className="grow" />
+          <button className="primary" disabled={busy || !style.trim()} onClick={go}>צור</button>
+        </div>
+        <div className="muted" style={{ fontSize: 12 }}>רץ רק במחשב שלך, בלי שליחה החוצה. ACE‑Step 1.5, רישיון MIT.</div>
+      </div>
+    </details>
+  );
+}
+
 export default function MusicTab({ pid, doc, reload }: TabProps) {
   const audio = useRef<HTMLAudioElement>(null);
   const m = doc.music;
@@ -82,6 +122,7 @@ export default function MusicTab({ pid, doc, reload }: TabProps) {
       <div className="col">
         <UploadZone pid={pid} onDone={reload} />
         <Empty>העלה שיר או אודיו (בחר ״שיר / פסקול״) כדי לבנות קליפ לפי המוזיקה.</Empty>
+        <MusicMaker pid={pid} hasSong={false} />
       </div>
     );
   return (
@@ -94,6 +135,7 @@ export default function MusicTab({ pid, doc, reload }: TabProps) {
             {an ? "נתח מחדש" : "נתח שיר"}
           </button>
         </div>
+        {asset.origin === "generated" && <span className="badge">נוצר ב־ACE‑Step במחשב הזה</span>}
         <audio ref={audio} src={fileUrl(pid, asset.path)} controls style={{ width: "100%" }} />
         {an ? (
           <>
@@ -196,6 +238,7 @@ export default function MusicTab({ pid, doc, reload }: TabProps) {
           <p className="muted">לא חותכים על כל פעימה: חיתוכים מוצמדים לפעימה רק כשהיא קרובה. סך משכי השוטים = אורך השיר, בלי פערים.</p>
         </div>
       )}
+      <MusicMaker pid={pid} hasSong />
     </div>
   );
 }
