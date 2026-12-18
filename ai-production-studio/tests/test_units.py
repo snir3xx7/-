@@ -787,6 +787,25 @@ class SelfUpdate(unittest.TestCase):
         self.assertIn("nohup", sh)
 
 
+class ChildPathTests(unittest.TestCase):
+    def test_bare_mac_path_still_reaches_the_studios_ffmpeg(self):
+        """Opened by a double click the studio gets PATH=/usr/bin:/bin:/usr/sbin:/sbin; LTX looks for ffmpeg on its
+        own PATH and failed ("ffmpeg not found on PATH", seen on the Mac). Child tools get the studio's ffmpeg folder."""
+        import os, shutil, stat
+        d = Path(tempfile.mkdtemp())
+        ff = d / "ffmpeg"
+        ff.write_text("#!/bin/sh\nexit 0\n")
+        ff.chmod(ff.stat().st_mode | stat.S_IEXEC)
+        with mock.patch.dict(os.environ, {"PATH": "/usr/bin:/bin:/usr/sbin:/sbin"}), \
+                mock.patch.object(tools, "tool_path", lambda n: str(ff) if n == "ffmpeg" else None):
+            env = tools.child_env({"HF_HUB_OFFLINE": "1"})
+            self.assertEqual(env["HF_HUB_OFFLINE"], "1")
+            self.assertTrue(env["PATH"].startswith("/usr/bin:/bin:/usr/sbin:/sbin"))   # nothing taken away
+            self.assertIn(str(d), env["PATH"].split(os.pathsep))   # the folder of the ffmpeg the studio uses
+            self.assertTrue(shutil.which("ffmpeg", path=env["PATH"]))
+            self.assertIn("/opt/homebrew/bin", env["PATH"].split(os.pathsep)) if os.path.isdir("/opt/homebrew/bin") else None
+
+
 class VideoInstallerTests(unittest.TestCase):
     def test_runs_without_questions_for_an_agent(self):
         import shutil, subprocess, tempfile

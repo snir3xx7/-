@@ -1,0 +1,177 @@
+import React, { useEffect, useRef, useState } from "react";
+import { api, dataUrl, fileUrl } from "../api";
+import { run, toast } from "../ui";
+
+// One photo -> a short vertical video. The server cuts two 9:16 frames from the photo itself and the usual
+// producer renders, checks, edits and exports them; this card only shows the real state of each step.
+
+const KEY = "studio.photoVideo.pid";
+const SHOT_HE: Record<string, string> = {
+  waiting: "ממתין", queued: "בתור", running: "מרנדר…", checking: "בודק איכות", done: "מוכן ✅", failed: "נכשל ❌",
+};
+const STEP_ICON: Record<string, string> = { done: "✅", active: "⏳", waiting: "⏸", failed: "❌", skipped: "⏭", pending: "·" };
+const side = (b: number[]) => {
+  const c = (b[0] + b[2]) / 2;
+  return c < 0.38 ? "משמאל" : c > 0.62 ? "מימין" : "באמצע";
+};
+
+export default function PhotoVideo({ onChanged }: { onChanged: () => void }) {
+  const [pid, setPid] = useState<string>(() => localStorage.getItem(KEY) || "");
+  const [chk, setChk] = useState<any>(null);
+  const [st, setSt] = useState<any>(null);
+  const [person, setPerson] = useState<number | null>(null);
+  const [prompt, setPrompt] = useState("");
+  const [busy, setBusy] = useState("");
+  const fileIn = useRef<HTMLInputElement>(null);
+
+  // the run survives a refresh: the project id is kept, the state always comes from the server
+  useEffect(() => {
+    if (!pid) return;
+    let stop = false;
+    const tick = () =>
+      api.get(`/api/projects/${pid}/photo-video`).then((s: any) => {
+        if (stop) return;
+        setSt(s);
+        if (s.check && !chk) setChk(s.check);
+      }).catch(() => { if (!stop) { localStorage.removeItem(KEY); setPid(""); } });
+    tick();
+    const t = setInterval(tick, 3000);
+    return () => { stop = true; clearInterval(t); };
+  }, [pid]);
+
+  const pick = async (f?: File | null) => {
+    if (!f) return;
+    if (!f.type.startsWith("image/")) return toast("צריך קובץ תמונה", "err");
+    setBusy("מעלה את התמונה…");
+    try {
+      const p: any = await run(api.post("/api/projects", { name: "סרטון מתמונה" }));
+      if (!p) return;
+      const up: any = await run(api.upload(p.id, f, "character"));
+      if (!up?.asset_id) return;
+      setBusy("בודק את התמונה: גודל, חדות וכמה אנשים יש בה…");
+      const c: any = await run(api.post(`/api/projects/${p.id}/photo-video/check`, { asset_id: up.asset_id }));
+      if (!c) return;
+      localStorage.setItem(KEY, p.id);
+      setPerson(c.people?.length === 1 ? 0 : null);
+      setChk(c);
+      setSt(null);
+      setPid(p.id);
+      onChanged();
+    } finally {
+      setBusy("");
+    }
+  };
+
+  const start = async () => {
+    if (!pid || !chk) return;
+    setBusy("מכין את השוטים…");
+    try {
+      const r = await run(api.post(`/api/projects/${pid}/photo-video`, {
+        asset_id: chk.asset_id, person: chk.need_pick ? person : null, prompt,
+      }));
+      if (r) { setSt(r); toast("התחלנו. אפשר לסגור את הדפדפן: ההפקה ממשיכה לבד"); onChanged(); }
+    } finally {
+      setBusy("");
+    }
+  };
+
+  const redo = async (sid: string) => {
+    const r = await run(api.post(`/api/projects/${pid}/photo-video/redo/${sid}`, {}));
+    if (r) { setSt(r); toast(`${sid} נוצר מחדש. השוט השני נשאר כמו שהוא`); }
+  };
+
+  const reset = () => {
+    localStorage.removeItem(KEY);
+    setPid(""); setChk(null); setSt(null); setPerson(null); setPrompt("");
+  };
+
+  const started = !!(st && st.shots && st.shots.length);
+
+  return (
+    <div className="hero-card photo-video">
+      <div className="row" style={{ justifyContent: "space-between" }}>
+        <h2 style={{ margin: 0 }}>📸 תמונה אחת ← סרטון</h2>
+        {pid && <button className="small ghost" onClick={reset} disabled={!!busy}>תמונה חדשה</button>}
+      </div>
+      <p className="hint">מעלים תמונה של אדם, ומקבלים סרטון אנכי קצר (9:16, כ־10 שניות) משני שוטים: תקריב וזווית רחבה יותר. הפנים נלקחות מהתמונה עצמה.</p>
+
+      {!pid && (
+        <div className="attach" role="button" tabIndex={0} onClick={() => fileIn.current?.click()}
+          onDragOver={(e) => e.preventDefault()} onDrop={(e) => { e.preventDefault(); pick(e.dataTransfer.files?.[0]); }}>
+          {busy ? <><span className="spinner" /> {busy}</> : <>📷 גרור לכאן תמונה או לחץ כדי לבחור</>}
+          <input ref={fileIn} type="file" accept="image/*" style={{ display: "none" }}
+            onChange={(e) => { pick(e.target.files?.[0]); e.target.value = ""; }} />
+        </div>
+      )}
+
+      {pid && chk && !started && (
+        <>
+          {(chk.warnings || []).map((w: string, i: number) => <div key={i} className="hint warn">⚠️ {w}</div>)}
+          {chk.need_pick && (
+            <div>
+              <label className="step-lb">יש בתמונה כמה אנשים. מי יופיע בסרטון?</label>
+              <div className="row">
+                {chk.people.map((p: any, i: number) => (
+                  <button key={i} className={`small ${person === i ? "" : "ghost"}`} onClick={() => setPerson(i)}>
+                    {person === i ? "✓ " : ""}אדם {i + 1} ({side(p.box)}){p.who ? ` · ${p.who}` : ""}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+          <label className="step-lb">מה יקרה בסרטון? (לא חובה)</label>
+          <textarea className="hero-input" style={{ minHeight: 60 }} value={prompt} onChange={(e) => setPrompt(e.target.value)}
+            placeholder="למשל: מחייכת למצלמה ברוח קלה" disabled={!!busy} aria-label="תיאור לסרטון" />
+          <div className="row" style={{ justifyContent: "center" }}>
+            <button onClick={start} disabled={!!busy || (chk.need_pick && person === null)}>
+              {busy ? <><span className="spinner" /> {busy}</> : "🎬 צור סרטון"}
+            </button>
+          </div>
+        </>
+      )}
+
+      {started && (
+        <>
+          {st.note && <div className="hint warn">⚠️ {st.note}</div>}
+          <div className="pv-steps" aria-label="שלבי ההפקה">
+            {(st.steps || []).filter((x: any) => x.status !== "skipped").map((x: any) => (
+              <span key={x.key} className={`pv-step ${x.status}`} title={x.detail || ""}>
+                {STEP_ICON[x.status] || "·"} {x.label}
+              </span>
+            ))}
+          </div>
+          {st.halted && <div className="hint warn">⏹ {st.halted}</div>}
+          <div className="pv-shots">
+            {st.shots.map((s: any) => (
+              <div key={s.id} className="pv-shot" data-shot={s.id}>
+                <div className="row" style={{ justifyContent: "space-between" }}>
+                  <b>{s.id} · {s.title}</b>
+                  <span className={`badge ${s.status}`}>{SHOT_HE[s.status] || s.status}</span>
+                </div>
+                {s.take ? (
+                  <video src={fileUrl(pid, s.take)} controls muted loop playsInline />
+                ) : s.frame ? (
+                  <img src={fileUrl(pid, s.frame)} alt={`תמונת פתיחה ${s.id}`} />
+                ) : null}
+                {s.attempts > 0 && <div className="hint">ניסיונות: {s.attempts}</div>}
+                {s.error && s.status === "failed" && <div className="hint warn">{s.error}</div>}
+                {!st.active && (s.status === "failed" || s.status === "done") && (
+                  <button className="small ghost" onClick={() => redo(s.id)}>↻ צור את השוט הזה מחדש</button>
+                )}
+              </div>
+            ))}
+          </div>
+          {st.film ? (
+            <div className="pv-film">
+              <label className="step-lb">🎉 הסרטון מוכן</label>
+              <video src={dataUrl(st.film.path)} poster={st.film.poster ? dataUrl(st.film.poster) : undefined} controls playsInline />
+              <a className="button" href={dataUrl(st.film.path)} download>⬇️ הורדה</a>
+            </div>
+          ) : st.active ? (
+            <div className="hint"><span className="spinner" /> עובד על זה{st.engine ? ` (${st.engine})` : ""}. אפשר לסגור את הדפדפן ולחזור אחר כך.</div>
+          ) : null}
+        </>
+      )}
+    </div>
+  );
+}

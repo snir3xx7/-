@@ -524,3 +524,17 @@ option { background: #0e1322; color: var(--text); }
 .lora-key { margin-top: 8px; }
 .lora-key summary { cursor: pointer; }
 .lora-key p { margin: 6px 0; }
+
+/* one photo -> video */
+.hero-card.photo-video { display: flex; flex-direction: column; gap: 10px; margin-top: 16px; }
+.photo-video .warn { color: var(--warn, #e0a030); }
+.pv-steps { display: flex; flex-wrap: wrap; gap: 6px; }
+.pv-step { font-size: 12px; padding: 3px 8px; border-radius: 999px; background: rgba(255, 255, 255, 0.06); opacity: 0.7; }
+.pv-step.active, .pv-step.waiting { opacity: 1; outline: 1px solid var(--accent2); }
+.pv-step.done { opacity: 1; }
+.pv-step.failed { opacity: 1; outline: 1px solid #e05050; }
+.pv-shots { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 10px; }
+.pv-shot { display: flex; flex-direction: column; gap: 6px; padding: 8px; border-radius: 10px; background: rgba(255, 255, 255, 0.04); }
+.pv-shot img, .pv-shot video { width: 100%; aspect-ratio: 9 / 16; object-fit: cover; border-radius: 8px; background: #000; }
+.pv-film { display: flex; flex-direction: column; gap: 8px; align-items: center; }
+.pv-film video { width: min(100%, 320px); aspect-ratio: 9 / 16; border-radius: 10px; background: #000; }

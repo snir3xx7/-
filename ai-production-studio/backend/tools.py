@@ -89,6 +89,28 @@ def ffmpeg_filters() -> set:
     return _filters_cache
 
 
+def child_env(extra: Optional[Dict[str, str]] = None) -> Dict[str, str]:
+    """The environment for a tool the studio starts. Opened by a double click, the studio gets macOS's bare PATH
+    (/usr/bin:/bin:...), so a tool that looks for ffmpeg itself (LTX) would not find the one the studio uses:
+    the folders of the studio's own ffmpeg/ffprobe and the usual install folders go on its PATH."""
+    env = {**os.environ, **(extra or {})}
+    have = [d for d in (env.get("PATH") or "").split(os.pathsep) if d]
+    add: List[str] = []
+    for name in ("ffmpeg", "ffprobe"):
+        try:
+            t = tool_path(name)
+        except Exception:  # noqa: BLE001
+            t = None
+        if t:
+            add.append(os.path.dirname(t))
+    add += [d for d in SEARCH_DIRS if os.path.isdir(d)]
+    for d in add:
+        if d and d not in have:
+            have.append(d)
+    env["PATH"] = os.pathsep.join(have)
+    return env
+
+
 def run(args: List[str], *, job_id: Optional[str] = None, timeout: float = 3600,
         log: Optional[Callable[[str], None]] = None, actor: str = "tool",
         cancel_check: Optional[Callable[[], bool]] = None, cwd: Optional[str] = None,
@@ -114,8 +136,7 @@ def run(args: List[str], *, job_id: Optional[str] = None, timeout: float = 3600,
     if log:
         log("$ " + " ".join(_short(a) for a in args))
     p = subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, cwd=cwd,
-                         stdin=subprocess.DEVNULL, errors="replace",
-                         env={**os.environ, **env} if env else None)
+                         stdin=subprocess.DEVNULL, errors="replace", env=child_env(env))
     if job_id:
         with _procs_lock:
             _procs[job_id] = p

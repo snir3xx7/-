@@ -128,6 +128,10 @@ async function chat(page, text, expect) {
       tiles0 >= 2 && found === 1 && afterHide === 0 && (await page.locator(".prod-tile").count()) === tiles0,
       `tiles ${tiles0}, found ${found}, after hide ${afterHide}`);
     await page.goto(launch.replace(/launch.*/, "#/home"));
+    await page.locator(".photo-video").waitFor({ timeout: 10000 }).catch(() => {});
+    ok("home: one photo -> video card with an image-only picker",
+      (await page.locator(".photo-video").getByText("תמונה אחת ← סרטון").count()) === 1
+      && (await page.locator('.photo-video input[type="file"][accept="image/*"]').count()) === 1);
     await setEngine("auto");
     await page.evaluate(() => localStorage.setItem("advanced", "1"));
     await page.reload();

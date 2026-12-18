@@ -4,6 +4,7 @@ import { run, toast } from "../ui";
 import { setCurrentPid } from "./Home";
 import { NowRunning, ProductionsList, dur as hm } from "./Productions";
 import { LoraLink } from "./LoraPanel";
+import PhotoVideo from "./PhotoVideo";
 
 // One box → finished film. The idea (and any attached files) goes to the producer as the same "produce from
 // scratch" command the chat understands, so the run follows the studio's own rules — nothing is bypassed.
@@ -393,6 +394,7 @@ export default function AutoProduce({ projects, onChanged }: { projects: any[]; 
         </div>
       </div>
       <h3 className="section-title">ההפקות האחרונות</h3>
+      <PhotoVideo onChanged={() => { onChanged(); setListKey((k) => k + 1); }} />
       <ProductionsList key={listKey} limit={3} compact />
     </div>
   );

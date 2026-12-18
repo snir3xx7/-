@@ -179,7 +179,7 @@ def ensure(log: Callable[[str], None] = lambda s: None, cancel: Callable[[], boo
                 args = launch_args()
                 config.LOGS_DIR.mkdir(parents=True, exist_ok=True)
                 logf = open(config.LOGS_DIR / "h3-server.log", "ab")
-                env = dict(os.environ)
+                env = tools.child_env()
                 env.pop("STUDIO_TOKEN", None)
                 p = subprocess.Popen(args, cwd=str(Path(args[0]).parent), stdout=logf, stderr=subprocess.STDOUT,
                                      stdin=subprocess.DEVNULL, start_new_session=True, env=env)

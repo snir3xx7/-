@@ -13,7 +13,7 @@ import urllib.parse
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
 
-from . import config, security
+from . import config, security, tools
 
 PID_FILE = "comfyui.pid"
 # extra launch flags we keep when ComfyUI was already running with them (memory tuning only, never paths)
@@ -183,7 +183,7 @@ def ensure(log: Callable[[str], None] = lambda s: None, cancel: Callable[[], boo
                 args = _args(port)
                 config.LOGS_DIR.mkdir(parents=True, exist_ok=True)
                 logf = open(config.LOGS_DIR / "comfyui.log", "ab")
-                env = dict(os.environ)
+                env = tools.child_env()
                 env.pop("STUDIO_TOKEN", None)
                 env["PYTORCH_ENABLE_MPS_FALLBACK"] = env.get("PYTORCH_ENABLE_MPS_FALLBACK", "1")
                 p = subprocess.Popen([r["python"]] + args, cwd=r["dir"], stdout=logf, stderr=subprocess.STDOUT,
