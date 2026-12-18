@@ -1292,5 +1292,65 @@ class OutdatedLookPictures(unittest.TestCase):
         self.assertIsNone(fr["selected"])
 
 
+class AgentDecides(unittest.TestCase):
+    """The user writes what they want; length, format and each file's role come from their words."""
+
+    def test_length_and_format_from_words(self):
+        P = planner.parse_request
+        self.assertEqual(P("תפיק לי מאפס סרטון לטיקטוק על חתול").get("aspect"), "9:16")
+        self.assertEqual(P("תפיק לי מאפס סרטון לטיקטוק על חתול").get("intent"), "auto_produce")
+        self.assertEqual(P("קליפ של דקה וחצי").get("duration"), 90.0)
+        self.assertEqual(P("סרטון של 2 דקות ביוטיוב").get("duration"), 120.0)
+        self.assertEqual(P("סרטון של חצי דקה בריבוע").get("aspect"), "1:1")
+        self.assertEqual(P("קליפ של 5 שניות ב־16:9").get("duration"), 5.0)
+        self.assertEqual(P("תעשה מזה שורט").get("intent"), "talking_short")
+
+    def test_role_from_words(self):
+        R = orchestrator._role_from_words
+        self.assertEqual(R("סרטון בסגנון של התמונה"), "style")
+        self.assertEqual(R("פרסומת לבקבוק הבושם הזה"), "object")
+        self.assertEqual(R("אני רוקד בחתונה"), "character")
+        self.assertEqual(R("סרטון שמצולם בחדר הזה"), "location")
+        self.assertIsNone(R("משהו יפה"))
+
+    def _doc(self):
+        return {"brief": {"aspect": "16:9"}, "music": {},
+                "assets": [{"id": "a1", "type": "image", "name": "me.jpg"}, {"id": "v1", "type": "video", "name": "x.mp4",
+                                                                            "auto_role": True, "origin": "upload"}],
+                "references": [{"id": "r1", "asset_id": "a1", "role": "style", "auto_role": True}]}
+
+    def _run(self, text, vision=None):
+        doc = self._doc()
+        def mutate(pid, fn, *a, **k):
+            fn(doc)
+            return doc
+        req = planner.parse_request(text)
+        with mock.patch.object(orchestrator.projects, "mutate", side_effect=mutate), \
+                mock.patch.object(orchestrator, "_role_from_picture", return_value=vision):
+            chosen, text2 = orchestrator._agent_choices("p1", doc, text, req)
+        return doc, req, chosen, text2
+
+    def test_words_decide_when_the_picture_cannot(self):
+        doc, req, chosen, text = self._run("תפיק לי מאפס אני רוקד בחתונה")
+        self.assertEqual(doc["references"][0]["role"], "character")
+        self.assertNotIn("auto_role", doc["references"][0])
+        self.assertEqual(req["duration"], 10.0)                       # no length written: a short clip
+        self.assertIn("מהחומר שהעליתי", text)                          # the video is the user's footage
+        self.assertTrue(any("10 שניות" in c for c in chosen))
+
+    def test_the_picture_wins_and_a_video_to_copy_is_inspiration(self):
+        doc, req, chosen, text = self._run("תפיק לי מאפס קליפ של 8 שניות כמו הסרטון הזה, עם אישה בחוף", vision="location")
+        self.assertEqual(doc["references"][0]["role"], "location")
+        self.assertEqual(doc["reference_video"]["asset_id"], "v1")
+        self.assertEqual(doc["assets"][1]["origin"], "reference")
+        self.assertNotIn("מהחומר שהעליתי", text)
+        self.assertEqual(req["duration"], 8.0)
+
+    def test_nothing_to_go_on_is_a_question(self):
+        doc = {"assets": [], "references": [], "brief": {}}
+        r = orchestrator._auto_produce("p1", doc, "תפיק לי מאפס", {}, {})
+        self.assertIn("על מה הסרטון", r)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

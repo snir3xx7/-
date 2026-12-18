@@ -896,10 +896,13 @@ async def upload(pid: str, file: UploadFile = File(...), role: str = Form("auto"
         r_role = role
         if r_role == "auto":
             r_role = {"image": "style", "audio": "song", "video": "footage"}.get(kind, "")
+            if kind == "video":
+                a["auto_role"] = True   # footage or inspiration: the producer decides from the request
         if kind == "image":
             doc["references"].append({"id": db.new_id("r_"), "asset_id": a["id"], "role": r_role if r_role in REF_ROLES
                                       else "style", "match": {}, "avoid": "", "notes": "", "shot_ids": [],
-                                      "used_visually": False, "created": db.now()})
+                                      "used_visually": False, "created": db.now(),
+                                      **({"auto_role": True} if role == "auto" else {})})
         if kind == "video" and r_role == "reference":
             # inspiration only: measured for pace and look, never cut into the film
             a["origin"] = "reference"

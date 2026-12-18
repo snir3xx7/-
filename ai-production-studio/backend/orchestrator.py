@@ -1175,7 +1175,105 @@ def _forget_old_idea(d: Dict[str, Any]) -> None:
             s["character_ids"] = []
 
 
+_ROLE_HE = {"character": "דמות שתישאר זהה", "object": "מוצר / חפץ", "location": "מקום", "style": "סגנון ואווירה",
+            "reference": "סרטון השראה", "footage": "חומר גלם לעריכה"}
+_W_STYLE = r"בסגנון|סגנון|אווירה|צבעים|תאורה|לוק\b|מראה"
+_W_PERSON = (r"אני\b|אותי|אישה|האישה|גבר|האיש|\bאיש\b|ילד|ילדה|בחור|בחורה|דמות|הדמות|זוג|כלב|חתול|פנים|בן\s*אדם|"
+             r"דוגמנית|דוגמן|זמר|זמרת")
+_W_OBJECT = r"מוצר|בקבוק|נעל|שעון|טלפון|קופסה|אריזה|לוגו|מותג|תכשיט|בושם|מכונית|רכב"
+_W_PLACE = r"מקום|חדר|\bבית\b|רחוב|חוף|נוף|\bעיר\b|מסעדה|משרד|חנות|יער|\bהר\b|מטבח"
+_ROLE_SYS = ("You help a video producer. The user attached a picture to a request for a short video. Decide how the "
+             "picture should be used: 'character' (a specific person or animal that must look the same in every shot), "
+             "'object' (a product or thing that must appear as in the picture), 'location' (the place to film in), or "
+             "'style' (only colours, light and mood). Answer JSON: {\"role\": \"...\"}.")
+
+
+def _role_from_words(text: str) -> Optional[str]:
+    t = text or ""
+    if re.search(_W_STYLE, t):
+        return "style"
+    for role, w in (("object", _W_OBJECT), ("character", _W_PERSON), ("location", _W_PLACE)):
+        if re.search(w, t):
+            return role
+    return None
+
+
+def _role_from_picture(pid: str, doc: Dict[str, Any], ref: Dict[str, Any], text: str) -> Optional[str]:
+    ok, _ = lookbook.vision_ready()
+    a = next((x for x in doc["assets"] if x["id"] == ref["asset_id"]), None)
+    if not ok or not a:
+        return None
+    try:
+        o = llm.chat_json(_ROLE_SYS, f"The user's request (Hebrew): {text[:600]}", images=[projects.asset_path(pid, a)],
+                          actor="producer", timeout=120,
+                          model=(config.load_settings()["llm"].get("qc_vision_model") or "").strip() or None)
+    except Exception:  # noqa: BLE001 — no answer: the words decide
+        return None
+    r = str(o.get("role") or "").strip().lower()
+    return r if r in ("character", "object", "location", "style") else None
+
+
+def _agent_choices(pid: str, doc: Dict[str, Any], text: str, req: Dict[str, Any]) -> Tuple[List[str], str]:
+    """The user wrote what they want and left the rest to the agent: the role of each attached file, the length
+    and the format come from the request itself (the words, then the local vision model), never from a form.
+    Returns what was chosen, in Hebrew, and the text with what the chosen roles mean for the rules below."""
+    chosen: List[str] = []
+    refs = [r for r in doc.get("references") or [] if r.get("auto_role")]
+    vids = [a for a in doc["assets"] if a["type"] == "video" and a.get("auto_role")]
+    roles: Dict[str, str] = {}
+    for r in refs:
+        role = _role_from_picture(pid, doc, r, text) or (_role_from_words(text) if len(refs) == 1 else None) or "style"
+        roles[r["id"]] = role
+    like = bool(re.search(r"כמו\b|בסגנון|השראה|בהשראת|דומה\s+ל|באותו\s+סגנון", text))
+    vrole = {a["id"]: "reference" if like else "footage" for a in vids}
+
+    def mut(d):
+        for r in d.get("references") or []:
+            if r["id"] in roles:
+                r["role"] = roles[r["id"]]
+                r.pop("auto_role", None)
+        for a in d["assets"]:
+            if a["id"] in vrole:
+                a.pop("auto_role", None)
+                if vrole[a["id"]] == "reference":
+                    a["origin"] = "reference"
+                    d["reference_video"] = {"asset_id": a["id"], "analysis": None}
+    if roles or vrole:
+        projects.mutate(pid, mut, "הסוכן קבע את תפקיד הקבצים המצורפים", "producer")
+    names = {a["id"]: a.get("name") or a["id"] for a in doc["assets"]}
+    for r in refs:
+        chosen.append(f"📎 {names.get(r['asset_id'], '')}: {_ROLE_HE[roles[r['id']]]}")
+    for a in vids:
+        chosen.append(f"📎 {names.get(a['id'], '')}: {_ROLE_HE[vrole[a['id']]]}")
+    if vrole and all(v == "footage" for v in vrole.values()) and not re.search(r"מהחומר שהעליתי", text):
+        text += " מהחומר שהעליתי"
+    has_music = bool((doc.get("music") or {}).get("asset_id"))
+    if not req.get("duration") and not has_music:
+        req["duration"] = float((config.load_settings().get("automation") or {}).get("default_s", 10))
+        chosen.append(f"⏱️ {req['duration']:g} שניות (לא כתבת אורך)")
+    elif has_music and not req.get("duration"):
+        chosen.append("⏱️ באורך השיר")
+    if not req.get("aspect") and not re.search(r"\d{1,2}\s*[:/]\s*\d{1,2}", text):
+        chosen.append(f"📐 {doc['brief'].get('aspect') or '16:9'} (לא ציינת פורמט)")
+    return chosen, text
+
+
 def _auto_produce(pid: str, doc: Dict[str, Any], text: str, req: Dict[str, Any], meta: Dict[str, Any]) -> str:
+    """The user's request as written: the agent fills in what they left open, then the production runs."""
+    idea = re.sub(r"^(?:תפיק|הפק|תייצר|צור|תיצור)\s*(?:לי\s*)?(?:מאפס\s*)?(?:קליפ|סרטון|סרט)?\s*", "", text).strip()
+    if len(idea) < 3 and not any(a.get("origin") == "upload" or a["type"] == "audio" for a in doc["assets"]) \
+            and not doc.get("references"):
+        return "על מה הסרטון? כתוב לי במשפט אחד מה רוצים לראות (ואם יש, צרף תמונה, שיר או סרטון), ואני אמשיך משם."
+    if (doc.get("production") or {}).get("active"):
+        return _produce(pid, doc, text, req, meta)
+    chosen, text = _agent_choices(pid, doc, text, req)
+    reply = _produce(pid, projects.get(pid), text, req, meta)
+    if chosen and reply.startswith("מתחיל"):
+        reply += "\n\n🤖 מה בחרתי בשבילך: " + " · ".join(chosen) + ". אפשר לכתוב לי לשנות."
+    return reply
+
+
+def _produce(pid: str, doc: Dict[str, Any], text: str, req: Dict[str, Any], meta: Dict[str, Any]) -> str:
     """One command → plan → generate → QC → edit → mix → verified file. Stops only where the rules say it must."""
     from . import pipeline
     st = config.load_settings()
@@ -1258,7 +1356,7 @@ def _auto_produce(pid: str, doc: Dict[str, Any], text: str, req: Dict[str, Any],
         d["brief"]["concept"] = new_concept
         if auto.get("enabled"):
             d["approval_mode"] = "auto"
-        if re.search(r"כתוביות", text):
+        if re.search(r"כתוביות", text) and not re.search(r"(?:בלי|ללא)\s+(?:ה)?כתוביות", text):
             d["brief"]["word_captions"] = True
         d["loras"] = lora_choice
     projects.mutate(pid, mut, "בריף מהפקודה להפקה אוטומטית", "producer")

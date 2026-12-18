@@ -84,6 +84,8 @@ async function chat(page, text, expect) {
     await page.fill(".hero-input", "ספל קפה חם על שולחן עץ ליד חלון, אור בוקר");
     await page.setInputFiles('.attach input[type="file"]', path.join(INPUTS, "object_ref.png"));
     await page.getByText("object_ref.png").waitFor();
+    ok("the agent decides by default: a file's role is 'auto' and length/format are tucked away",
+      (await page.locator(".att select").inputValue()) === "auto" && !(await page.locator(".hero-opts").isVisible()));
     await page.locator(".att select").selectOption("object");
     await page.click("button.go");
     await page.locator(".prod-card").first().waitFor({ timeout: 60000 });
@@ -92,6 +94,7 @@ async function chat(page, text, expect) {
     ok("one box + attached picture → delivered film on the simple screen",
       await page.locator(".prod-card video").first().isVisible());
     await page.fill(".hero-input", "שקיעה על הים, גלים רגועים");
+    await page.click(".hero-more > summary");
     await page.locator(".hero-opts select").first().selectOption("60");
     await page.click("button.go");
     const cancelBtn = page.getByRole("button", { name: "⏹ בטל הפקה" }).first();

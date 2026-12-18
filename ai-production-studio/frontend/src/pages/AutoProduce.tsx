@@ -14,8 +14,10 @@ const ASPECTS: [string, string][] = [
   ["1:1", "1:1 — ריבוע"],
   ["4:5", "4:5 — פיד אינסטגרם"],
 ];
+const AUTO: [string, string] = ["auto", "🤖 הסוכן יחליט לפי מה שכתבת"];
 const ROLES: Record<string, [string, string][]> = {
   image: [
+    AUTO,
     ["character", "דמות / אדם — שייראה אותו דבר בכל השוטים"],
     ["object", "מוצר / חפץ — שיופיע כמו בתמונה"],
     ["location", "מקום — הסרט יצולם במקום כזה"],
@@ -23,6 +25,7 @@ const ROLES: Record<string, [string, string][]> = {
   ],
   audio: [["song", "שיר / מוזיקה — הקליפ ייבנה לפי האורך והקצב"]],
   video: [
+    AUTO,
     ["reference", "סרטון השראה — תעשה משהו כמוהו (אותו קצב ומראה, תוכן חדש)"],
     ["footage", "חומר גלם — הסרט ייערך מהסרטונים שלך"],
   ],
@@ -80,13 +83,14 @@ function AiGallery({ onPick, onClose }: { onPick: (f: File) => void; onClose: ()
 
 export default function AutoProduce({ projects, onChanged }: { projects: any[]; onChanged: () => void }) {
   const [idea, setIdea] = useState("");
-  const [dur, setDur] = useState(10);
-  const [aspect, setAspect] = useState("16:9");
+  // 0 / "": the agent decides from what the user wrote
+  const [dur, setDur] = useState(0);
+  const [aspect, setAspect] = useState("");
   const [target, setTarget] = useState("new");
   const [atts, setAtts] = useState<Att[]>([]);
   const [caps, setCaps] = useState(false);
   const [draft, setDraft] = useState(false);
-  const [sketch, setSketch] = useState(() => localStorage.getItem("auto_sketch") === "1");
+  const [sketch, setSketch] = useState(false);   // a hidden choice must not stop a run: off unless picked now
   const [fullQ, setFullQ] = useState(false);   // a short clip goes quick unless the user asks for every stage
   const [mine, setMine] = useState("");      // the user's own wording, before "improve"
   const [added, setAdded] = useState<string[]>([]);
@@ -95,7 +99,7 @@ export default function AutoProduce({ projects, onChanged }: { projects: any[]; 
     if (!idea.trim()) return;
     setImproving(true);
     try {
-      const r: any = await api.post("/api/improve-idea", { text: idea, aspect, duration: hasSong ? null : dur });
+      const r: any = await api.post("/api/improve-idea", { text: idea, aspect: aspect || "16:9", duration: hasSong || !dur ? null : dur });
       if (!r.ok) return toast(r.he, "err");
       setMine(idea);
       setIdea(r.idea);
@@ -123,7 +127,6 @@ export default function AutoProduce({ projects, onChanged }: { projects: any[]; 
         continue;
       }
       next.push({ file: f, kind: k, role: ROLES[k][0][0] });
-      if (k === "audio") setDraft(true); // a whole song is many shots: a fast draft first is the sensible default
     }
     setAtts(next);
   };
@@ -141,7 +144,7 @@ export default function AutoProduce({ projects, onChanged }: { projects: any[]; 
     au.src = url;
   }, [songFile]);
   // about how long it would take, from the times measured on this computer
-  const length = hasSong ? songSec : dur;
+  const length = hasSong ? songSec : dur || 10;
   useEffect(() => {
     if (!length) { setEst(null); return; }
     const t = setTimeout(() => {
@@ -185,8 +188,10 @@ export default function AutoProduce({ projects, onChanged }: { projects: any[]; 
         ids.push(r.asset_id);
       }
       setBusy("שולח למפיק…");
-      const len = hasSong ? "קליפ באורך השיר" : `קליפ של ${dur} שניות`;
-      const cmd = `תפיק לי מאפס ${len} ב־${aspect}${text ? ` על ${text}` : ""}${hasFootage ? " מהחומר שהעליתי" : ""}${hasRef ? " בסגנון של סרטון ההשראה" : ""}${caps ? " עם כתוביות מילה־מילה" : ""}${draft ? " במצב טיוטה" : ""}${sketch && !hasFootage ? " עם סקיצה לאישור" : ""}${fullQ ? " באיכות מלאה" : ""}`;
+      // what the user left open (length, format, the files' roles) the agent decides from their words
+      const len = hasSong ? "קליפ באורך השיר" : dur ? `קליפ של ${dur} שניות` : "";
+      const head = `${len}${aspect ? ` ב־${aspect}` : ""}`;
+      const cmd = `תפיק לי מאפס ${head ? head + (text ? " על " : "") : ""}${text || (head ? "" : "קליפ")}${hasFootage ? " מהחומר שהעליתי" : ""}${hasRef ? " בסגנון של סרטון ההשראה" : ""}${caps ? " עם כתוביות מילה־מילה" : ""}${draft ? " במצב טיוטה" : ""}${sketch && !hasFootage ? " עם סקיצה לאישור" : ""}${fullQ ? " באיכות מלאה" : ""}`;
       // planning runs inside this request and can take minutes; progress shows in the list below by itself
       api
         .post(`/api/projects/${p}/chat`, { text: cmd, asset_ids: ids })
@@ -292,11 +297,13 @@ export default function AutoProduce({ projects, onChanged }: { projects: any[]; 
             ))}
           </div>
         )}
-        <label className="step-lb">3. אורך ופורמט</label>
+        <details className="hero-more">
+        <summary>⚙️ להחליט בעצמי (לא חובה: הסוכן בוחר אורך, פורמט, LoRA ותפקיד לכל קובץ לפי מה שכתבת)</summary>
         <div className="hero-opts">
           <label>
             אורך
             <select value={dur} onChange={(e) => setDur(Number(e.target.value))} disabled={!!busy || hasSong}>
+              <option value={0}>🤖 הסוכן יחליט</option>
               {DURATIONS.map((d) => (
                 <option key={d} value={d}>{d} שניות</option>
               ))}
@@ -306,6 +313,7 @@ export default function AutoProduce({ projects, onChanged }: { projects: any[]; 
           <label>
             פורמט
             <select value={aspect} onChange={(e) => setAspect(e.target.value)} disabled={!!busy}>
+              <option value="">🤖 הסוכן יחליט</option>
               {ASPECTS.map(([v, l]) => (
                 <option key={v} value={v}>{l}</option>
               ))}
@@ -352,6 +360,7 @@ export default function AutoProduce({ projects, onChanged }: { projects: any[]; 
             </span>
           </label>
         )}
+        </details>
         {est?.ok && (
           <div className="estimate">
             ⏱️ זמן משוער: <b>{hm(est.sec)}</b>

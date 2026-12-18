@@ -513,3 +513,8 @@ option { background: #0e1322; color: var(--text); }
 .room3d .r3-chip.on { background: rgba(37, 208, 165, .25); }
 .room3d .r3-rec-note { position: absolute; bottom: 8px; inset-inline-end: 10px; font-size: 11px; padding: 2px 8px; border-radius: 6px; background: rgba(0, 0, 0, .55); color: #cfd6ea; }
 .room3d .r3-mode { margin-inline-start: 10px; font-size: 12px; }
+
+/* the choices the agent makes by itself, open only on request */
+.hero-more { margin: 10px 0 4px; border: 1px solid var(--line); border-radius: 10px; padding: 6px 10px; }
+.hero-more > summary { cursor: pointer; color: var(--muted); font-size: 14px; padding: 4px 0; }
+.hero-more[open] > summary { margin-bottom: 8px; }

@@ -65,6 +65,25 @@ def parse_request(text: str) -> Dict[str, Any]:
     m = re.search(r"(\d{1,2}(?:\.\d+)?)\s*[:/]\s*(\d{1,2})", t)
     if m:
         res["aspect"] = f"{m.group(1)}:{m.group(2)}"
+    if "duration" not in res:
+        m = re.search(r"(\d+(?:\.\d+)?)\s*דקות", t)
+        if m:
+            res["duration"] = float(m.group(1)) * 60
+        elif re.search(r"דקה\s+וחצי", t):
+            res["duration"] = 90.0
+        elif re.search(r"חצי\s+דקה", t):
+            res["duration"] = 30.0
+        elif re.search(r"(?:^|\s)(?:של\s+)?דקה(?:\s|$|[.,])", t):
+            res["duration"] = 60.0
+    if "aspect" not in res:   # where it will be shown says the format
+        if re.search(r"טיקטוק|טיק\s*טוק|רילס|ריילס|רילז|שורטס|סטורי|לאורך|אנכי", t):
+            res["aspect"] = "9:16"
+        elif re.search(r"ריבוע|מרובע", t):
+            res["aspect"] = "1:1"
+        elif re.search(r"פיד\s+(?:של\s+)?אינסטגרם|אינסטגרם\s+פיד|פוסט\s+(?:ל|ב)?אינסטגרם", t):
+            res["aspect"] = "4:5"
+        elif re.search(r"יוטיוב|אופקי|מסך\s+רחב", t):
+            res["aspect"] = "16:9"
     m = re.search(r"(\d+|\S+)\s+שוטים", t)
     if m and _num(m.group(1)):
         res["shots"] = int(_num(m.group(1)))
@@ -74,7 +93,7 @@ def parse_request(text: str) -> Dict[str, Any]:
     if re.search(r"מה\s+המצב|מה\s+קורה|סטטוס|התקדמות|איפה\s+(?:אתה|זה)\s+עומד|כמה\s+זמן|מתי\s+(?:זה\s+)?"
                  r"(?:יסתיים|ייגמר|יגמר|תסיים|יהיה\s+מוכן|מוכן)|כמה\s+(?:עוד\s+)?נשאר|סיימת", t):
         res["intent"] = "status"
-    elif re.search(r"שורט|ריל(?:ס)?\b|טיקטוק|רילז|מדבר\s+למצלמה|דיבור\s+למצלמה|תחתוך\s+(?:את\s+)?(?:ה)?שתיקות|"
+    elif not re.search(r"^(?:תפיק|הפק|תייצר|צור|תיצור)\s+(?:לי\s+)?מאפס", t) and re.search(r"שורט|ריל(?:ס)?\b|טיקטוק|רילז|מדבר\s+למצלמה|דיבור\s+למצלמה|תחתוך\s+(?:את\s+)?(?:ה)?שתיקות|"
                    r"(?:הוצא|תוציא|תוריד|הורד|חתוך|תחתוך)\s+(?:את\s+)?(?:ה)?(?:שתיקות|טייקים|גמגומים)", t) and not (
             re.search(r"\?\s*$", t) and not re.search(r"תעשה|תכין|הכן|צור|תחתוך|תוציא|תוריד", t)):
         res["intent"] = "talking_short"
