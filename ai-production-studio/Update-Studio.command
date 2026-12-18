@@ -4,7 +4,7 @@
 #   1. בודק ב־GitHub (מאגר ציבורי, בלי התחברות) מה הגרסה האחרונה ומה חדש בה.
 #   2. מציג מקור, גודל ומה יוחלף — ומעדכן רק אחרי אישורך (y).
 #   3. שומר גיבוי של הקוד הנוכחי ב־.backups (3 האחרונים), ומחליף רק את קבצי הקוד.
-#      לא נוגע ב: studio-data (הפרויקטים), .venv, .venv-speech, frontend/node_modules.
+#      לא נוגע ב: studio-data (הפרויקטים), CLAUDE.md, .claude, .venv, .venv-speech, frontend/node_modules.
 #   4. אם רשימת החבילות השתנתה — שואל לפני התקנה. בלי sudo ובלי שינוי הגדרות מערכת.
 # חזרה לגרסה הקודמת:  bash Update-Studio.command rollback
 # the whole script is one block: bash reads all of it before running, so replacing this file mid-run is safe
@@ -18,7 +18,7 @@ DATA="${STUDIO_DATA:-$APP_DIR/studio-data}"
 STATE="$APP_DIR/.update-state"
 BK="$APP_DIR/.backups"
 # what an update never touches (names inside the studio folder)
-KEEP="studio-data|.venv|.venv39|.venv-speech|frontend/node_modules|.backups|.update-state|.auto-update-check|אולפן הפקה AI.app"
+KEEP="studio-data|CLAUDE.md|.claude|.venv|.venv39|.venv-speech|frontend/node_modules|.backups|.update-state|.auto-update-check|אולפן הפקה AI.app"
 # a data folder kept somewhere else inside the studio folder (STUDIO_DATA) is never replaced either
 case "$DATA" in "$APP_DIR"/*) KEEP="$KEEP|${DATA#"$APP_DIR"/}" ;; esac
 say() { printf '%s\n' "$*"; }

@@ -727,6 +727,9 @@ class SelfUpdate(unittest.TestCase):
         (app / "requirements.txt").write_text("a==1")
         (app / "studio-data" / "p.json").write_text("mine")
         (app / "frontend" / "node_modules" / "m.js").write_text("nm")
+        (app / "CLAUDE.md").write_text("rules")                      # the user's own rules for Claude Code
+        (app / ".claude").mkdir()
+        (app / ".claude" / "settings.local.json").write_text("{}")
         os.symlink(sys.executable, app / ".venv" / "bin" / "python")
         shutil.copy(root / "Update-Studio.command", app)
         env = dict(os.environ, PATH=f"{bin_}:{os.environ['PATH']}", SRV=str(srv), NO_PAUSE="1")
@@ -741,6 +744,8 @@ class SelfUpdate(unittest.TestCase):
         self.assertEqual((app / "studio-data" / "p.json").read_text(), "mine")
         self.assertEqual((app / "frontend" / "node_modules" / "m.js").read_text(), "nm")
         self.assertTrue((app / ".venv" / "bin" / "python").is_symlink())
+        self.assertEqual((app / "CLAUDE.md").read_text(), "rules")
+        self.assertTrue((app / ".claude" / "settings.local.json").exists())
         self.assertEqual((app / ".update-state").read_text().strip(), "c2")
         self.assertNotIn("requirements", r.stdout)                  # unchanged list: no install question
         shutil.copy(root / "Update-Studio.command", app)
