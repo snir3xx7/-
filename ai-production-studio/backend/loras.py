@@ -22,7 +22,7 @@ import threading
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
-from . import config, db, security
+from . import config, db, jobs, security
 
 FAMILIES: Dict[str, str] = {"flux1": "FLUX.1", "flux2": "FLUX.2", "zimage": "Z-Image", "qwen": "Qwen-Image",
                             "sdxl": "SDXL / SD", "wan": "Wan 2.x", "ltx": "LTX-2.3",
@@ -175,7 +175,7 @@ def _clean(data: Dict[str, Any], cur: Optional[Dict[str, Any]] = None) -> Dict[s
     return {"id": d.get("id") or db.new_id("lo_"), "name": name, "path": path, "family": fam,
             "keywords": words, "trigger": trig, "strength": round(strength, 2),
             "note": str(d.get("note") or "")[:300], "always": bool(d.get("always")),
-            "enabled": bool(d.get("enabled", True))}
+            "enabled": bool(d.get("enabled", True)), **({"sig": str(d["sig"])[:64]} if d.get("sig") else {})}
 
 
 def add(data: Dict[str, Any]) -> Dict[str, Any]:
@@ -381,23 +381,68 @@ _NAME_NOISE = re.compile(r"^(?:v?\d+(?:\.\d+)*|lora|lyco|locon|safetensors|rank\
                          r"fp16|bf16|fp8|final|model|i2v|t2v|14b|5b|1\.3b|dev|schnell|xl)$", re.I)
 
 
+_DTYPE_BYTES = {"F64": 8, "F32": 4, "F16": 2, "BF16": 2, "I64": 8, "I32": 4, "I16": 2, "I8": 1, "U8": 1, "BOOL": 1,
+                "U16": 2, "U32": 4, "U64": 8, "F8_E4M3": 1, "F8_E5M2": 1}
+_WEB_PAGE = ("זה דף אינטרנט שנשמר במקום הקובץ. ב־Hugging Face זה קורה כשצריך להתחבר או ללחוץ Agree על התנאים: "
+             "התחבר, אשר, ולחץ שוב על סמל ההורדה שליד הקובץ ‎.safetensors‎.")
+
+
+def _mb(b: int) -> str:
+    return f"{b / 1048576:.1f}MB"
+
+
 def read_header(path: Path) -> Tuple[Dict[str, Any], List[str]]:
-    """The safetensors header only (metadata + tensor names); the weights are never read or run."""
+    """The safetensors header only (metadata + tensor names); the weights are never read or run.
+    Also checks the file is whole: every layer is where the header says, with the right size, and the file
+    is as long as the header promises (a download cut in the middle is caught here, not in the middle of a render)."""
+    size = path.stat().st_size
     with open(path, "rb") as f:
         head = f.read(8)
+        if head[:1] == b"<" or head.lstrip()[:1] == b"<":
+            raise LoraError(_WEB_PAGE)
         if len(head) != 8:
             raise LoraError("הקובץ קצר מדי — לא קובץ ‎.safetensors‎")
         n = int.from_bytes(head, "little")
         if n <= 1 or n > 64 * 1024 * 1024:
             raise LoraError("זה לא נראה כמו קובץ ‎.safetensors‎ תקין")
+        raw = f.read(n)
+        if len(raw) < n:
+            raise LoraError(f"הקובץ לא ירד עד הסוף (נקטע כבר בכותרת, {_mb(size)}). הורד אותו שוב.")
         try:
-            h = json.loads(f.read(n).decode("utf-8"))
+            h = json.loads(raw.decode("utf-8"))
         except (ValueError, UnicodeDecodeError):
             raise LoraError("כותרת הקובץ לא נקראה — לא קובץ ‎.safetensors‎ תקין")
     if not isinstance(h, dict):
         raise LoraError("כותרת הקובץ לא תקינה")
     meta = h.pop("__metadata__", None) or {}
+    if not h:
+        raise LoraError("בקובץ אין אף שכבה — הקובץ ריק או פגום")
+    end = 0
+    for k, v in h.items():
+        try:
+            s0, e0 = (int(x) for x in v["data_offsets"])
+            shape = [int(x) for x in v["shape"]]
+        except (KeyError, TypeError, ValueError):
+            raise LoraError(f"השכבה ״{str(k)[:60]}״ פגומה בכותרת — הקובץ פגום. הורד אותו שוב.")
+        need = _DTYPE_BYTES.get(str(v.get("dtype")))
+        count = 1
+        for x in shape:
+            count *= x
+        if e0 < s0 or min(shape + [0]) < 0 or (need and e0 - s0 != count * need):
+            raise LoraError(f"השכבה ״{str(k)[:60]}״ לא בגודל הנכון — הקובץ פגום. הורד אותו שוב.")
+        end = max(end, e0)
+    want = 8 + n + end
+    if size < want:
+        raise LoraError(f"הקובץ לא ירד עד הסוף: יש {_mb(size)} מתוך {_mb(want)}. הורד אותו שוב.")
     return ({str(k): str(v)[:20000] for k, v in meta.items()} if isinstance(meta, dict) else {}), list(h.keys())
+
+
+def signature(path: Path) -> str:
+    """The same LoRA under another name: its header (all layer names, sizes and places) is identical."""
+    import hashlib
+    with open(path, "rb") as f:
+        n = int.from_bytes(f.read(8), "little")
+        return hashlib.sha256(f.read(min(n, 64 * 1024 * 1024))).hexdigest()[:32]
 
 
 def _top_tag(meta: Dict[str, Any]) -> str:
@@ -469,6 +514,11 @@ def place_upload(tmp: Path, filename: str, extra_words: Any = None, name: str = 
     """An uploaded file (already on disk at `tmp`): check it, find its model, move it to where that model's
     engine can use it, and add it to the library with its trigger word and calling words."""
     info = inspect(tmp, filename)
+    sig = signature(tmp)
+    same = next((x for x in library() if x.get("sig") == sig), None)
+    if same:
+        return {"ok": False, "duplicate": True, "item": same, "info": info,
+                "he": f"ה־LoRA הזה כבר בספרייה, בשם ״{same['name']}״ — לא הוספתי אותו שוב."}
     fam = family if family in FAMILIES else info["family"]
     if not fam:
         return {"ok": False, "needs_family": True, "info": info, "tmp": tmp.name,
@@ -487,7 +537,7 @@ def place_upload(tmp: Path, filename: str, extra_words: Any = None, name: str = 
         more = re.split(r"[,،\n]", extra_words) if isinstance(extra_words, str) else list(extra_words)
         words = list(dict.fromkeys([w.strip() for w in more if w and w.strip()] + words))
     try:
-        rec = add({"path": str(dst), "family": fam, "name": name or info["name"], "keywords": words,
+        rec = add({"path": str(dst), "family": fam, "name": name or info["name"], "keywords": words, "sig": sig,
                    "trigger": info["trigger"], "strength": info["strength"],
                    "note": f"הועלה לאולפן. זוהה כ־{FAMILIES[fam]} {info['family_why'] if not family else '(בחירה שלך)'}".strip()})
     except LoraError:
@@ -511,3 +561,249 @@ def describe(rec: Dict[str, Any], info: Dict[str, Any]) -> str:
 
 def status() -> Dict[str, Any]:
     return {"items": library(), "families": FAMILIES, "roots": [str(r) for r in roots()]}
+
+
+# ---------------------------------------------------------------- a LoRA from its Hugging Face page
+
+HF = "https://huggingface.co"
+_HF_URL = re.compile(r"^https://(?:www\.)?huggingface\.co/([\w.\-]+)/([\w.\-]+)"
+                     r"(?:/(?:tree|blob|resolve)/([\w.\-]+)(?:/(.+?))?)?/?(?:[?#].*)?$")
+
+
+def parse_hf(url: str) -> Tuple[str, str, Optional[str]]:
+    """repo, revision and (when the link points at one) the file, from a link to a Hugging Face page.
+    Only huggingface.co: nothing is fetched from any other address the user did not mean."""
+    m = _HF_URL.match((url or "").strip())
+    if not m or m.group(1) in ("datasets", "spaces", "api", "docs", "models"):
+        raise LoraError("צריך קישור לדף של LoRA ב־Hugging Face או ב־civitai, למשל https://huggingface.co/שם-היוצר/שם-הלורה "
+                        "או https://civitai.com/models/12345")
+    f = m.group(4)
+    if f and not f.lower().endswith(".safetensors"):
+        f = None   # a folder inside the repo: look for the file in the whole repo
+    if f and (".." in f.split("/") or f.startswith("/")):
+        raise LoraError("קישור לא תקין")
+    return f"{m.group(1)}/{m.group(2)}", m.group(3) or "main", f
+
+
+def _hf_get(url: str, timeout: float = 30):
+    import urllib.error
+    import urllib.request
+    req = urllib.request.Request(url, headers={"User-Agent": "ai-production-studio"})
+    try:
+        return urllib.request.urlopen(req, timeout=timeout)   # noqa: S310 — https to huggingface.co only
+    except urllib.error.HTTPError as e:
+        if e.code in (401, 403):
+            raise LoraError("ה־LoRA הזה נעול: צריך להתחבר ל־Hugging Face וללחוץ Agree על התנאים. "
+                            "הורד אותו ידנית מהדף (סמל ההורדה שליד הקובץ) וגרור אותו לאולפן.")
+        if e.code == 404:
+            raise LoraError("הדף לא נמצא ב־Hugging Face — בדוק את הקישור")
+        raise LoraError(f"Hugging Face לא ענה ({e.code}). נסה שוב בעוד רגע.")
+    except OSError as e:
+        raise LoraError(f"אין חיבור ל־Hugging Face: {str(e)[:120]}")
+
+
+def hf_files(repo: str, rev: str) -> List[Dict[str, Any]]:
+    """The .safetensors files in the repo, with their sizes (from the page's file list, nothing downloaded)."""
+    import urllib.parse
+    with _hf_get(f"{HF}/api/models/{repo}/tree/{urllib.parse.quote(rev, safe='')}?recursive=true") as r:
+        items = json.loads(r.read().decode() or "[]")
+    out = []
+    for it in items if isinstance(items, list) else []:
+        p = str(it.get("path") or "")
+        if it.get("type") == "file" and p.lower().endswith(".safetensors"):
+            out.append({"path": p, "size": int((it.get("lfs") or {}).get("size") or it.get("size") or 0)})
+    return out
+
+
+def pick_hf_file(files: List[Dict[str, Any]]) -> Tuple[Optional[Dict[str, Any]], List[Dict[str, Any]]]:
+    """The LoRA file of the page; when there are several real candidates the user is asked which one."""
+    fit = [f for f in files if 0 < f["size"] <= MAX_UPLOAD] or [f for f in files if f["size"] <= MAX_UPLOAD]
+    if len(fit) == 1:
+        return fit[0], []
+    named = [f for f in fit if "lora" in f["path"].lower()]
+    if len(named) == 1:
+        return named[0], []
+    return None, fit
+
+
+@jobs.handler("lora_download")
+def h_lora_download(job, ctx):
+    """Download one LoRA file from Hugging Face into the studio's incoming folder, then the same checks as a
+    file the user dragged in: whole, not damaged, not already in the library, its model and trigger word."""
+    import urllib.parse
+    p = job["params"]
+    repo, rev, path = p["repo"], p.get("rev") or "main", p["path"]
+    inc = uploads_dir() / ".incoming"
+    inc.mkdir(parents=True, exist_ok=True)
+    tmp = inc / (db.new_id("up_") + ".safetensors")
+    if p.get("url"):   # civitai: the download address its page gave (checked in from_civitai)
+        url, getter = p["url"], _cv_get
+    else:
+        url, getter = f"{HF}/{repo}/resolve/{urllib.parse.quote(rev, safe='')}/{urllib.parse.quote(path)}", _hf_get
+    ctx.log(f"מוריד {path} מ־{repo}")
+    total, want, last = 0, int(p.get("size") or 0), 0.0
+    import time as _t
+    try:
+        with getter(url, timeout=60) as r, open(tmp, "wb") as f:
+            want = want or int(r.headers.get("Content-Length") or 0)
+            while True:
+                if ctx.cancelled():
+                    raise LoraError("ההורדה בוטלה")
+                chunk = r.read(1024 * 1024)
+                if not chunk:
+                    break
+                total += len(chunk)
+                if total > MAX_UPLOAD:
+                    raise LoraError("הקובץ גדול מ־3GB — כנראה מודל שלם ולא LoRA")
+                f.write(chunk)
+                if _t.time() - last > 2:
+                    last = _t.time()
+                    ctx.set_partial({"done": total, "size": want})
+        if want and total < want:
+            raise LoraError(f"ההורדה נקטעה: ירדו {_mb(total)} מתוך {_mb(want)}. נסה שוב.")
+        name = Path(path).name
+        res = place_upload(tmp, name, p.get("keywords") or "", "", p.get("family") or "")
+    except Exception:
+        tmp.unlink(missing_ok=True)
+        raise
+    if res.get("duplicate"):
+        tmp.unlink(missing_ok=True)
+    elif res.get("ok"):
+        res["he"] = describe(res["item"], res["info"])
+    pid = job.get("project_id")
+    if pid and res.get("item"):
+        from . import projects
+        projects.mutate(pid, lambda d: d.setdefault("lora_uploads", []).append(res["item"]["id"]),
+                        f"LoRA מקישור: {res['item']['name']}", "user")
+    ctx.log(res.get("he") or "")
+    security.audit("user", "lora.download", f"{repo}/{path}", {"bytes": total, "ok": bool(res.get("ok"))})
+    return {"ok": bool(res.get("ok") or res.get("duplicate")), "he": res.get("he"), "needs_family": res.get("needs_family"),
+            "tmp": res.get("tmp"), "filename": Path(path).name, "item": res.get("item"), "duplicate": res.get("duplicate")}
+
+
+def from_link(url: str, pid: Optional[str] = None, path: str = "") -> Dict[str, Any]:
+    """A link to a LoRA's page: find its file, and start the download (a job, so it is seen and can be cancelled)."""
+    if _CV_URL.match((url or "").strip()):
+        return from_civitai(url, pid, path)
+    repo, rev, f = parse_hf(url)
+    files = hf_files(repo, rev)
+    if not files:
+        raise LoraError("בדף הזה אין קובץ ‎.safetensors‎ — אולי זה לא דף של LoRA")
+    if path or f:
+        chosen = next((x for x in files if x["path"] == (path or f)), None)
+        if not chosen:
+            raise LoraError("הקובץ הזה לא נמצא בדף")
+    else:
+        chosen, choices = pick_hf_file(files)
+        if not chosen:
+            if not choices:
+                raise LoraError("בדף יש רק קבצים גדולים מ־3GB — כנראה מודל שלם ולא LoRA")
+            return {"ok": False, "choose": choices, "repo": repo,
+                    "he": "בדף יש כמה קובצי LoRA. איזה מהם להוריד?"}
+    jid = jobs.enqueue(pid, "lora_download", f"הורדת LoRA: {Path(chosen['path']).name}"[:120],
+                       {"repo": repo, "rev": rev, "path": chosen["path"], "size": chosen["size"]}, heavy=False,
+                       max_attempts=2)
+    return {"ok": True, "job_id": jid, "file": chosen["path"], "size": chosen["size"], "repo": repo,
+            "he": f"מוריד את ״{Path(chosen['path']).name}״ ({_mb(chosen['size'])}) מ־{repo}. "
+                  "כשיסתיים אבדוק שהוא שלם ותקין ואוסיף אותו לספרייה."}
+
+
+# ---------------------------------------------------------------- a LoRA from its civitai page (civitai.com / civitai.red)
+
+_CV_URL = re.compile(r"^https://(?:www\.)?(civitai\.(?:com|red))/models/(\d+)(?:[/?#].*)?$")
+_CV_DL = re.compile(r"^https://(?:www\.)?civitai\.(?:com|red)/api/download/models/\d+(?:\?[\w=&.\-]*)?$")
+_CV_LORA_TYPES = ("lora", "locon", "dora", "lycoris")
+# civitai's names for the base models, as the studio's families (the more specific first)
+_CV_BASE: List[Tuple[str, Tuple[str, ...]]] = [
+    ("", ("h3 image", "moss", "krea", "anima")),   # image models the studio has no engine for: ask the user
+    ("h3", ("minimax h3", "minimax")), ("flux2", ("flux.2",)), ("flux1", ("flux.1", "flux1")), ("zimage", ("z-image", "zimage")), ("qwen", ("qwen",)),
+    ("wan", ("wan",)), ("ltx", ("ltx",)),
+    ("sdxl", ("sdxl", "sd 1", "sd1", "pony", "illustrious", "noobai")),
+]
+
+
+def parse_civitai(url: str) -> Tuple[str, str, Optional[str]]:
+    """host, model id and (when the link names one) the version id, from a link to a civitai page."""
+    import urllib.parse
+    u = (url or "").strip()
+    m = _CV_URL.match(u)
+    if not m:
+        raise LoraError("צריך קישור לדף של LoRA ב־civitai, למשל https://civitai.com/models/12345")
+    q = urllib.parse.parse_qs(urllib.parse.urlparse(u).query)
+    ver = (q.get("modelVersionId") or [""])[0]
+    return m.group(1), m.group(2), ver if ver.isdigit() else None
+
+
+def _cv_get(url: str, timeout: float = 30):
+    import urllib.error
+    import urllib.request
+    req = urllib.request.Request(url, headers={"User-Agent": "ai-production-studio"})
+    try:
+        return urllib.request.urlopen(req, timeout=timeout)   # noqa: S310 — https to civitai only
+    except urllib.error.HTTPError as e:
+        if e.code in (401, 403):
+            raise LoraError("את ה־LoRA הזה civitai נותן להוריד רק למי שמחובר לחשבון. "
+                            "הורד אותו מהדף (כפתור Download) וגרור את הקובץ לאולפן.")
+        if e.code == 404:
+            raise LoraError("הדף לא נמצא ב־civitai — בדוק את הקישור")
+        raise LoraError(f"civitai לא ענה ({e.code}). נסה שוב בעוד רגע.")
+    except OSError as e:
+        raise LoraError(f"אין חיבור ל־civitai: {str(e)[:120]}")
+
+
+def civitai_model(host: str, mid: str) -> Dict[str, Any]:
+    """The page's details (name, type, versions and their files), from civitai's public API: nothing downloaded."""
+    try:
+        with _cv_get(f"https://{host}/api/v1/models/{mid}") as r:
+            return json.loads(r.read().decode() or "{}")
+    except LoraError:
+        if host == "civitai.com":
+            raise
+        with _cv_get(f"https://civitai.com/api/v1/models/{mid}") as r:   # the same models, the main address
+            return json.loads(r.read().decode() or "{}")
+
+
+def _cv_family(base: str) -> str:
+    b = (base or "").lower()
+    return next((fam for fam, words in _CV_BASE if any(w in b for w in words)), "") if b else ""
+
+
+def from_civitai(url: str, pid: Optional[str] = None, path: str = "") -> Dict[str, Any]:
+    host, mid, ver = parse_civitai(url)
+    model = civitai_model(host, mid)
+    kind = str(model.get("type") or "")
+    if kind and kind.lower() not in _CV_LORA_TYPES:
+        raise LoraError(f"הדף הזה הוא {kind} ולא LoRA — האולפן מוסיף מכאן רק LoRA")
+    versions = model.get("modelVersions") or []
+    v = next((x for x in versions if str(x.get("id")) == ver), None) if ver else (versions[0] if versions else None)
+    if not v:
+        raise LoraError("הגרסה שבקישור לא נמצאה בדף")
+    files = []
+    for f in v.get("files") or []:
+        name, dl = str(f.get("name") or ""), str(f.get("downloadUrl") or "")
+        if name.lower().endswith(".safetensors") and _CV_DL.match(dl):
+            files.append({"path": name, "size": int(float(f.get("sizeKB") or 0) * 1024), "url": dl,
+                          "primary": bool(f.get("primary"))})
+    if not files:
+        raise LoraError("בגרסה הזו אין קובץ ‎.safetensors‎ להורדה")
+    if path:
+        chosen = next((x for x in files if x["path"] == path), None)
+        if not chosen:
+            raise LoraError("הקובץ הזה לא נמצא בדף")
+    else:
+        prim = [x for x in files if x["primary"] and x["size"] <= MAX_UPLOAD]
+        chosen, choices = (prim[0], []) if prim else pick_hf_file(files)
+        if not chosen:
+            if not choices:
+                raise LoraError("בדף יש רק קבצים גדולים מ־3GB — כנראה מודל שלם ולא LoRA")
+            return {"ok": False, "choose": choices, "repo": str(model.get("name") or mid),
+                    "he": "בדף יש כמה קובצי LoRA. איזה מהם להוריד?"}
+    title = str(model.get("name") or f"civitai {mid}")[:80]
+    words = [str(w).strip() for w in v.get("trainedWords") or [] if str(w).strip()][:10]
+    jid = jobs.enqueue(pid, "lora_download", f"הורדת LoRA: {chosen['path']}"[:120],
+                       {"repo": f"civitai {mid}", "path": chosen["path"], "size": chosen["size"], "url": chosen["url"],
+                        "family": _cv_family(str(v.get("baseModel") or "")), "keywords": ", ".join(words)},
+                       heavy=False, max_attempts=2)
+    return {"ok": True, "job_id": jid, "file": chosen["path"], "size": chosen["size"], "repo": title,
+            "he": f"מוריד את ״{chosen['path']}״ ({_mb(chosen['size'])}) מ־civitai ({title}). "
+                  "כשיסתיים אבדוק שהוא שלם ותקין ואוסיף אותו לספרייה."}

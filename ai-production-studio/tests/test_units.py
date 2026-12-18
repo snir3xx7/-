@@ -1119,6 +1119,159 @@ class LoraUpload(unittest.TestCase):
         self.assertEqual([e["id"] for e in loras.for_shot(doc, "חתול", "ltx")], [ltx["item"]["id"]])
         self.assertEqual(loras.choose_for_production(doc, "בלי לורה", False)["chosen"], [])
 
+    def test_a_broken_or_repeated_file_is_caught_before_it_is_used(self):
+        import json, struct
+        from backend import loras
+        keys = ["diffusion_model.blocks.0.cross_attn.q.lora_down.weight", "diffusion_model.blocks.0.ffn.0.lora_up.weight"]
+        inc = loras.uploads_dir() / ".incoming"
+        inc.mkdir(parents=True, exist_ok=True)
+        # a download cut in the middle
+        cut = inc / "up_cut.safetensors"
+        _fake_lora(cut, keys)
+        cut.write_bytes(cut.read_bytes()[:-5])
+        with self.assertRaisesRegex(loras.LoraError, "לא ירד עד הסוף"):
+            loras.place_upload(cut, "cut.safetensors")
+        # the login page saved instead of the file
+        page = inc / "up_page.safetensors"
+        page.write_bytes(b"<!DOCTYPE html><html><body>Sign in</body></html>")
+        with self.assertRaisesRegex(loras.LoraError, "דף אינטרנט"):
+            loras.place_upload(page, "page.safetensors")
+        # a layer whose size does not match its shape
+        bad = inc / "up_badlayer.safetensors"
+        h = {keys[0]: {"dtype": "F16", "shape": [4, 4], "data_offsets": [0, 8]}}
+        b = json.dumps(h).encode()
+        bad.write_bytes(struct.pack("<Q", len(b)) + b + b"\0" * 8)
+        with self.assertRaisesRegex(loras.LoraError, "לא בגודל הנכון"):
+            loras.place_upload(bad, "badlayer.safetensors")
+        # the same LoRA again, under another name: not added twice
+        first = self._up("dana_v2.safetensors", keys)
+        self.assertTrue(first["ok"])
+        again = self._up("dana_copy.safetensors", keys)
+        self.assertTrue(again.get("duplicate"))
+        self.assertEqual(again["item"]["id"], first["item"]["id"])
+        self.assertEqual(len(loras.library()), 1)
+
+    def test_from_a_link_to_the_page(self):
+        import io
+        from backend import loras
+        P = loras.parse_hf
+        self.assertEqual(P("https://huggingface.co/someone/cool-lora"), ("someone/cool-lora", "main", None))
+        self.assertEqual(P("https://huggingface.co/someone/cool-lora/blob/main/x/cool.safetensors?x=1"),
+                         ("someone/cool-lora", "main", "x/cool.safetensors"))
+        self.assertEqual(P("https://huggingface.co/someone/cool-lora/tree/v2"), ("someone/cool-lora", "v2", None))
+        for bad in ("https://evil.example/someone/x", "http://huggingface.co/a/b", "https://huggingface.co/datasets/a/b",
+                    "https://huggingface.co/a/b/blob/main/../../etc.safetensors"):
+            with self.assertRaises(loras.LoraError, msg=bad):
+                P(bad)
+        one = [{"path": "cool.safetensors", "size": 100}]
+        self.assertEqual(loras.pick_hf_file(one)[0]["path"], "cool.safetensors")
+        two = [{"path": "base.safetensors", "size": 100}, {"path": "cool_lora.safetensors", "size": 90}]
+        self.assertEqual(loras.pick_hf_file(two)[0]["path"], "cool_lora.safetensors")
+        many = [{"path": "a.safetensors", "size": 1}, {"path": "b.safetensors", "size": 2}]
+        self.assertEqual(loras.pick_hf_file(many), (None, many))      # several: the user is asked
+        # the job: downloads, checks like a dragged file, and adds it to the library and the project
+        src = self.t / "src.safetensors"
+        _fake_lora(src, ["diffusion_model.blocks.0.cross_attn.q.lora_down.weight"])
+        data = src.read_bytes()
+
+        class R(io.BytesIO):
+            headers = {"Content-Length": str(len(data))}
+            def __enter__(self): return self
+            def __exit__(self, *a): return False
+
+        class C:
+            def log(self, *_): pass
+            def cancelled(self): return False
+            def set_partial(self, *_): pass
+
+        job = {"params": {"repo": "someone/cool-lora", "path": "cool.safetensors", "size": len(data)}, "project_id": None}
+        with mock.patch.object(loras, "_hf_get", return_value=R(data)) as g:
+            out = loras.h_lora_download(job, C())
+        self.assertTrue(out["ok"], out)
+        self.assertEqual(out["item"]["family"], "wan")
+        self.assertEqual(g.call_args[0][0], "https://huggingface.co/someone/cool-lora/resolve/main/cool.safetensors")
+        # cut in the middle: the job fails and nothing is added
+        job["params"]["path"] = "other.safetensors"
+        with mock.patch.object(loras, "_hf_get", return_value=R(data[:-4])):
+            with self.assertRaises(loras.LoraError):
+                loras.h_lora_download(job, C())
+        self.assertEqual(len(loras.library()), 1)
+        self.assertEqual(list((loras.uploads_dir() / ".incoming").glob("*")), [])
+        # a page with several files asks; one file starts a download job
+        with mock.patch.object(loras, "hf_files", return_value=many):
+            self.assertEqual(loras.from_link("https://huggingface.co/a/b")["choose"], many)
+        with mock.patch.object(loras, "hf_files", return_value=one), \
+                mock.patch.object(loras.jobs, "enqueue", return_value="j1") as enq:
+            r = loras.from_link("https://huggingface.co/a/b")
+        self.assertEqual((r["job_id"], enq.call_args[0][1]), ("j1", "lora_download"))
+
+    def test_from_a_civitai_page(self):
+        import io
+        import json as _json
+        from backend import loras
+        P = loras.parse_civitai
+        self.assertEqual(P("https://civitai.com/models/123/cool-style"), ("civitai.com", "123", None))
+        self.assertEqual(P("https://civitai.red/models/123?modelVersionId=456"), ("civitai.red", "123", "456"))
+        for bad in ("https://civitai.evil/models/1", "http://civitai.com/models/1", "https://civitai.com/images/5"):
+            with self.assertRaises(loras.LoraError, msg=bad):
+                P(bad)
+
+        def page(kind="LORA"):
+            return {"name": "Cool style", "type": kind, "modelVersions": [
+                {"id": 456, "baseModel": "Flux.1 D", "trainedWords": ["c00l"], "files": [
+                    {"name": "cool.safetensors", "sizeKB": 1000, "primary": True,
+                     "downloadUrl": "https://civitai.red/api/download/models/456"},
+                    {"name": "evil.safetensors", "sizeKB": 1, "downloadUrl": "https://evil.example/x"}]},
+                {"id": 400, "baseModel": "SDXL 1.0", "files": [
+                    {"name": "old.safetensors", "sizeKB": 900, "primary": True,
+                     "downloadUrl": "https://civitai.com/api/download/models/400"}]}]}
+
+        class R(io.BytesIO):
+            headers = {}
+            def __enter__(self): return self
+            def __exit__(self, *a): return False
+
+        with mock.patch.object(loras, "_cv_get", side_effect=lambda u, **k: R(_json.dumps(page()).encode())) as g, \
+                mock.patch.object(loras.jobs, "enqueue", return_value="j2") as enq:
+            r = loras.from_link("https://civitai.red/models/123/cool-style")
+            self.assertEqual(g.call_args[0][0], "https://civitai.red/api/v1/models/123")
+            self.assertEqual(r["job_id"], "j2")
+            prm = enq.call_args[0][3]
+            self.assertEqual((prm["path"], prm["url"], prm["family"], prm["keywords"]),
+                             ("cool.safetensors", "https://civitai.red/api/download/models/456", "flux1", "c00l"))
+            loras.from_link("https://civitai.com/models/123?modelVersionId=400")
+            self.assertEqual((enq.call_args[0][3]["path"], enq.call_args[0][3]["family"]), ("old.safetensors", "sdxl"))
+        F = loras._cv_family
+        self.assertEqual([F(b) for b in ("MiniMax H3", "MiniMax H3 Image", "Wan Video 2.2 I2V-A14B", "LTXV 2.3", "Qwen 2.1",
+                                         "SDXL 1.0", "Illustrious", "Flux.1 D", "Krea 2", "")],
+                         ["h3", "", "wan", "ltx", "qwen", "sdxl", "sdxl", "flux1", "", ""])
+        with mock.patch.object(loras, "_cv_get", side_effect=lambda u, **k: R(_json.dumps(page("Checkpoint")).encode())):
+            with self.assertRaises(loras.LoraError):     # a whole model, not a LoRA
+                loras.from_link("https://civitai.com/models/123")
+        # the job downloads from the address the page gave, with the same checks as a dragged file
+        src = self.t / "cv.safetensors"
+        _fake_lora(src, ["diffusion_model.blocks.0.cross_attn.q.lora_down.weight"])
+        data = src.read_bytes()
+        job = {"params": {"repo": "civitai 123", "path": "cv.safetensors", "size": len(data), "family": "wan",
+                          "url": "https://civitai.com/api/download/models/456", "keywords": "c00l"}, "project_id": None}
+
+        class C:
+            def log(self, *_): pass
+            def cancelled(self): return False
+            def set_partial(self, *_): pass
+
+        with mock.patch.object(loras, "_cv_get", return_value=R(data)) as g:
+            out = loras.h_lora_download(job, C())
+        self.assertTrue(out["ok"], out)
+        self.assertEqual(g.call_args[0][0], "https://civitai.com/api/download/models/456")
+        self.assertIn("c00l", out["item"]["keywords"])
+        # a download that needs an account: a plain message, nothing added
+        job["params"]["path"] = "locked.safetensors"
+        with mock.patch.object(loras, "_cv_get", side_effect=loras.LoraError("צריך חשבון")):
+            with self.assertRaises(loras.LoraError):
+                loras.h_lora_download(job, C())
+        self.assertEqual(len(loras.library()), 1)
+
 
 class StudioRobotRoutes(unittest.TestCase):
     """The 3D studio's robots walk from room to room through the doors only (tests/studio_nav_test.js)."""

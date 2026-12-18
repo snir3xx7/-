@@ -3,6 +3,7 @@ import { api } from "../api";
 import { run, toast } from "../ui";
 import { setCurrentPid } from "./Home";
 import { NowRunning, ProductionsList, dur as hm } from "./Productions";
+import { LoraLink } from "./LoraPanel";
 
 // One box → finished film. The idea (and any attached files) goes to the producer as the same "produce from
 // scratch" command the chat understands, so the run follows the studio's own rules — nothing is bypassed.
@@ -111,6 +112,8 @@ export default function AutoProduce({ projects, onChanged }: { projects: any[]; 
     }
   };
   const [busy, setBusy] = useState("");
+  const [loraBusy, setLoraBusy] = useState(false);
+  const [linkLoras, setLinkLoras] = useState<any[]>([]);   // a LoRA from a link is still downloading: it joins this run
   const [over, setOver] = useState(false);
   const [songSec, setSongSec] = useState(0);
   const [est, setEst] = useState<any>(null);
@@ -174,6 +177,7 @@ export default function AutoProduce({ projects, onChanged }: { projects: any[]; 
         p = made.id;
       }
       setCurrentPid(p);
+      if (linkLoras.length) await api.post(`/api/projects/${p}/loras/attach`, { ids: linkLoras.map((l) => l.id) }).catch(() => {});
       const ids: string[] = [];
       for (let i = 0; i < atts.length; i++) {
         setBusy(`מעלה קובץ ${i + 1} מתוך ${atts.length}…`);
@@ -205,6 +209,7 @@ export default function AutoProduce({ projects, onChanged }: { projects: any[]; 
       setMine("");
       setAdded([]);
       setAtts([]);
+      setLinkLoras([]);
       setDraft(false);
       onChanged();
       setTimeout(() => setListKey((k) => k + 1), 1500);
@@ -274,6 +279,10 @@ export default function AutoProduce({ projects, onChanged }: { projects: any[]; 
             🎨 או לבחור מהיצירות שלך בסטודיו AI
           </button>
         </div>
+        <LoraLink onBusy={setLoraBusy} onDone={(it) => it?.id && setLinkLoras((x) => [...x, it])} />
+        {linkLoras.length > 0 && (
+          <div className="hint">🧩 ישמש בהפקה הזו: {linkLoras.map((l) => l.name).join(", ")}</div>
+        )}
         {showGallery && <AiGallery onPick={(f) => add([f])} onClose={() => setShowGallery(false)} />}
         {atts.length > 0 && (
           <div className="att-list">
@@ -376,8 +385,8 @@ export default function AutoProduce({ projects, onChanged }: { projects: any[]; 
             )}
           </div>
         )}
-        <button className="go" onClick={start} disabled={!!busy || (!idea.trim() && !atts.length)}>
-          {busy || "🎬 תפיק — מההתחלה ועד קובץ מוגמר"}
+        <button className="go" onClick={start} disabled={!!busy || loraBusy || (!idea.trim() && !atts.length)}>
+          {busy || (loraBusy && "מחכה שה־LoRA יסיים לרדת…") || "🎬 תפיק — מההתחלה ועד קובץ מוגמר"}
         </button>
         <div className="hint center">
           אפשר לסגור את הדפדפן באמצע — ההפקה ממשיכה לבד. כל הפקה אפשר לבטל בכל רגע.

@@ -779,6 +779,14 @@ async def _lora_upload(file: UploadFile, keywords: str = "", name: str = "", fam
     except loras.LoraError as e:
         tmp.unlink(missing_ok=True)
         err(422, str(e))
+    if res.get("duplicate"):
+        # the same LoRA under another name: the copy is dropped, the one in the library joins this project
+        tmp.unlink(missing_ok=True)
+        if pid:
+            projects.mutate(pid, lambda d: d.setdefault("lora_uploads", []).append(res["item"]["id"]),
+                            f"LoRA קיים: {res['item']['name']}", "user")
+        res["ok"] = True
+        return res
     if not res["ok"]:
         res["filename"] = fname
         return res
@@ -820,6 +828,38 @@ def loras_upload_finish(body: Dict[str, Any]):
             projects.mutate(pid, lambda d: d.setdefault("lora_uploads", []).append(res["item"]["id"]),
                             f"LoRA הועלה: {res['item']['name']}", "user")
     return res
+
+
+@app.post("/api/loras/from-link")
+def loras_from_link(body: Dict[str, Any]):
+    """A link to a LoRA's page on Hugging Face: the studio finds the file and downloads it (as a job)."""
+    pid = str(body.get("pid") or "") or None
+    if pid:
+        projects.get(pid)
+    try:
+        return loras.from_link(str(body.get("url") or ""), pid, str(body.get("path") or ""))
+    except loras.LoraError as e:
+        err(422, str(e))
+
+
+@app.post("/api/projects/{pid}/loras/attach")
+def loras_attach(pid: str, body: Dict[str, Any]):
+    """LoRAs the user added for this production (by a link on the home screen): used by it like an attached file."""
+    have = {x["id"] for x in loras.library()}
+    ids = [str(i) for i in body.get("ids") or [] if str(i) in have][:20]
+    if ids:
+        projects.mutate(pid, lambda d: d.__setitem__("lora_uploads", list(dict.fromkeys((d.get("lora_uploads") or []) + ids))),
+                        "LoRA לפרויקט", "user")
+    return {"ok": True, "ids": ids}
+
+
+@app.get("/api/loras/download/{jid}")
+def loras_download_status(jid: str):
+    j = jobs.get(jid)
+    if not j or j["type"] != "lora_download":
+        err(404, "לא נמצא")
+    res = db.jload(j.get("result"), {}) if isinstance(j.get("result"), str) else (j.get("result") or {})
+    return {"status": j["status"], "error": j.get("error"), **(res or {})}
 
 
 @app.post("/api/projects/{pid}/upload")
