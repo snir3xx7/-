@@ -61,7 +61,9 @@ async def guard(request: Request, call_next):
     resp = await call_next(request)
     resp.headers["X-Frame-Options"] = "DENY"
     resp.headers["X-Content-Type-Options"] = "nosniff"
-    resp.headers["Referrer-Policy"] = "no-referrer"
+    # same-origin: nothing goes to other sites, and the phone's pairing form still says where it comes from
+    # (with "no-referrer" Safari sends "Origin: null" on a form, and the pairing was blocked)
+    resp.headers["Referrer-Policy"] = "same-origin"
     resp.headers["Content-Security-Policy"] = ("default-src 'self'; img-src 'self' data: blob:; media-src 'self' blob:; "
                                                "style-src 'self' 'unsafe-inline'; script-src 'self'; "
                                                # blob: = pictures inside the 3D studio's own model files (made in the page)

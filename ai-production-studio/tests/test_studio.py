@@ -1506,6 +1506,11 @@ class StudioTests(unittest.TestCase):
         code = c.post("/api/remote/code")["code"]
         self.assertEqual(ph("POST", "/pair", "code=000000&name=x" if code != "000000" else "code=111111&name=x")[0], 401)
         self.assertEqual(ph("POST", "/pair", f"code={code}&name=x", origin="https://evil.example")[0], 403)
+        # the pairing page keeps the form's origin: with "no-referrer" Safari sent "Origin: null" and pairing failed
+        k = http.client.HTTPConnection("127.0.0.1", PORT, timeout=30)
+        k.request("GET", "/pair", headers={"Host": PH})
+        r = k.getresponse(); r.read(); k.close()
+        self.assertEqual(r.getheader("Referrer-Policy"), "same-origin")
         st_, loc, ck, _ = ph("POST", "/pair", urllib.parse.urlencode({"code": code, "name": "האייפון שלי"}))
         self.assertEqual((st_, loc), (303, "/"))
         self.assertIn("studio_device=", ck)
