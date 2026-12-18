@@ -14,6 +14,12 @@ STATE = {"calls": 0, "invalid_next": 0, "last_user": "", "reject_json_object": F
 
 
 def answer(system: str, user: str) -> dict:
+    if "find every real person" in system:
+        STATE["people_calls"] = STATE.get("people_calls", 0) + 1
+        # pixels of the copy that was sent (a real Qwen2.5-VL answers in pixels), two people left to right
+        return STATE.get("people_answer") or {"people": [
+            {"box": [620, 60, 980, 760], "face": [720, 90, 880, 260], "who": "woman in a red coat"},
+            {"box": [40, 100, 400, 760], "face": [140, 130, 300, 300], "who": "man with glasses"}]}
     if "הכן 3 שוטים" in user:
         return {"shots": [{"description": f"MOCK תיאור {i}", "shot_type": "Wide shot", "prompt": f"MOCK prompt {i}"}
                           for i in range(1, 4)]}

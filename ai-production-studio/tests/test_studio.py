@@ -460,6 +460,106 @@ class StudioTests(unittest.TestCase):
         self.assertTrue(any(a["id"] == a1["id"] for a in doc["assets"]))
         self.assertTrue((DATA / "projects" / pid / a1["path"]).exists())
 
+    def test_31_one_photo_to_vertical_video(self):
+        """One photo -> two 9:16 shots cut from the photo -> the usual production. Several people: the user picks
+        one and the frames follow that person. Shot 2 fails: the production stops with shot 1's take kept; making
+        shot 2 again does not render shot 1 again, and the film is exported once both are ready."""
+        c = self.c
+        tmp = Path(tempfile.mkdtemp())
+        pic = tmp / "two_people.png"
+        subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc2=s=1024x768", "-frames:v", "1", str(pic)],
+                       check=True)
+        c.patch("/api/settings", {"llm": {"enabled": True, "base_url": f"http://127.0.0.1:{LLM_PORT}/v1",
+                                          "model": "mock-model", "vision": True}})
+        try:
+            pid = c.post("/api/projects", {"name": "תמונה לסרטון"})["id"]
+            aid = c.upload(pid, str(pic), "auto")["asset_id"]
+            chk = c.post(f"/api/projects/{pid}/photo-video/check", {"asset_id": aid})
+            self.assertEqual(len(chk["people"]), 2)
+            self.assertTrue(chk["need_pick"])
+            self.assertLess(chk["people"][0]["box"][0], chk["people"][1]["box"][0])   # left to right
+            self.assertTrue(all(0 <= v <= 1 for p in chk["people"] for v in p["box"] + p["face"]))
+            # several people and none picked: refused, nothing made
+            c.req("POST", f"/api/projects/{pid}/photo-video", {"asset_id": aid, "engine": "demo"}, expect=400)
+            self.assertEqual(c.get(f"/api/projects/{pid}")["shots"], [])
+            st = c.post(f"/api/projects/{pid}/photo-video",
+                        {"asset_id": aid, "person": 1, "engine": "demo", "prompt": "רוקדת בגשם",
+                         "job_params": {"S02": {"fail_times": 99}}})
+            doc = c.get(f"/api/projects/{pid}")
+            self.assertEqual((doc["brief"]["aspect"], doc["brief"]["resolution"]), ("9:16", "1080x1920"))
+            self.assertEqual([s["id"] for s in doc["shots"]], ["S01", "S02"])
+            self.assertEqual([s["duration"] for s in doc["shots"]], [5.0, 5.0])
+            ref = next(r for r in doc["references"] if r["asset_id"] == aid)
+            self.assertEqual(ref["role"], "character")
+            self.assertEqual(doc["characters"][0]["ref_ids"], [ref["id"]])
+            for s in doc["shots"]:
+                self.assertNotRegex(s["prompt"]["main"], "[\u0590-\u05FF]")   # the video model gets English
+                fa = next(a for a in doc["assets"] if a["id"] == s["start_frame"])
+                m = json.loads(subprocess.run(["ffprobe", "-v", "error", "-show_entries", "stream=width,height", "-of",
+                                               "json", str(DATA / "projects" / pid / fa["path"])],
+                                              capture_output=True, text=True, check=True).stdout)["streams"][0]
+                self.assertEqual((m["width"], m["height"]), (720, 1280))
+                x, y, w, h = fa["meta"]["crop"]
+                self.assertAlmostEqual(w / h, 9 / 16, places=2)
+                # the frame is around the picked person (the one on the left), not the other one
+                pb = chk["people"][1]["box"]
+                self.assertLess(abs((x + w / 2) / 1024 - (pb[0] + pb[2]) / 2), 0.2)
+            self.assertTrue(st["note"])   # the mock cannot translate: the user is told the words were left out
+            c.wait_jobs(pid, timeout=240)
+            st = c.get(f"/api/projects/{pid}/photo-video")
+            by = {s["id"]: s for s in st["shots"]}
+            self.assertEqual(by["S01"]["status"], "done")
+            self.assertEqual(by["S02"]["status"], "failed")
+            self.assertTrue(st["halted"])
+            self.assertIsNone(st["film"])
+            s01_take = by["S01"]["take_id"]
+            n_s01 = len([j for j in c.get(f"/api/jobs?project_id={pid}")["jobs"]
+                         if j["type"] == "render_take" and j["params"]["shot_id"] == "S01"])
+            # a second start in the same project would overwrite the shots: refused
+            c.req("POST", f"/api/projects/{pid}/photo-video", {"asset_id": aid, "person": 1, "engine": "demo"},
+                  expect=409)
+            c.post(f"/api/projects/{pid}/photo-video/redo/S02", {})
+            c.wait_jobs(pid, timeout=240)
+            st = c.get(f"/api/projects/{pid}/photo-video")
+            by = {s["id"]: s for s in st["shots"]}
+            self.assertEqual((by["S01"]["status"], by["S02"]["status"]), ("done", "done"), st)
+            self.assertEqual(by["S01"]["take_id"], s01_take)
+            jl = c.get(f"/api/jobs?project_id={pid}")["jobs"]
+            self.assertEqual(len([j for j in jl if j["type"] == "render_take" and j["params"]["shot_id"] == "S01"]), n_s01)
+            self.assertEqual(st["stage"], "delivered", st)
+            film = DATA / st["film"]["path"]
+            m = json.loads(subprocess.run(["ffprobe", "-v", "error", "-show_entries", "stream=width,height:format=duration",
+                                           "-of", "json", str(film)], capture_output=True, text=True, check=True).stdout)
+            self.assertGreater(m["streams"][0]["height"], m["streams"][0]["width"])
+            self.assertAlmostEqual(float(m["format"]["duration"]), 10.0, delta=0.6)
+            # making shot 1 again after delivery: its earlier take stays, a new export is added, shot 2 untouched
+            n_s02 = len([j for j in jl if j["type"] == "render_take" and j["params"]["shot_id"] == "S02"])
+            c.post(f"/api/projects/{pid}/photo-video/redo/S01", {})
+            c.wait_jobs(pid, timeout=240)
+            doc = c.get(f"/api/projects/{pid}")
+            st = c.get(f"/api/projects/{pid}/photo-video")
+            self.assertEqual(st["stage"], "delivered", st)
+            self.assertIn(s01_take, [t["id"] for t in doc["takes"]])
+            self.assertNotEqual(next(s for s in doc["shots"] if s["id"] == "S01")["selected_take"], s01_take)
+            self.assertEqual(len([e for e in doc["exports"] if e["kind"] == "film"]), 2)
+            jl = c.get(f"/api/jobs?project_id={pid}")["jobs"]
+            self.assertEqual(len([j for j in jl if j["type"] == "render_take" and j["params"]["shot_id"] == "S02"]), n_s02)
+            # a vision answer that is not usable: no claim about people, the user is told
+            Client(LLM_PORT, "").post("/mock/config", {"people_answer": {"people": "two"}})
+            pid2 = c.post("/api/projects", {"name": "תמונה 2"})["id"]
+            aid2 = c.upload(pid2, str(pic), "auto")["asset_id"]
+            chk = c.post(f"/api/projects/{pid2}/photo-video/check", {"asset_id": aid2})
+            self.assertIsNone(chk["people"])
+            self.assertFalse(chk["need_pick"])
+            self.assertTrue(any("לא נבדק כמה אנשים" in w for w in chk["warnings"]))
+        finally:
+            Client(LLM_PORT, "").post("/mock/config", {"people_answer": None})
+            c.patch("/api/settings", {"llm": {"enabled": False, "vision": False}})
+        note("one photo -> 9:16 video: people found by the local vision model (pixels normalised), the user picks one, "
+             "two crops of the original are the start frames; shot 2 fails -> stop with shot 1 kept; redo shot 2 only "
+             "-> vertical ~10 s film; redo after delivery keeps the earlier take and adds an export", True,
+             "MOCK LLM + demo engine")
+
     def test_30_wan_animate_follows_the_motion_video(self):
         """Wan 2.2 Animate: the approved frame is the character, the shot's motion video (the user's own upload) is
         the movement. The part of the video the take follows is sent at the take's fps, size and frame count."""

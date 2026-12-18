@@ -1124,7 +1124,11 @@ def _video_workflow(doc: Dict[str, Any]) -> Optional[str]:
     def is_video(w):
         d = db.jload(w["data"], {})
         return d.get("format") == "api" and "prompt" in (d.get("mapping") or {}) and not lookbook._is_image_workflow(d)
-    vids = [w for w in db.q("SELECT id, data FROM workflows ORDER BY created DESC") if is_video(w)]
+
+    def needs_motion(w):   # Wan Animate follows a motion video the user picks per shot: never chosen by itself
+        return "motion_video" in (db.jload(w["data"], {}).get("mapping") or {})
+    vids = [w for w in db.q("SELECT id, data FROM workflows ORDER BY created DESC") if is_video(w)
+            and (w["id"] == doc.get("workflow_id") or not needs_motion(w))]
     vids.sort(key=lambda w: 0 if db.jload(w["data"], {}).get("builtin") else 1)
     return doc.get("workflow_id") if any(w["id"] == doc.get("workflow_id") for w in vids) else \
         (vids[0]["id"] if vids else None)

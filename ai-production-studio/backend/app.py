@@ -18,7 +18,7 @@ from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTextResponse, RedirectResponse, Response
 from pydantic import BaseModel
 
-from . import (activity, remote, aistudio, approvals, bridge, builtin_wf, cloud, loras, comfy, comfylaunch, config, db, editor, exports, jobs, h3_adapter, llm, lookbook, ltx_adapter, media, mlx_adapter, moments, music_gen, reference, updater, enhance, lyrics,
+from . import (activity, remote, aistudio, approvals, bridge, builtin_wf, cloud, loras, comfy, comfylaunch, config, db, editor, exports, jobs, h3_adapter, llm, lookbook, ltx_adapter, media, mlx_adapter, moments, music_gen, photo_video, reference, updater, enhance, lyrics,
                orchestrator, pipeline, planner, projects, security, skills, speech, syscheck, tools, turbomlx)
 
 app = FastAPI(title="אולפן הפקה AI", docs_url=None, redoc_url=None, openapi_url=None)
@@ -1414,6 +1414,48 @@ class MusicGen(BaseModel):
     duration: float = 30
     seed: Optional[int] = None
     replace: bool = False
+
+
+class PhotoVideoReq(BaseModel):
+    asset_id: str
+    person: Optional[int] = None
+    prompt: str = ""
+    engine: Optional[str] = None
+    job_params: Dict[str, Any] = {}
+
+
+@app.post("/api/projects/{pid}/photo-video/check")
+def photo_video_check(pid: str, body: Dict[str, Any]):
+    """The uploaded picture: size, sharpness and the people in it (local vision model only)."""
+    try:
+        return photo_video.check(pid, str(body.get("asset_id") or ""))
+    except photo_video.PhotoError as e:
+        err(400, str(e))
+
+
+@app.post("/api/projects/{pid}/photo-video")
+def photo_video_start(pid: str, body: PhotoVideoReq):
+    """One photo -> two 9:16 shots cut from it -> the usual production (render, check, edit, export)."""
+    try:
+        photo_video.start(pid, body.asset_id, person=body.person, prompt=body.prompt, engine=body.engine,
+                          job_params={k: v for k, v in body.job_params.items() if k in ("S01", "S02")})
+    except (photo_video.PhotoError, ValueError) as e:
+        err(409 if "כבר" in str(e) else 400, str(e))
+    return photo_video.status(pid)
+
+
+@app.get("/api/projects/{pid}/photo-video")
+def photo_video_status(pid: str):
+    return photo_video.status(pid)
+
+
+@app.post("/api/projects/{pid}/photo-video/redo/{sid}")
+def photo_video_redo(pid: str, sid: str):
+    """Make one shot again; the other keeps its take; the film is exported again."""
+    try:
+        return photo_video.redo_shot(pid, sid)
+    except photo_video.PhotoError as e:
+        err(409, str(e))
 
 
 @app.get("/api/music/engine")
