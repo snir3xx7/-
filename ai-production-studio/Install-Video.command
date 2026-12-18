@@ -48,7 +48,7 @@ POSE=(
 )
 AUX_REPO="https://github.com/Fannovel16/comfyui_controlnet_aux"
 AUX_COMMIT="31f5a0558a8453ba1305d5fc10b4f75ed8f82b7c"
-AUX_PIP="opencv-python-headless==5.1.0.95 matplotlib==3.11.2"
+AUX_PIP="opencv-python-headless==5.1.0.95 matplotlib==3.11.2 scikit-image==0.26.0"
 
 ENGINE="$ENGINE_ARG"
 if [ -z "$ENGINE" ] && [ -z "$AUTO_YES" ]; then
@@ -257,7 +257,7 @@ if [ "$NEED_AUX" = 1 ]; then
     else
       say ""
       say "זיהוי התנוחה צריך שתי חבילות Python (רק אלה, בלי לשנות חבילות קיימות):"
-      say "  מקור:  pypi.org — $AUX_PIP (כ־60MB)"
+      say "  מקור:  pypi.org — $AUX_PIP (כ־80MB)"
       say "  יעד:   $CPY"
       if agree "להתקין אותן?"; then
         # shellcheck disable=SC2086

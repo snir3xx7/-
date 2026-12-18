@@ -138,7 +138,7 @@ BUILTIN: Dict[str, Dict[str, Any]] = {
                           "why_he": "טעינת המודל בגרסה דחוסה (GGUF) — במק אין תמיכה בגרסת fp8"},
                          {"name": "comfyui_controlnet_aux", "repo": "https://github.com/Fannovel16/comfyui_controlnet_aux",
                           "commit": "31f5a0558a8453ba1305d5fc10b4f75ed8f82b7c",
-                          "pip": "opencv-python-headless==5.1.0.95 matplotlib==3.11.2",
+                          "pip": "opencv-python-headless==5.1.0.95 matplotlib==3.11.2 scikit-image==0.26.0",
                           "why_he": "זיהוי תנוחת הגוף והפנים בסרטון התנועה (DWPose)"}],
         "models": [
             {"folder": "diffusion_models", "file": "Wan2.2-Animate-14B-Q5_K_M.gguf", "size": 13003659072,
