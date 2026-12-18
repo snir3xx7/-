@@ -818,6 +818,8 @@ class VideoInstallerTests(unittest.TestCase):
         import shutil, subprocess, tempfile
         root = Path(__file__).resolve().parent.parent
         sh = (root / "Install-Video.command").read_text()
+        # pip goes to ComfyUI's venv, not to the Python.app a macOS venv shows as in the process list
+        self.assertLess(sh.index('for c in "$COMFY/.venv/bin/python"'), sh.index('CPY="$RUN_PY"'))
         for key in ("wan22_i2v_a14b", "wan22_animate"):   # the script and the app list the same files
             for m in builtin_wf.BUILTIN[key]["models"]:
                 self.assertIn(f'"{m["folder"]}|{m["file"]}|{m["size"]}|', sh, m["file"])

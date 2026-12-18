@@ -114,14 +114,13 @@ case " $RUN_CMD " in *" --force-fp16 "*)
   say "⚠ ה־ComfyUI שרץ עכשיו הופעל עם הדגל --force-fp16. עם המודל הזה במק הוא גורם לתמונות שחורות."
   say "  הסקריפט לא משנה את פקודת ההפעלה שלך — הסר את הדגל בעצמך (מהפקודה או מסקריפט ההפעלה) והפעל מחדש." ;;
 esac
-# ComfyUI's own Python: the running one if it is this folder, else a venv inside it
+# ComfyUI's own Python: a venv inside the folder first. On macOS a venv's python shows in the process list as
+# Homebrew's Python.app, so the running command would point pip at the system Python instead of the venv.
 CPY=""
-if [ -n "$RUN_PY" ] && [ "$COMFY" = "$RUN_DIR" ] && [ -x "$RUN_PY" ]; then CPY="$RUN_PY"; fi
-if [ -z "$CPY" ]; then
-  for c in "$COMFY/.venv/bin/python" "$COMFY/venv/bin/python" "$COMFY/../.venv/bin/python" "$COMFY/../venv/bin/python"; do
-    if [ -x "$c" ]; then CPY="$c"; break; fi
-  done
-fi
+for c in "$COMFY/.venv/bin/python" "$COMFY/venv/bin/python" "$COMFY/../.venv/bin/python" "$COMFY/../venv/bin/python"; do
+  if [ -x "$c" ]; then CPY="$c"; break; fi
+done
+if [ -z "$CPY" ] && [ -n "$RUN_PY" ] && [ "$COMFY" = "$RUN_DIR" ] && [ -x "$RUN_PY" ]; then CPY="$RUN_PY"; fi
 
 # ---------------------------------------------------------------- ComfyUI must be new enough for Wan 2.2 (built-in nodes)
 for node in $NODES; do
