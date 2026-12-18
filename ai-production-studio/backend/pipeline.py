@@ -1140,6 +1140,9 @@ def _ensure_frames(pid, doc, prod, mode, engine, goto) -> bool:
         lk = p.get("look") or {}
         # the look stage ran before: straight to the frames; it never ran: it starts again and picks its engine
         p["look"] = {**lk, "phase": 1, "jobs": []} if lk.get("engine") else {}
+        # quick mode turned the look pictures off: the start frames are made anyway, and only they
+        if (p.get("options") or {}).get("lookbook") is False:
+            p["options"] = {**p["options"], "lookbook": True, "frames_only": True}
         p.setdefault("notes", []).append({"t": db.now(), "he": f"המפיק חוזר ללוק: חסרה תמונת פתיחה ל־{', '.join(miss)}"})
     projects.mutate(pid, m_back, "חסרים פריימים: חוזרים ללוק", "producer")
     goto("look", f"חסרה תמונת פתיחה ל־{len(miss)} שוטים — המפיק יוצר אותן")

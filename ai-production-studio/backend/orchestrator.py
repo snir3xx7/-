@@ -1237,7 +1237,8 @@ def _auto_produce(pid: str, doc: Dict[str, Any], text: str, req: Dict[str, Any],
     if engine != "footage" and not popts.get("sketch") and not full and not (doc.get("music") or {}).get("asset_id") and (
             re.search(r"מהיר|בדיקה קצרה|בזריזות", text) or 0 < dur <= float(auto.get("quick_max_s", 10))):
         popts["quick"] = True
-        if engine == "comfyui" and _workflow_needs_frame(doc.get("workflow_id")):
+        # the engine may have been picked just now ("auto"): its workflow is in the stored project, not in `doc`
+        if engine == "comfyui" and _workflow_needs_frame(projects.get(pid).get("workflow_id") or _video_workflow(doc)):
             popts["frames_only"] = True   # Wan starts from a picture: a start frame per shot, nothing else
         else:
             popts["lookbook"] = False

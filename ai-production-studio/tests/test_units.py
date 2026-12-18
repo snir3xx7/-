@@ -1178,6 +1178,15 @@ class FramesBeforeFilming(unittest.TestCase):
         self.assertEqual(doc["production"]["frames_for"], ["S01"])
         self.assertEqual(doc["production"]["look"]["phase"], 1)
 
+    def test_quick_mode_without_pictures_still_makes_the_frames(self):
+        doc = self._doc(approved=False)
+        doc["production"]["options"] = {"quick": True, "lookbook": False}
+        doc["production"].pop("look")
+        moved, calls = self._run(doc)
+        self.assertTrue(moved)
+        self.assertEqual(calls["halt"], [])
+        self.assertEqual(doc["production"]["options"], {"quick": True, "lookbook": True, "frames_only": True})
+
     def test_second_time_or_manual_mode_stops_with_a_clear_message(self):
         doc = self._doc(approved=False)
         doc["production"]["frames_retry"] = 1
