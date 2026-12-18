@@ -1859,9 +1859,10 @@ def aistudio_start():
 
 
 class ImproveBody(BaseModel):
-    text: str
+    text: str = ""
     aspect: str = ""
     duration: Optional[float] = None
+    images: List[str] = []      # small JPEG/PNG/WebP made by the browser, base64; only for the local vision model
 
 
 class UpgradeBody(BaseModel):
@@ -1879,7 +1880,18 @@ def produce_upgrade(pid: str, body: UpgradeBody):
 
 @app.post("/api/improve-idea")
 def improve_idea(body: ImproveBody):
-    return enhance.improve(body.text, body.aspect[:10], body.duration)
+    return enhance.improve(body.text[:2000], body.aspect[:10], body.duration, images=body.images[:2])
+
+
+@app.post("/api/projects/{pid}/photo-video/idea")
+def photo_video_idea(pid: str, body: Dict[str, Any] = Body(...)):
+    """What the person in the uploaded photo could do: the local vision model looks at the photo."""
+    doc = projects.get(pid)
+    a = next((x for x in doc["assets"] if x["id"] == str(body.get("asset_id") or "") and x["type"] == "image"), None)
+    if not a:
+        err(404, "התמונה לא נמצאה בפרויקט")
+    return enhance.improve(str(body.get("text") or "")[:2000], "9:16", None,
+                           image_paths=[projects.asset_path(pid, a)], mode="photo")
 
 
 @app.post("/api/aistudio/stop")

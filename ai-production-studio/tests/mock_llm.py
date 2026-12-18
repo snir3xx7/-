@@ -32,6 +32,11 @@ def answer(system: str, user: str) -> dict:
         if "משהו" in msg:
             return {"action": "ask", "question": "MOCK: לאיזה שוט התכוונת?"}
         return {"action": "none"}
+    if "decide what happens in a 5-10 second vertical video" in system:
+        # MOCK of "improve my idea" from one photo
+        STATE["photo_idea_calls"] = STATE.get("photo_idea_calls", 0) + 1
+        return {"idea_he": "MOCK: מחייך למצלמה ומנופף לשלום, המצלמה מתקרבת לאט.", "added_he": ["MOCK חיוך"],
+                "ideas_he": ["MOCK כיוון 1", "MOCK כיוון 2", "MOCK כיוון 3"]}
     if "You check a short generated video made from one photo" in system:
         # MOCK of the combined one-photo check: likeness score from the same queue, always one small remark
         STATE["identity_calls"] += 1

@@ -831,6 +831,13 @@ class StudioTests(unittest.TestCase):
         pid = c.post("/api/projects", {"name": "תמונה לסרטון — תיקון קטע"})["id"]
         aid = c.upload(pid, str(pic), "auto")["asset_id"]
         c.post(f"/api/projects/{pid}/photo-video/check", {"asset_id": aid})
+        # ✨ improve the idea from the photo: the local vision model sees the photo, three more directions come back
+        im0 = lm.get("/mock/state")["images"]
+        idea = c.post(f"/api/projects/{pid}/photo-video/idea", {"asset_id": aid, "text": ""})
+        self.assertTrue(idea["ok"] and idea["saw_picture"], idea)
+        self.assertEqual(len(idea["ideas"]), 3)
+        self.assertEqual(lm.get("/mock/state")["images"] - im0, 1)
+        c.post(f"/api/projects/{pid}/photo-video/idea", {"asset_id": "nope"}, expect=404)
         c.post(f"/api/projects/{pid}/photo-video", {"asset_id": aid, "person": 0, "engine": "ltx"})
 
         def delivered():

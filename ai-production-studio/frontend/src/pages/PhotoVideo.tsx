@@ -28,9 +28,27 @@ export default function PhotoVideo({ onChanged }: { onChanged: () => void }) {
   const [st, setSt] = useState<any>(null);
   const [person, setPerson] = useState<number | null>(null);
   const [prompt, setPrompt] = useState("");
+  const [ideas, setIdeas] = useState<string[]>([]);
+  const [thinking, setThinking] = useState(false);
   const [engine, setEngine] = useState("");   // "" = the studio picks; "ltx" = fast; "comfyui" = Wan, slower
   const [busy, setBusy] = useState("");
   const fileIn = useRef<HTMLInputElement>(null);
+
+  const ideaFromPhoto = async () => {
+    if (!pid || !chk?.asset_id) return;
+    setThinking(true);
+    try {
+      const r: any = await api.post(`/api/projects/${pid}/photo-video/idea`, { asset_id: chk.asset_id, text: prompt });
+      if (!r.ok) return toast(r.he || "לא הצלחתי לשפר", "err");
+      if (r.note) toast(r.note);
+      if (r.idea) setPrompt(r.idea);
+      setIdeas(r.ideas || []);
+    } catch (e: any) {
+      toast(e?.message || "לא הצלחתי לשפר", "err");
+    } finally {
+      setThinking(false);
+    }
+  };
 
   // the run survives a refresh: the project id is kept, the state always comes from the server
   useEffect(() => {
@@ -144,6 +162,20 @@ export default function PhotoVideo({ onChanged }: { onChanged: () => void }) {
           <label className="step-lb">מה יקרה בסרטון? (לא חובה)</label>
           <textarea className="hero-input" style={{ minHeight: 60 }} value={prompt} onChange={(e) => setPrompt(e.target.value)}
             placeholder="למשל: מחייכת למצלמה ברוח קלה" disabled={!!busy} aria-label="תיאור לסרטון" />
+          <div className="row">
+            <button className="small" onClick={ideaFromPhoto} disabled={thinking || !!busy || !chk?.asset_id}
+              title="המודל המקומי מסתכל על התמונה ומציע מה יקרה בסרטון, ועוד שלושה כיוונים.">
+              {thinking ? <><span className="spinner" /> מסתכל על התמונה… (עד דקה)</> : "✨ שפר לי רעיון לפי התמונה"}
+            </button>
+          </div>
+          {ideas.length > 0 && !thinking && (
+            <div className="idea-chips" aria-label="רעיונות נוספים">
+              <span className="hint">💡 עוד כיוונים (לחיצה מחליפה את הטקסט):</span>
+              {ideas.map((x, i) => (
+                <button key={i} className="small ghost idea-chip" onClick={() => setPrompt(x)}>{x}</button>
+              ))}
+            </div>
+          )}
           <label className="step-lb">מהירות</label>
           <div className="row pv-engine" role="radiogroup" aria-label="מהירות">
             {ENGINES.map((e) => (

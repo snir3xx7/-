@@ -34,8 +34,44 @@ const ROLES: Record<string, [string, string][]> = {
   lora: [["lora", "LoRA — האולפן יזהה לאיזה מודל הוא ויפעיל אותו בהפקה"]],
 };
 const KIND_ICON: Record<string, string> = { image: "🖼️", audio: "🎵", video: "🎥", lora: "🧩" };
-const kindOf = (f: File) =>
-  /\.safetensors$/i.test(f.name) ? "lora" : f.type.startsWith("image/") ? "image" : f.type.startsWith("audio/") ? "audio" : f.type.startsWith("video/") ? "video" : "";
+// a phone may hand over a file without a type: the extension decides then
+const kindOf = (f: File) => {
+  if (/\.safetensors$/i.test(f.name)) return "lora";
+  const t = f.type || "";
+  if (t.startsWith("image/") || (!t && /\.(jpe?g|png|webp|heic|heif|gif|bmp|tiff?)$/i.test(f.name))) return "image";
+  if (t.startsWith("audio/") || (!t && /\.(mp3|m4a|wav|aac|flac|ogg)$/i.test(f.name))) return "audio";
+  if (t.startsWith("video/") || (!t && /\.(mp4|mov|m4v|webm|mkv)$/i.test(f.name))) return "video";
+  return "";
+};
+
+// A small JPEG of a picked picture, made in the browser (it also reads iPhone HEIC photos): it goes only to the
+// local vision model for "improve my idea", not as the production's file.
+export async function smallJpeg(f: File, max = 1024): Promise<string> {
+  const url = URL.createObjectURL(f);
+  try {
+    const img = new Image();
+    img.src = url;
+    await img.decode();
+    const k = Math.min(1, max / Math.max(img.naturalWidth, img.naturalHeight));
+    const c = document.createElement("canvas");
+    c.width = Math.round(img.naturalWidth * k);
+    c.height = Math.round(img.naturalHeight * k);
+    c.getContext("2d")!.drawImage(img, 0, 0, c.width, c.height);
+    return c.toDataURL("image/jpeg", 0.85);
+  } finally {
+    URL.revokeObjectURL(url);
+  }
+}
+
+function Thumb({ file }: { file: File }) {
+  const [u, setU] = useState("");
+  useEffect(() => {
+    const x = URL.createObjectURL(file);
+    setU(x);
+    return () => URL.revokeObjectURL(x);
+  }, [file]);
+  return u ? <img className="att-thumb" src={u} alt="" /> : null;
+}
 
 type Att = { file: File; kind: string; role: string };
 
@@ -97,15 +133,24 @@ export default function AutoProduce({ projects, onChanged }: { projects: any[]; 
   const [mine, setMine] = useState("");      // the user's own wording, before "improve"
   const [added, setAdded] = useState<string[]>([]);
   const [improving, setImproving] = useState(false);
+  const [ideas, setIdeas] = useState<string[]>([]);
   const improve = async () => {
-    if (!idea.trim()) return;
+    const pics = atts.filter((a) => a.kind === "image").slice(0, 2);
+    if (!idea.trim() && !pics.length) return;
     setImproving(true);
     try {
-      const r: any = await api.post("/api/improve-idea", { text: idea, aspect: aspect || "16:9", duration: hasSong || !dur ? null : dur });
+      const images: string[] = [];
+      for (const a of pics) {
+        try { images.push(await smallJpeg(a.file)); } catch { /* a picture the browser cannot read: text only */ }
+      }
+      const r: any = await api.post("/api/improve-idea", { text: idea, aspect: aspect || "16:9",
+        duration: hasSong || !dur ? null : dur, images });
       if (!r.ok) return toast(r.he, "err");
+      if (r.note) toast(r.note);
       setMine(idea);
       setIdea(r.idea);
       setAdded(r.added || []);
+      setIdeas(r.ideas || []);
     } catch (e: any) {
       toast(e?.message || String(e), "err");
     } finally {
@@ -249,9 +294,11 @@ export default function AutoProduce({ projects, onChanged }: { projects: any[]; 
           disabled={!!busy || improving}
         />
         <div className="row improve-row">
-          <button className="small" onClick={improve} disabled={!idea.trim() || improving || !!busy}
-            title="הופך משפט קצר לתיאור מפורט: מי, איפה, אור, מצלמה ואווירה. אפשר לערוך לפני שמפיקים.">
-            {improving ? <><span className="spinner" /> משפר… (עד דקה)</> : "✨ שפר לי את הרעיון"}
+          <button className="small" onClick={improve}
+            disabled={(!idea.trim() && !atts.some((a) => a.kind === "image")) || improving || !!busy}
+            title="הופך משפט קצר לתיאור מפורט: מי, איפה, אור, מצלמה ואווירה. אם צירפת תמונה, המודל המקומי מסתכל עליה. אפשר לערוך לפני שמפיקים.">
+            {improving ? <><span className="spinner" /> משפר… (עד דקה)</>
+              : atts.some((a) => a.kind === "image") ? "✨ שפר לי את הרעיון לפי התמונה" : "✨ שפר לי את הרעיון"}
           </button>
           {mine && !improving && (
             <button className="small ghost" onClick={() => { setIdea(mine); setMine(""); setAdded([]); }}>
@@ -260,6 +307,14 @@ export default function AutoProduce({ projects, onChanged }: { projects: any[]; 
           )}
           {added.length > 0 && !improving && <span className="hint">הוספתי: {added.join(" · ")}</span>}
         </div>
+        {ideas.length > 0 && !improving && (
+          <div className="idea-chips" aria-label="רעיונות נוספים">
+            <span className="hint">💡 עוד כיוונים לפי התמונה (לחיצה מחליפה את הטקסט):</span>
+            {ideas.map((x, i) => (
+              <button key={i} className="small ghost idea-chip" onClick={() => setIdea(x)}>{x}</button>
+            ))}
+          </div>
+        )}
         <label className="step-lb">2. לצרף משהו? (לא חובה)</label>
         <div className="attach" onClick={() => fileIn.current?.click()} role="button" tabIndex={0}>
           📎 גרור לכאן או לחץ כדי לצרף <b>תמונה</b> (דמות, מוצר, מקום, סגנון), <b>שיר או מוזיקה</b>, <b>סרטון שאתה אוהב</b> (נעשה משהו כמוהו), <b>סרטונים שלך</b>, או קובץ <b>LoRA</b>
@@ -275,22 +330,13 @@ export default function AutoProduce({ projects, onChanged }: { projects: any[]; 
             }}
           />
         </div>
-        <div className="row" style={{ justifyContent: "center" }}>
-          <button className="small ghost" onClick={() => setShowGallery(!showGallery)} disabled={!!busy}>
-            🎨 או לבחור מהיצירות שלך בסטודיו AI
-          </button>
-        </div>
-        <LoraLink onBusy={setLoraBusy} onDone={(it) => it?.id && setLinkLoras((x) => [...x, it])} />
-        {linkLoras.length > 0 && (
-          <div className="hint">🧩 ישמש בהפקה הזו: {linkLoras.map((l) => l.name).join(", ")}</div>
-        )}
-        {showGallery && <AiGallery onPick={(f) => add([f])} onClose={() => setShowGallery(false)} />}
         {atts.length > 0 && (
           <div className="att-list">
+            <div className="hint">הקבצים מצורפים ויעלו לאולפן כשתלחץ על כפתור ההפקה.</div>
             {atts.map((a, i) => (
               <div key={i} className="att">
-                <span>{KIND_ICON[a.kind]}</span>
-                <span className="nm">{a.file.name}</span>
+                {a.kind === "image" ? <Thumb file={a.file} /> : <span>{KIND_ICON[a.kind]}</span>}
+                <span className="nm">✓ צורף: {a.file.name}</span>
                 <select
                   value={a.role}
                   aria-label="תפקיד הקובץ"
@@ -307,6 +353,16 @@ export default function AutoProduce({ projects, onChanged }: { projects: any[]; 
             ))}
           </div>
         )}
+        <div className="row" style={{ justifyContent: "center" }}>
+          <button className="small ghost" onClick={() => setShowGallery(!showGallery)} disabled={!!busy}>
+            🎨 או לבחור מהיצירות שלך בסטודיו AI
+          </button>
+        </div>
+        <LoraLink onBusy={setLoraBusy} onDone={(it) => it?.id && setLinkLoras((x) => [...x, it])} />
+        {linkLoras.length > 0 && (
+          <div className="hint">🧩 ישמש בהפקה הזו: {linkLoras.map((l) => l.name).join(", ")}</div>
+        )}
+        {showGallery && <AiGallery onPick={(f) => add([f])} onClose={() => setShowGallery(false)} />}
         <details className="hero-more">
         <summary>⚙️ להחליט בעצמי (לא חובה: הסוכן בוחר אורך, פורמט, LoRA ותפקיד לכל קובץ לפי מה שכתבת)</summary>
         <div className="hero-opts">

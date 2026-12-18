@@ -577,3 +577,6 @@ option { background: #0e1322; color: var(--text); }
 .bts-preview img { width: 96px; aspect-ratio: 9 / 16; object-fit: cover; border-radius: 8px; background: #000; outline: 1px solid var(--accent2); }
 .pv-fix { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; font-size: 13px; }
 .pv-fix input { width: 64px; }
+.att-thumb { width: 44px; height: 44px; object-fit: cover; border-radius: 8px; flex: none; }
+.idea-chips { display: flex; flex-direction: column; gap: 6px; align-items: stretch; }
+.idea-chip { text-align: start; white-space: normal; line-height: 1.4; }

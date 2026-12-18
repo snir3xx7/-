@@ -489,6 +489,39 @@ class Units(unittest.TestCase):
             self.assertIn("Ollama", r["he"])
         self.assertFalse(enhance.improve("   ")["ok"])
 
+    def test_improve_idea_from_a_picture(self):
+        import base64
+        jpg = "data:image/jpeg;base64," + base64.b64encode(b"\xff\xd8\xff\xe0" + b"0" * 100).decode()
+        up = {"available": True}
+        ans = {"idea_he": "שוטר במדים כחולים מחייך למצלמה ומרים יד לשלום, המצלמה מתקרבת לאט.",
+               "added_he": ["חיוך"], "ideas_he": ["כיוון א", "כיוון ב", "כיוון ג", "כיוון ד"]}
+        with mock.patch.object(enhance.llm, "status", return_value=up), \
+                mock.patch.object(enhance, "_vision_on", return_value=True), \
+                mock.patch.object(enhance.security, "audit") as au, \
+                mock.patch.object(enhance.llm, "chat_json", return_value=ans) as cj:
+            r = enhance.improve("", "9:16", None, images=[jpg])   # empty text: the picture is enough
+            self.assertTrue(r["ok"] and r["saw_picture"])
+            self.assertEqual(r["ideas"], ["כיוון א", "כיוון ב", "כיוון ג"])
+            pics = cj.call_args.kwargs["images"]
+            self.assertEqual(len(pics), 1)
+            self.assertFalse(pics[0].exists())                    # the temporary copy is gone
+            self.assertIn("ideas_he", cj.call_args[0][0])
+            enhance.improve("סוד של המשתמש", "9:16", None, images=[jpg])
+            self.assertNotIn("סוד", json.dumps(au.call_args_list, ensure_ascii=False))  # no words in the log
+        # no vision model: text only, and it says so
+        with mock.patch.object(enhance.llm, "status", return_value=up), \
+                mock.patch.object(enhance, "_vision_on", return_value=False), \
+                mock.patch.object(enhance.llm, "chat_json", return_value=ans) as cj:
+            r = enhance.improve("שוטר מחייך", "9:16", None, images=[jpg])
+            self.assertTrue(r["ok"] and r["note"] and not r["saw_picture"] and r["ideas"] == [])
+            self.assertNotIn("images", cj.call_args.kwargs)
+            self.assertFalse(enhance.improve("", "9:16", None, images=[jpg])["ok"])
+        # bad pictures are refused before any model call
+        self.assertFalse(enhance.improve("x", images=["@@not base64@@"])["ok"])
+        self.assertFalse(enhance.improve("x", images=[base64.b64encode(b"GIF89a....").decode()])["ok"])
+        big = base64.b64encode(b"\xff\xd8\xff" + b"0" * (enhance.MAX_IMAGE_BYTES + 1)).decode()
+        self.assertFalse(enhance.improve("x", images=[big])["ok"])
+
     def test_reference_pace_becomes_the_shot_count(self):
         p = reference.pacing(30.0, [0.1, 2.5, 5.0, 7.5, 10, 12.5, 15, 17.5, 20, 22.5, 25, 27.5, 29.95])
         self.assertEqual(p["shots"], 12)  # cuts at the very start/end are not cuts
