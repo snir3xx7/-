@@ -134,8 +134,23 @@ export default function AutoProduce({ projects, onChanged }: { projects: any[]; 
   const [added, setAdded] = useState<string[]>([]);
   const [improving, setImproving] = useState(false);
   const [ideas, setIdeas] = useState<string[]>([]);
+  // 🔞 adult mode: fictional AI-invented adults only, never together with an attached picture
+  const [adult, setAdult] = useState(false);
+  const hasPic = atts.some((a) => a.kind === "image");
+  useEffect(() => { if (hasPic && adult) { setAdult(false); toast("מצב מבוגרים כבה: הוא לא עובד עם תמונה מצורפת"); } }, [hasPic]);
+  const toggleAdult = () => {
+    if (adult) return setAdult(false);
+    if (hasPic) return toast("מצב מבוגרים עובד רק בלי תמונה מצורפת", "err");
+    if (localStorage.getItem("studio.adultOk") !== "1") {
+      const ok = window.confirm("מצב מבוגרים 🔞\n\nאני מעל גיל 18 ומשתמש בזה רק ליצירה חוקית עם דמויות בדיוניות שנוצרות " +
+        "מהדמיון, כולן מבוגרות. בלי אנשים אמיתיים ובלי תמונות של אנשים.\n\nלאשר?");
+      if (!ok) return;
+      localStorage.setItem("studio.adultOk", "1");
+    }
+    setAdult(true);
+  };
   const improve = async () => {
-    const pics = atts.filter((a) => a.kind === "image").slice(0, 2);
+    const pics = adult ? [] : atts.filter((a) => a.kind === "image").slice(0, 2);
     if (!idea.trim() && !pics.length) return;
     setImproving(true);
     try {
@@ -144,7 +159,7 @@ export default function AutoProduce({ projects, onChanged }: { projects: any[]; 
         try { images.push(await smallJpeg(a.file)); } catch { /* a picture the browser cannot read: text only */ }
       }
       const r: any = await api.post("/api/improve-idea", { text: idea, aspect: aspect || "16:9",
-        duration: hasSong || !dur ? null : dur, images });
+        duration: hasSong || !dur ? null : dur, images, adult });
       if (!r.ok) return toast(r.he, "err");
       if (r.note) toast(r.note);
       setMine(idea);
@@ -299,6 +314,11 @@ export default function AutoProduce({ projects, onChanged }: { projects: any[]; 
             title="הופך משפט קצר לתיאור מפורט: מי, איפה, אור, מצלמה ואווירה. אם צירפת תמונה, המודל המקומי מסתכל עליה. אפשר לערוך לפני שמפיקים.">
             {improving ? <><span className="spinner" /> משפר… (עד דקה)</>
               : atts.some((a) => a.kind === "image") ? "✨ שפר לי את הרעיון לפי התמונה" : "✨ שפר לי את הרעיון"}
+          </button>
+          <button className={`small ${adult ? "" : "ghost"}`} onClick={toggleAdult} aria-pressed={adult}
+            disabled={improving || !!busy}
+            title="דמויות בדיוניות מבוגרות בלבד, בלי תמונה מצורפת ובלי אנשים אמיתיים">
+            🔞 מצב מבוגרים{adult ? ": פועל" : ""}
           </button>
           {mine && !improving && (
             <button className="small ghost" onClick={() => { setIdea(mine); setMine(""); setAdded([]); }}>

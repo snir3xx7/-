@@ -1863,6 +1863,7 @@ class ImproveBody(BaseModel):
     aspect: str = ""
     duration: Optional[float] = None
     images: List[str] = []      # small JPEG/PNG/WebP made by the browser, base64; only for the local vision model
+    adult: bool = False         # 🔞 fictional adult characters only, never with a picture
 
 
 class UpgradeBody(BaseModel):
@@ -1880,7 +1881,7 @@ def produce_upgrade(pid: str, body: UpgradeBody):
 
 @app.post("/api/improve-idea")
 def improve_idea(body: ImproveBody):
-    return enhance.improve(body.text[:2000], body.aspect[:10], body.duration, images=body.images[:2])
+    return enhance.improve(body.text[:2000], body.aspect[:10], body.duration, images=body.images[:2], adult=body.adult)
 
 
 @app.post("/api/projects/{pid}/photo-video/idea")

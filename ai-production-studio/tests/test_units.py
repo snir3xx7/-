@@ -522,6 +522,29 @@ class Units(unittest.TestCase):
         big = base64.b64encode(b"\xff\xd8\xff" + b"0" * (enhance.MAX_IMAGE_BYTES + 1)).decode()
         self.assertFalse(enhance.improve("x", images=[big])["ok"])
 
+    def test_improve_idea_adult_mode_guards(self):
+        up = {"available": True}
+        ok = {"idea_he": "אישה בדיונית בת 30 בשמלת ערב בחדר מלון עם אור נרות, המצלמה נעה לאט.", "added_he": ["אור נרות"]}
+        with mock.patch.object(enhance.llm, "status", return_value=up), \
+                mock.patch.object(enhance.llm, "chat_json", return_value=ok) as cj:
+            r = enhance.improve("זוג מבוגר בחדר מלון", adult=True)
+            self.assertTrue(r["ok"])
+            self.assertIn("ADULT MODE", cj.call_args[0][0])
+            self.assertIn("fictional", cj.call_args[0][0])
+            n = cj.call_count
+            # never with a picture, never in photo -> video, never a hint of a minor: no model call at all
+            self.assertFalse(enhance.improve("זוג", adult=True, images=["AAAA"])["ok"])
+            self.assertFalse(enhance.improve("זוג", adult=True, image_paths=[Path("x.jpg")], mode="photo")["ok"])
+            self.assertFalse(enhance.improve("נערה בחדר", adult=True)["ok"])
+            self.assertFalse(enhance.improve("a teen in a room", adult=True)["ok"])
+            self.assertEqual(cj.call_count, n)
+            enhance.improve("זוג מבוגר", adult=False)
+            self.assertNotIn("ADULT MODE", cj.call_args[0][0])   # off by default
+        for bad in ({"idea_he": "", "refused": True}, {"idea_he": "נערה צעירה בחדר מלון עם אור נרות ומצלמה איטית"}):
+            with mock.patch.object(enhance.llm, "status", return_value=up), \
+                    mock.patch.object(enhance.llm, "chat_json", return_value=bad):
+                self.assertFalse(enhance.improve("זוג מבוגר בחדר מלון", adult=True)["ok"])
+
     def test_reference_pace_becomes_the_shot_count(self):
         p = reference.pacing(30.0, [0.1, 2.5, 5.0, 7.5, 10, 12.5, 15, 17.5, 20, 22.5, 25, 27.5, 29.95])
         self.assertEqual(p["shots"], 12)  # cuts at the very start/end are not cuts

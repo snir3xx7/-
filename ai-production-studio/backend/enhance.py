@@ -32,6 +32,25 @@ PHOTO_SYS = ("You help a non-technical person decide what happens in a 5-10 seco
              "\"added_he\": [\"short Hebrew list of what you added\"], "
              "\"ideas_he\": [\"three different short Hebrew alternatives, one sentence each\"]}.")
 
+# 🔞 Adult mode: for the person's own legal creative work with AI-invented adult characters only. It never works
+# with an attached picture (a picture may show a real person) or in photo -> video, and any hint of a minor
+# stops it, in the person's words and in the model's answer.
+ADULT_SYS = (" ADULT MODE: the user confirmed they are an adult making legal content for adults. Sensual and adult "
+             "themes are allowed, but only with fictional, AI-invented characters who are clearly adults (state an age "
+             "of 25 or more and an adult appearance). Never a real, named or famous person, never anyone who looks "
+             "young, never school or childhood settings, never violence, coercion, intoxication or non-consent. If "
+             "the idea breaks one of these rules, return {\"idea_he\": \"\", \"refused\": true}.")
+_MINOR = re.compile(
+    r"(ילד|ילדה|ילדים|ילדות|נער|נערה|נערים|נערות|קטין|קטינה|תינוק|תינוקת|תלמיד|תלמידה|בית ספר|תיכון|גן ילדים|"
+    r"בת[\s\-]*(?:[1-9]|1[0-7])(?!\d)|בן[\s\-]*(?:[1-9]|1[0-7])(?!\d)|צעירה מאוד|צעיר מאוד|"
+    r"\bchild|\bkid|\bteen|\bminor|\bschool|\bloli|\bshota|\byoung girl|\byoung boy|\bunderage|\bpetite girl|"
+    r"\b(?:[1-9]|1[0-7])\s*(?:yo|y/o|years? old)\b)", re.I)
+
+
+def adult_blocked(text: str) -> bool:
+    return bool(_MINOR.search(text or ""))
+
+
 MAX_IMAGES = 2
 MAX_IMAGE_BYTES = 4 * 1024 * 1024
 
@@ -66,19 +85,28 @@ def _vision_on() -> bool:
 
 
 def improve(text: str, aspect: str = "", duration: Any = None, images: Optional[List[str]] = None,
-            image_paths: Optional[List[Path]] = None, mode: str = "film") -> Dict[str, Any]:
+            image_paths: Optional[List[Path]] = None, mode: str = "film", adult: bool = False) -> Dict[str, Any]:
     """mode "film": the home screen's idea; mode "photo": what the person in one photo does (photo -> video).
     Pictures (sent as base64, or files of the project) are looked at by the local vision model only."""
     text = (text or "").strip()
+    if adult:
+        if mode != "film" or images or image_paths:
+            return {"ok": False, "he": "מצב מבוגרים עובד רק עם דמויות שנוצרות מהדמיון, בלי תמונה מצורפת. "
+                                       "הסר את התמונה או כבה את מצב המבוגרים."}
+        if not text:
+            return {"ok": False, "he": "כתוב קודם רעיון, ואז אשפר אותו."}
+        if adult_blocked(text):
+            return {"ok": False, "he": "במצב מבוגרים כל הדמויות חייבות להיות מבוגרות. ברעיון יש מילה שמרמזת על "
+                                       "קטין, ולכן לא שיפרתי אותו."}
     try:
         with tempfile.TemporaryDirectory(prefix="idea-") as td:
             pics = list(image_paths or []) + _decode_images(images, Path(td))
-            return _improve(text, aspect, duration, pics, mode)
+            return _improve(text, aspect, duration, pics, mode, adult)
     except ValueError as e:
         return {"ok": False, "he": str(e)}
 
 
-def _improve(text: str, aspect: str, duration: Any, pics: List[Path], mode: str) -> Dict[str, Any]:
+def _improve(text: str, aspect: str, duration: Any, pics: List[Path], mode: str, adult: bool = False) -> Dict[str, Any]:
     see = bool(pics) and _vision_on()
     note = ""
     if pics and not see:
@@ -94,7 +122,8 @@ def _improve(text: str, aspect: str, duration: Any, pics: List[Path], mode: str)
                                      "הסוכנים מפרטים את הרעיון בשלב התכנון."}
     user = (f"Idea: {text or '(empty: propose one from the picture)'}\n"
             f"Format: {aspect or 'not set'}; length: {duration or 'not set'} seconds.")
-    system = PHOTO_SYS if mode == "photo" else SYS + (IMG_SYS if see else "") + " Return JSON only."
+    system = PHOTO_SYS if mode == "photo" else SYS + (IMG_SYS if see else "") + (ADULT_SYS if adult else "") + \
+        " Return JSON only."
     try:
         ans = llm.chat_json(system, user, actor="agent:preprod", timeout=240 if see else 180,
                             effort="low",  # measured on the Mac: ~20 s; "none" invented extra people
@@ -102,6 +131,10 @@ def _improve(text: str, aspect: str, duration: Any, pics: List[Path], mode: str)
     except Exception as e:  # noqa: BLE001
         return {"ok": False, "he": f"השיפור לא הצליח ({str(e)[:160]}). הרעיון שלך נשאר כמו שהוא."}
     idea = str(ans.get("idea_he") or "").strip()
+    if adult and (ans.get("refused") or adult_blocked(idea) or
+                  any(adult_blocked(str(x)) for x in (ans.get("added_he") or []))):
+        return {"ok": False, "he": "הרעיון לא עומד בכללי מצב המבוגרים (רק דמויות בדיוניות מבוגרות, בהסכמה, בלי אנשים "
+                                   "אמיתיים). הרעיון שלך נשאר כמו שהוא."}
     # the format and length have their own boxes: "16:9, 10 שניות:" at the start would only repeat them
     idea = re.sub(r"^\s*(?:\d{1,2}:\d{1,2}|\d+\s*שניות)[\s,.:;\-–]*(?:(?:\d{1,2}:\d{1,2}|\d+\s*שניות)[\s,.:;\-–]*)?", "",
                   idea).strip()
@@ -111,5 +144,5 @@ def _improve(text: str, aspect: str, duration: Any, pics: List[Path], mode: str)
     ideas = [str(x).strip()[:400] for x in (ans.get("ideas_he") or []) if str(x).strip()][:3] if see else []
     # the log keeps only sizes, never the words the user wrote
     security.audit("user", "idea.improve", mode, {"chars_in": len(text), "chars_out": len(idea),
-                                                  "pictures": len(pics)})
+                                                  "pictures": len(pics), "adult": bool(adult)})
     return {"ok": True, "idea": idea[:1500], "added": added, "ideas": ideas, "saw_picture": see, "note": note}
