@@ -1,0 +1,2 @@
+# the room recordings ship once, in frontend/dist (the build copies them there); the sources stay in git only
+frontend/public/studio3d/clips/** export-ignore

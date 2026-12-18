@@ -198,3 +198,20 @@ export function demoActivity(t: number, run: string, names: Record<string, strin
     progress: done ? { state: "done", percent: 100 } : { state: "running", percent: pct, stage_label: stage ? stage[3] : "מתחיל" },
   };
 }
+
+// ---------------------------------------------------------------- the recordings (see StudioRoom3D)
+export type RoomMode = "auto" | "live" | "rec";
+const CLIP_OF: Record<string, string> = {
+  producer: "plan", preprod: "plan", writer: "plan", director: "plan", prompt_engineer: "plan", reviewer: "plan",
+  sound_editor: "sound", visual: "sound", video_operator: "render", video_analyst: "render",
+  qc: "edit", film_editor: "edit", delivery: "edit",
+};
+export function clipFor(d: any): string {
+  const st = d?.progress?.state;
+  if (st === "done") return "party";
+  const cur = (d?.items || []).filter((i: any) => i.status === "running" && i.kind !== "turn_wait").sort((a: any, b: any) => b.start - a.start)[0];
+  if (cur && CLIP_OF[cur.lane]) return CLIP_OF[cur.lane];
+  return st === "running" || st === "waiting" ? "plan" : "idle";
+}
+
+export const CLIPS = ["idle", "plan", "sound", "render", "edit", "party"];

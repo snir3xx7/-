@@ -502,3 +502,14 @@ option { background: #0e1322; color: var(--text); }
 .stale-note b { display: block; margin-bottom: 2px; }
 .room3d .r3-demo { margin-inline-start: 10px; }
 .room3d .r3-demo-note { font-size: 12px; padding: 4px 10px; border-radius: 8px; background: rgba(240, 196, 25, .14); border: 1px solid rgba(240, 196, 25, .4); margin: 4px 0; }
+/* the room's recordings (shown while a production runs, so the graphics card stays free for it) */
+.room3d .r3-rec { position: relative; width: 100%; aspect-ratio: 1.6; max-height: 640px; border-radius: 12px; overflow: hidden; margin-top: 6px;
+  background: radial-gradient(ellipse at 50% 40%, #1b2033 0%, #07090f 75%); }
+.room3d .r3-rec video { width: 100%; height: 100%; object-fit: cover; display: block; }
+.room3d .r3-rec-chips { position: absolute; top: 10px; inset-inline-start: 10px; display: flex; flex-direction: column; gap: 6px; align-items: flex-start; max-width: 60%; }
+.room3d .r3-chip { font-size: 12px; padding: 4px 10px; border-radius: 999px; border: 1px solid rgba(37, 208, 165, .55); background: rgba(10, 14, 24, .78);
+  color: #e8edf8; cursor: pointer; backdrop-filter: blur(4px); text-align: start; }
+.room3d .r3-chip b { color: #25d0a5; }
+.room3d .r3-chip.on { background: rgba(37, 208, 165, .25); }
+.room3d .r3-rec-note { position: absolute; bottom: 8px; inset-inline-end: 10px; font-size: 11px; padding: 2px 8px; border-radius: 6px; background: rgba(0, 0, 0, .55); color: #cfd6ea; }
+.room3d .r3-mode { margin-inline-start: 10px; font-size: 12px; }

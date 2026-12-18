@@ -198,12 +198,29 @@ async function chat(page, text, expect) {
     await page.getByRole("button", { name: "התחל הפקה" }).click();
     // the virtual studio shows the agents at work (a station and a name tag per agent), and switches to the time line
     // 3D when the browser has WebGL2, the flat drawing otherwise (or when the user picks it)
-    await page.locator(".r3-host, .room-svg").first().waitFor({ timeout: 30000 });
+    await page.locator(".r3-rec, .r3-host, .room-svg").first().waitFor({ timeout: 30000 });
+    // on "auto" the room switches to its recordings once the production is seen running (the next poll)
+    if (!(await page.locator(".room-svg").count())) await page.locator(".r3-rec").waitFor({ timeout: 20000 }).catch(() => {});
+    if (!(await page.locator(".room-svg").count())) ok("3D room switched to its recordings while the production runs", (await page.locator(".r3-rec").count()) === 1);
+    if (await page.locator(".r3-rec").count()) {
+      // while a production runs the room plays its recordings (the graphics card is the production's): no 3D is built
+      const src = await page.locator(".r3-rec video source").first().getAttribute("src");
+      ok("3D room plays a recording during the production, without drawing", /clips\/(plan|sound|render|edit|idle)\.mp4$/.test(src || "")
+        && !(await page.locator(".r3-host").isVisible()), src); // a room built before is hidden and paused
+      const playing = await page.locator(".r3-rec video").evaluate((v) => new Promise((r) => {
+        if (v.readyState >= 2) return r(v.videoWidth + " " + v.currentSrc.split("/").pop());
+        v.addEventListener("loadeddata", () => r(v.videoWidth + " " + v.currentSrc.split("/").pop())); setTimeout(() => r(""), 15000); }));
+      ok("the recording loads (a real video)", parseInt(playing) > 0, playing);
+      // the user can always ask for the live room
+      await page.locator(".r3-mode").selectOption("live");
+      await page.locator(".r3-host canvas").waitFor({ timeout: 60000 });
+    }
     if (await page.locator(".r3-host").count()) {
       await page.locator(".r3-loading").waitFor({ state: "detached", timeout: 120000 });
       ok("3D studio loaded (canvas, no fallback)", (await page.locator(".r3-host canvas").count()) >= 1);
       // the room's demo is offered only when no real production is live (it would hide the real work)
       ok("3D demo button hidden while a real production runs", (await page.locator(".r3-demo").count()) === 0);
+      await page.locator(".r3-mode").selectOption("auto");
       await page.getByRole("button", { name: "✏️ תצוגה שטוחה" }).click();
       await page.locator(".room-svg").waitFor();
     }

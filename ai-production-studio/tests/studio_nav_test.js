@@ -49,4 +49,26 @@ for (const [ka, a] of Object.entries(places)) for (const [kb, b] of Object.entri
   }
 }
 console.log(`${n - bad}/${n} routes OK`);
+// the room's recordings: the right one for the work going on, and every one of them is there
+const run = (lane, extra = {}) => ({ progress: { state: "running" }, items: [{ id: "1", lane, status: "running", start: 5, ...extra }] });
+const cases = [
+  [run("video_operator"), "render"], [run("writer"), "plan"], [run("sound_editor"), "sound"], [run("qc"), "edit"],
+  [{ progress: { state: "done" }, items: [] }, "party"], [{ progress: { state: "" }, items: [] }, "idle"], [null, "idle"],
+  [{ progress: { state: "waiting" }, items: [] }, "plan"],
+  [{ progress: { state: "running" }, items: [{ id: "a", lane: "writer", status: "running", start: 1 }, { id: "b", lane: "delivery", status: "running", start: 9 }] }, "edit"],
+];
+for (const [d, want] of cases) {
+  const got = nav.clipFor(d);
+  if (got !== want) { bad++; console.log("FAIL clipFor", JSON.stringify(d), "gave", got, "not", want); }
+}
+// (the update ZIP carries them only in frontend/dist; a git checkout has them in frontend/public too)
+const CLIPDIRS = [path.join(FE, "public", "studio3d", "clips"), path.join(FE, "dist", "studio3d", "clips")].filter((d) => fs.existsSync(d));
+if (!CLIPDIRS.length) { bad++; console.log("FAIL no recordings folder"); }
+for (const dir of CLIPDIRS) for (const c of nav.CLIPS) for (const ext of ["mp4", "webm", "jpg"]) {
+  const f = path.join(dir, `${c}.${ext}`);
+  if (!fs.existsSync(f) || fs.statSync(f).size < 10000) { bad++; console.log("FAIL missing recording", f); }
+}
+const recorder = fs.readFileSync(path.join(__dirname, "..", "tools", "record_room.js"), "utf8");
+for (const c of nav.CLIPS) if (!new RegExp(`\\b${c}: \\{`).test(recorder)) { bad++; console.log("FAIL the recorder does not make", c); }
+console.log(bad ? "FAILED" : "recordings OK");
 process.exit(bad ? 1 : 0);

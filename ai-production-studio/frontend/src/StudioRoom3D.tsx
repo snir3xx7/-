@@ -18,7 +18,7 @@ import { api } from "./api";
 import { usePoll } from "./ui";
 import { dur, ProgressHead } from "./AgentTimeline";
 import * as P from "./studioProps3D";
-import { BREAKS, demoActivity, DEMO_LEN, route, SPOTS, workSteps, type P2, type Step } from "./studioNav";
+import { BREAKS, clipFor, demoActivity, DEMO_LEN, route, SPOTS, workSteps, type P2, type RoomMode, type Step } from "./studioNav";
 
 // The virtual studio in real 3D (three.js): a large production studio seen in a cut-away, like an architect's
 // render. A recording booth behind glass (foam, drums, a microphone), a control room with a big mixing console,
@@ -855,8 +855,9 @@ function buildScene(host: HTMLDivElement, onPick: (lane: string) => void) {
   });
 
   // ---- the robots' plans: walk (through the doors) to each step's place, face, act; then the next step
-  const clock0 = performance.now();
-  const tnow = () => (performance.now() - clock0) / 1000;
+  // the room's own clock: it runs with the frames drawn (and frame by frame while a recording is made)
+  let simT = 0;
+  const tnow = () => simT;
   const startStep = (r: Robot) => {
     const s = r.steps[r.idx];
     if (!s) return;
@@ -998,9 +999,10 @@ function buildScene(host: HTMLDivElement, onPick: (lane: string) => void) {
   composer.addPass(smaa);
 
   let touched = false;
+  let fixedSize: [number, number] | null = null; // a recording is made at a fixed size
   const size = () => {
-    const w = host.clientWidth || 800;
-    const h = Math.max(320, Math.min(640, Math.round(w * 0.62)));
+    const w = fixedSize ? fixedSize[0] : host.clientWidth || 800;
+    const h = fixedSize ? fixedSize[1] : Math.max(320, Math.min(640, Math.round(w * 0.62)));
     renderer.setSize(w, h);
     composer.setPixelRatio(renderer.getPixelRatio());
     composer.setSize(w, h);
@@ -1049,28 +1051,24 @@ function buildScene(host: HTMLDivElement, onPick: (lane: string) => void) {
       if (od > 0.001 && od < 0.55) { r.root.position.x += (ox / od) * (0.55 - od) * 0.15; r.root.position.z += (oz / od) * (0.55 - od) * 0.15; }
     }
   };
-  const loop = () => {
-    raf = requestAnimationFrame(loop);
-    if (!visible || document.hidden) return;
-    if (soft && performance.now() - lastDraw < 120) return;
-    lastDraw = performance.now();
-    // the robots walk on real time: a slow frame moves them further in small steps, so on a slow machine
-    // they still reach their places on time (and never jump through a wall)
-    const realDt = Math.min(1.0, clock.getDelta());
-    const dt = Math.min(soft ? 0.15 : 0.05, realDt);
-    const now = clock.elapsedTime;
+  let paused = false;    // the recordings are shown: the room draws nothing (the graphics card stays free)
+  let recording = false; // a recording is being made: frames are made one by one by __rec, not by the screen
+  // one step of the room's life: robots, confetti, screens, lights
+  const step = (realDt: number) => {
+    simT += realDt;
+    const now = simT;
     if (!touched) {
-      const k = Math.min(1, now / 3.2);
+      const k = recording ? 1 : Math.min(1, now / 3.2);
       const e = 1 - Math.pow(1 - k, 3);
       camera.zoom = 0.95 + 0.25 * e;
       camera.updateProjectionMatrix();
-      const az = baseAz - 0.45 * (1 - e) + Math.sin(now / 9) * 0.07 * e;
+      const az = baseAz - 0.45 * (1 - e) + (recording ? 0 : Math.sin(now / 9) * 0.07 * e);
       const rad = camera.position.clone().sub(controls.target);
       const r = Math.hypot(rad.x, rad.z);
       camera.position.set(controls.target.x + Math.sin(az) * r, camera.position.y, controls.target.z + Math.cos(az) * r);
       camera.lookAt(controls.target);
     }
-    const tn = tnow();
+    const tn = now;
     for (const r of robots) {
       // walk the way to the current step; on arrival face and act; a held step moves on when its time is up
       for (let left = realDt; left > 1e-4 && r.path.length; left -= 0.05) walkStep(r, Math.min(0.05, left));
@@ -1097,7 +1095,7 @@ function buildScene(host: HTMLDivElement, onPick: (lane: string) => void) {
       pa.needsUpdate = true;
       if (tn > confUntil) conf.visible = false;
     }
-    if (now - screenT > 0.25) {
+    if (now - screenT > 0.25 || now < screenT) {
       screenT = now;
       for (const list of Object.values(screens)) for (const s of list) if (s.on) { s.t = now; s.draw(); }
       for (let i = 0; i < leds.length; i++) leds[i].emissiveIntensity = live ? (Math.sin(now * 9 + i * 1.7) > 0 ? 3 : 0.2) : 0.1;
@@ -1105,9 +1103,22 @@ function buildScene(host: HTMLDivElement, onPick: (lane: string) => void) {
       if (live) faders.forEach((f, k) => { f.position.z = f.userData.z0 + Math.sin(now * 2 + k) * 0.03; });
       desk.drawMeters(now, live);
     }
+  };
+  const draw = (dt: number) => {
     if (touched) controls.update();
     composer.render(dt);
     labels.render(scene, camera);
+  };
+  const loop = () => {
+    raf = requestAnimationFrame(loop);
+    if (paused || recording || !visible || document.hidden) { clock.getDelta(); return; }
+    if (soft && performance.now() - lastDraw < 120) return;
+    lastDraw = performance.now();
+    // the robots walk on real time: a slow frame moves them further in small steps, so on a slow machine
+    // they still reach their places on time (and never jump through a wall)
+    const realDt = Math.min(1.0, clock.getDelta());
+    step(realDt);
+    draw(Math.min(soft ? 0.15 : 0.05, realDt));
   };
   loop();
   renderer.domElement.addEventListener("webglcontextlost", () => console.warn("studio room: WebGL context lost"));
@@ -1132,7 +1143,9 @@ function buildScene(host: HTMLDivElement, onPick: (lane: string) => void) {
     drawOnair(live);
     const pct = p.state === "done" ? 100 : p.percent ?? 0;
     const line = p.state === "done" ? "הסרט מוכן" : p.state === "waiting" ? "ממתין לאישור שלך" : live ? (p.stage_label || "בהפקה") : "האולפן פנוי";
-    wallScreen.draw({ pct, line, state: p.state });
+    // in a recording the wall shows the studio's sign: the real percent is drawn over the video
+    if (recording) wallScreen.draw({ pct: 0, line: p.state === "done" ? "הסרט מוכן" : live ? "בהפקה" : "האולפן פנוי", state: "none" });
+    else wallScreen.draw({ pct, line, state: p.state });
     if (tvGlow) tvGlow.intensity = live ? 2.2 : 0.6;
     const tn = tnow();
     // the film is ready: everybody meets in the creative space, dances, confetti; then back to work places
@@ -1250,9 +1263,26 @@ function buildScene(host: HTMLDivElement, onPick: (lane: string) => void) {
     renderer.forceContextLoss(); // give the WebGL context back at once (a browser keeps only ~16)
     host.innerHTML = "";
   };
-  return { update, ready, dispose };
+  // making the recordings (tools/record_room.js): the page drives the room frame by frame at a fixed size
+  if (localStorage.getItem("studio.room.record") === "1") {
+    (window as any).__rec = {
+      start: (w: number, h: number) => { recording = true; touched = false; fixedSize = [w, h]; renderer.setPixelRatio(1); size(); },
+      update: (d: any) => update(d, null),
+      demo: (t: number) => demoActivity(t, "rec", NAMES),
+      sim: (seconds: number, fps: number) => { for (let i = 0; i < Math.round(seconds * fps); i++) step(1 / fps); },
+      frame: (fps: number, q = 0.9) => { step(1 / fps); draw(1 / fps); return renderer.domElement.toDataURL("image/jpeg", q); },
+    };
+  }
+  // the recordings are on: stop drawing (and start again from where it was when they are off)
+  const pause = (p: boolean) => { paused = p; clock.getDelta(); };
+  // while a recording is made only __rec moves the room (the page's own polling must not)
+  return { update: (d: any, sel: string | null) => { if (!recording) update(d, sel); }, ready, dispose, pause };
 }
 
+// ---------------------------------------------------------------- the recordings
+// While a production runs, the graphics card is the production's: the room then plays short recordings of itself
+// (frontend/public/studio3d/clips, made by tools/record_room.js), one for each part of the work, and draws nothing.
+// The names, the task and the percent are live, over the recording. "live" and "rec" force one or the other.
 export default function StudioRoom3D({ pid, compact, noHead, onFail }: { pid: string; compact?: boolean; noHead?: boolean; onFail?: () => void }) {
   const [real] = usePoll(() => api.get(`/api/projects/${pid}/activity`), 3000, [pid]);
   // the demo: a simulated production played in the room only (see studioNav.demoActivity)
@@ -1270,6 +1300,15 @@ export default function StudioRoom3D({ pid, compact, noHead, onFail }: { pid: st
   const liveReal = real?.progress?.state === "running" || real?.progress?.state === "waiting";
   const [sel, setSel] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
+  const [mode, setModeS] = useState<RoomMode>(() => (localStorage.getItem("studio.room.mode") as RoomMode) || "auto");
+  const setMode = (m: RoomMode) => { localStorage.setItem("studio.room.mode", m); setModeS(m); };
+  const [clipFailed, setClipFailed] = useState(false);
+  // recordings: always when chosen; on "auto" while a real production runs (not during the demo, which is for watching)
+  const recOn = !clipFailed && !demo && (mode === "rec" || (mode === "auto" && liveReal));
+  // the 3D room is built only once it is first shown (a page opened during a production never builds it)
+  const [sceneWanted, setSceneWanted] = useState(!recOn);
+  useEffect(() => { if (!recOn) setSceneWanted(true); }, [recOn]);
+  const clip = clipFor(d);
   const host = useRef<HTMLDivElement>(null);
   const world = useRef<ReturnType<typeof buildScene> | null>(null);
   const last = useRef<any>(null);
@@ -1277,7 +1316,7 @@ export default function StudioRoom3D({ pid, compact, noHead, onFail }: { pid: st
   selRef.current = sel;
 
   useEffect(() => {
-    if (!host.current) return;
+    if (!host.current || !sceneWanted) return;
     try {
       const w = buildScene(host.current, (lane) => setSel((s) => (s === lane ? null : lane)));
       world.current = w;
@@ -1287,7 +1326,8 @@ export default function StudioRoom3D({ pid, compact, noHead, onFail }: { pid: st
       onFail?.();
     }
     return () => { world.current?.dispose(); world.current = null; };
-  }, []);
+  }, [sceneWanted]);
+  useEffect(() => { world.current?.pause(recOn); }, [recOn, loading]);
   useEffect(() => {
     if (!d) return;
     last.current = d;
@@ -1301,12 +1341,33 @@ export default function StudioRoom3D({ pid, compact, noHead, onFail }: { pid: st
     <div className={`room room3d ${compact ? "compact" : ""}`}>
       {!noHead && d && <ProgressHead p={d.progress} compact={compact} />}
       {demo && <div className="r3-demo-note">🎬 הדגמה בלבד: הפקה מדומה שמתנגנת בחדר. שום דבר לא נשלח ולא משתנה בפרויקט.</div>}
-      <div className="r3-host" ref={host} role="img"
+      {recOn && (
+        <div className="r3-rec" aria-label={`האולפן הווירטואלי (הקלטה): ${(d?.lanes || []).filter((l: any) => l.busy).map((l: any) => l.name).join(", ") || "אף סוכן לא עובד כרגע"}`}>
+          <video key={clip} poster={`${A}clips/${clip}.jpg`} autoPlay muted loop playsInline>
+            <source src={`${A}clips/${clip}.mp4`} type="video/mp4" />
+            <source src={`${A}clips/${clip}.webm`} type="video/webm" onError={() => setClipFailed(true)} />
+          </video>
+          <div className="r3-rec-chips">
+            {items.filter((i) => i.status === "running" && i.kind !== "turn_wait").slice(0, 6).map((i) => (
+              <button key={i.id} className={`r3-chip ${sel === i.lane ? "on" : ""}`} onClick={() => setSel(sel === i.lane ? null : i.lane)}>
+                <b>{name(i.lane)}</b> · {cut(i.title || "", 34)}
+              </button>
+            ))}
+          </div>
+          <div className="r3-rec-note">▶︎ הקלטה של החדר: כרטיס המסך פנוי להפקה</div>
+        </div>
+      )}
+      <div className="r3-host" ref={host} role="img" style={recOn ? { display: "none" } : undefined}
            aria-label={`האולפן הווירטואלי: ${(d?.lanes || []).filter((l: any) => l.busy).map((l: any) => l.name).join(", ") || "אף סוכן לא עובד כרגע"}`}>
-        {loading && <div className="r3-loading">טוען את האולפן…</div>}
+        {loading && sceneWanted && <div className="r3-loading">טוען את האולפן…</div>}
       </div>
       <div className="room-legend muted">
-        גרירה מסובבת את החדר · גלגלת או צביטה מקרבת · לחיצה על רובוט מראה מה הוא עשה · <span className="rm-dot q">+N</span> משימות שמחכות לו בתור
+        {recOn ? "לחיצה על סוכן מראה מה הוא עשה" : <>גרירה מסובבת את החדר · גלגלת או צביטה מקרבת · לחיצה על רובוט מראה מה הוא עשה · <span className="rm-dot q">+N</span> משימות שמחכות לו בתור</>}
+        <select className="small r3-mode" value={mode} onChange={(e) => setMode(e.target.value as RoomMode)} title="איך החדר מוצג">
+          <option value="auto">חדר חי, הקלטה בזמן הפקה (חוסך כרטיס מסך)</option>
+          <option value="live">תמיד חדר חי</option>
+          <option value="rec">תמיד הקלטה</option>
+        </select>
         {!liveReal && (
           <button className="small ghost r3-demo" onClick={() => setDemo(demo ? null : { start: Date.now(), run: "demo" + Date.now() })}>
             {demo ? "⏹ עצור הדגמה" : "🎬 הדגמה: הפקה מדומה בחדר"}
