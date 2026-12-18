@@ -842,6 +842,20 @@ def loras_from_link(body: Dict[str, Any]):
         err(422, str(e))
 
 
+@app.get("/api/loras/civitai-key")
+def loras_civitai_key():
+    return loras.civitai_key_status()
+
+
+@app.post("/api/loras/civitai-key")
+def loras_civitai_key_set(body: Dict[str, Any]):
+    """The user's own civitai key, for LoRAs whose creators let only signed-in users download. Never sent back."""
+    try:
+        return loras.set_civitai_key(str(body.get("key") or ""))
+    except loras.LoraError as e:
+        err(400, str(e))
+
+
 @app.post("/api/projects/{pid}/loras/attach")
 def loras_attach(pid: str, body: Dict[str, Any]):
     """LoRAs the user added for this production (by a link on the home screen): used by it like an attached file."""

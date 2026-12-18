@@ -734,16 +734,85 @@ def parse_civitai(url: str) -> Tuple[str, str, Optional[str]]:
     return m.group(1), m.group(2), ver if ver.isdigit() else None
 
 
+# the user's own civitai key (optional): some creators let only signed-in users download. Kept in a file only
+# this user can read, never returned to the screen or written to a log, sent only to civitai itself.
+_CV_KEY_RE = re.compile(r"[\x21-\x7e]{20,200}")
+
+
+def _cv_key_path() -> Path:
+    return config.DATA_DIR / "civitai_key.json"
+
+
+def civitai_key() -> str:
+    try:
+        return str(json.loads(_cv_key_path().read_text(encoding="utf-8")).get("key") or "")
+    except (OSError, ValueError, AttributeError):
+        return ""
+
+
+def set_civitai_key(key: str) -> Dict[str, Any]:
+    key = (key or "").strip()
+    if key and not _CV_KEY_RE.fullmatch(key):
+        raise LoraError("המפתח לא נראה תקין (בלי רווחים, לפחות 20 תווים)")
+    p = _cv_key_path()
+    if key:
+        p.parent.mkdir(parents=True, exist_ok=True)
+        tmp = p.with_suffix(".tmp")
+        fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump({"key": key}, f)
+        os.replace(tmp, p)
+        os.chmod(p, 0o600)
+    else:
+        p.unlink(missing_ok=True)
+    security.audit("user", "civitai.key", "", {"saved": bool(key)})
+    return civitai_key_status()
+
+
+def civitai_key_status() -> Dict[str, Any]:
+    k = civitai_key()
+    return {"has_key": bool(k), "key_hint": ("…" + k[-4:]) if k else ""}
+
+
+def _cv_request(url: str):
+    """The request to civitai, with the user's key when one is saved. The key goes to civitai's own address
+    only: when civitai sends the download on to its storage, the key is not carried there."""
+    import urllib.parse
+    import urllib.request
+    headers = {"User-Agent": "ai-production-studio"}
+    key = civitai_key()
+    host = urllib.parse.urlparse(url).hostname or ""
+    if key and re.fullmatch(r"(?:www\.)?civitai\.(?:com|red)", host):
+        headers["Authorization"] = f"Bearer {key}"
+    return urllib.request.Request(url, headers=headers)
+
+
+def _cv_opener():
+    import urllib.parse
+    import urllib.request
+
+    class KeepKeyHome(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self, req, fp, code, msg, hdrs, newurl):
+            new = super().redirect_request(req, fp, code, msg, hdrs, newurl)
+            if new is not None and not re.fullmatch(r"(?:www\.)?civitai\.(?:com|red)",
+                                                    urllib.parse.urlparse(newurl).hostname or ""):
+                new.remove_header("Authorization")
+            return new
+    return urllib.request.build_opener(KeepKeyHome)
+
+
 def _cv_get(url: str, timeout: float = 30):
     import urllib.error
-    import urllib.request
-    req = urllib.request.Request(url, headers={"User-Agent": "ai-production-studio"})
     try:
-        return urllib.request.urlopen(req, timeout=timeout)   # noqa: S310 — https to civitai only
+        return _cv_opener().open(_cv_request(url), timeout=timeout)   # noqa: S310 — https to civitai only
     except urllib.error.HTTPError as e:
         if e.code in (401, 403):
+            if civitai_key():
+                raise LoraError("civitai לא קיבל את המפתח ששמרת (אולי הוא נמחק או פג). צור מפתח חדש בחשבון "
+                                "civitai ← Account Settings ← API Keys ושמור אותו באולפן ב־הגדרות ← 🧩 LoRA.")
             raise LoraError("את ה־LoRA הזה civitai נותן להוריד רק למי שמחובר לחשבון. "
-                            "הורד אותו מהדף (כפתור Download) וגרור את הקובץ לאולפן.")
+                            "אפשר לשמור מפתח civitai אישי ב־הגדרות ← 🧩 LoRA (🔑), ואז הוא יורד מהקישור, "
+                            "או להוריד אותו מהדף (כפתור Download) ולגרור את הקובץ לאולפן.")
         if e.code == 404:
             raise LoraError("הדף לא נמצא ב־civitai — בדוק את הקישור")
         raise LoraError(f"civitai לא ענה ({e.code}). נסה שוב בעוד רגע.")

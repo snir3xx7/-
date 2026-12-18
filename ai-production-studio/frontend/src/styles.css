@@ -520,3 +520,7 @@ option { background: #0e1322; color: var(--text); }
 .hero-more[open] > summary { margin-bottom: 8px; }
 .lora-link { margin: 8px 0; }
 .lora-link input { min-width: 0; }
+
+.lora-key { margin-top: 8px; }
+.lora-key summary { cursor: pointer; }
+.lora-key p { margin: 6px 0; }

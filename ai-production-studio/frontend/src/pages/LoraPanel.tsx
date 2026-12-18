@@ -76,6 +76,33 @@ export function LoraLink({ pid, onDone, onBusy }: { pid?: string; onDone?: (item
   );
 }
 
+// The user's own civitai key: for LoRAs whose creators let only signed-in users download. Never shown back.
+function CivitaiKey() {
+  const [st, setSt] = useState<any>(null);
+  const [k, setK] = useState("");
+  useEffect(() => { api.get("/api/loras/civitai-key").then(setSt).catch(() => {}); }, []);
+  const save = async (key: string) => {
+    const r: any = await run(api.post("/api/loras/civitai-key", { key }), key ? "המפתח נשמר" : "המפתח נמחק");
+    if (r) { setSt(r); setK(""); }
+  };
+  if (!st) return null;
+  return (
+    <details className="lora-key">
+      <summary>🔑 מפתח civitai {st.has_key ? <span className="muted">(שמור {st.key_hint})</span> : <span className="muted">(לא חובה)</span>}</summary>
+      <p className="muted small-t">
+        חלק מה־LoRA ב־civitai יורדים רק למי שמחובר. עם מפתח אישי הם יורדים ישר מהקישור. יוצרים אותו בחשבון civitai ←
+        Account Settings ← API Keys. המפתח נשמר רק במחשב הזה, נשלח רק ל־civitai, ולא מוצג שוב.
+      </p>
+      <div className="row">
+        <input className="grow" type="password" dir="ltr" autoComplete="off" value={k} aria-label="מפתח civitai"
+          placeholder={st.has_key ? "מפתח חדש במקום השמור" : "הדבק כאן את המפתח"} onChange={(e) => setK(e.target.value)} />
+        <button disabled={k.trim().length < 20} onClick={() => save(k.trim())}>שמור</button>
+        {st.has_key && <button className="ghost" onClick={() => save("")}>מחק מפתח</button>}
+      </div>
+    </details>
+  );
+}
+
 function LoraForm({ init, families, onSaved, onCancel }: any) {
   const [f, setF] = useState<any>({ strength: 0.8, trigger: "", note: "", always: false, ...init,
     keywords: Array.isArray(init.keywords) ? init.keywords.join(", ") : init.keywords || "" });
@@ -205,6 +232,7 @@ export default function LoraPanel() {
           <span className="muted small-t">בהעלאה האולפן קורא את הקובץ, מזהה לאיזה מודל הוא נועד ומה מילת ההפעלה, ומוסיף אותו לבד.</span>
         </div>
         <LoraLink onDone={load} />
+        <CivitaiKey />
         {up && (
           <div className="panel">
             <b>{up.filename}</b>: לא זיהיתי לאיזה מודל הקובץ נועד. בחר:

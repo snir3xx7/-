@@ -1210,6 +1210,40 @@ class LoraUpload(unittest.TestCase):
             r = loras.from_link("https://huggingface.co/a/b")
         self.assertEqual((r["job_id"], enq.call_args[0][1]), ("j1", "lora_download"))
 
+    def test_civitai_key_stays_home(self):
+        import os
+        import urllib.request
+        from backend import config, loras
+        self.assertEqual(loras.civitai_key_status(), {"has_key": False, "key_hint": ""})
+        with self.assertRaises(loras.LoraError):
+            loras.set_civitai_key("short key")
+        key = "abcdef0123456789abcdef0123456789"
+        st = loras.set_civitai_key(key)
+        self.assertEqual(st, {"has_key": True, "key_hint": "…6789"})          # the key itself is never returned
+        self.assertNotIn(key, json.dumps(st))
+        self.assertEqual(os.stat(config.DATA_DIR / "civitai_key.json").st_mode & 0o777, 0o600)
+        # sent to civitai only
+        self.assertEqual(loras._cv_request("https://civitai.red/api/download/models/1").get_header("Authorization"),
+                         "Bearer " + key)
+        self.assertIsNone(loras._cv_request("https://evil.example/x").get_header("Authorization"))
+        # civitai sends the download on to its storage: the key is not carried there
+        h = [x for x in loras._cv_opener().handlers if isinstance(x, urllib.request.HTTPRedirectHandler)][0]
+        req = loras._cv_request("https://civitai.com/api/download/models/1")
+        to_store = h.redirect_request(req, None, 302, "Found", {}, "https://bucket.r2.cloudflarestorage.com/f.safetensors")
+        self.assertIsNone(to_store.get_header("Authorization"))
+        same = h.redirect_request(req, None, 302, "Found", {}, "https://civitai.com/api/download/models/2")
+        self.assertEqual(same.get_header("Authorization"), "Bearer " + key)
+        # a refused key: a plain message that says the key is the problem
+        import urllib.error
+        with mock.patch.object(loras, "_cv_opener") as op:
+            op.return_value.open.side_effect = urllib.error.HTTPError("u", 401, "x", {}, None)
+            with self.assertRaises(loras.LoraError) as e:
+                loras._cv_get("https://civitai.com/api/download/models/1")
+        self.assertIn("המפתח", str(e.exception))
+        self.assertNotIn(key, str(e.exception))
+        loras.set_civitai_key("")
+        self.assertFalse((config.DATA_DIR / "civitai_key.json").exists())
+
     def test_from_a_civitai_page(self):
         import io
         import json as _json
