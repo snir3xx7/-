@@ -238,6 +238,8 @@ export default function AutoProduce({ projects, onChanged }: { projects: any[]; 
         p = made.id;
       }
       setCurrentPid(p);
+      // 🔞 the planning agents and prompt writers of this production may write adult content (local models only)
+      if (adult && !(await run(api.post(`/api/projects/${p}/adult`, { on: true })))) return;
       if (linkLoras.length) await api.post(`/api/projects/${p}/loras/attach`, { ids: linkLoras.map((l) => l.id) }).catch(() => {});
       const ids: string[] = [];
       for (let i = 0; i < atts.length; i++) {

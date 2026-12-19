@@ -242,7 +242,7 @@ async def pair_submit(request: Request):
 
 
 ALLOWED_SETTINGS = {"comfyui", "llm", "cloud", "mlx", "ltx", "h3", "tools", "queue", "approval_mode", "uploads", "allowed_folders",
-                    "video_engine", "automation", "ai_studio", "notifications"}
+                    "video_engine", "automation", "ai_studio", "notifications", "photo_video", "look"}
 
 
 @app.patch("/api/settings")
@@ -250,6 +250,25 @@ def patch_settings(body: Dict[str, Any]):
     bad = set(body) - ALLOWED_SETTINGS
     if bad:
         err(400, "הגדרות לא מוכרות: " + ", ".join(bad))
+    if "photo_video" in body:
+        pv = body["photo_video"] if isinstance(body["photo_video"], dict) else None
+        if pv is None or set(pv) - {"min_likeness", "max_tries", "retry_low_likeness", "angle_min_identity"}:
+            err(400, "הגדרות תמונה לסרטון לא מוכרות")
+        for k, lo, hi in (("min_likeness", 0, 10), ("max_tries", 1, 5), ("angle_min_identity", 0, 10)):
+            v = pv.get(k)
+            if k in pv and not (v is None and k == "angle_min_identity") and \
+                    (not isinstance(v, int) or isinstance(v, bool) or not lo <= v <= hi):
+                err(400, f"{k}: מספר שלם בין {lo} ל־{hi}")
+        if "retry_low_likeness" in pv and not isinstance(pv["retry_low_likeness"], bool):
+            err(400, "retry_low_likeness: true או false")
+    if "look" in body:
+        lk = body["look"] if isinstance(body["look"], dict) else None
+        if lk is None or set(lk) - {"min_identity", "max_attempts"}:
+            err(400, "הגדרות לוק לא מוכרות")
+        for k, lo, hi in (("min_identity", 0, 10), ("max_attempts", 1, 6)):
+            v = lk.get(k, lo)
+            if not isinstance(v, int) or isinstance(v, bool) or not lo <= v <= hi:
+                err(400, f"{k}: מספר שלם בין {lo} ל־{hi}")
     if "approval_mode" in body and body["approval_mode"] not in ("milestones", "concept_test_roughcut", "auto"):
         err(400, "מצב אישור לא חוקי")
     if "cloud" in body:
@@ -487,6 +506,8 @@ def project_cloud(pid: str, body: ProjectCloudIn):
     """Per project: may its planning text go to the cloud company chosen for an agent? Off for every project."""
     if body.allow and not config.load_settings()["cloud"].get("enabled"):
         raise HTTPException(400, "קודם מפעילים את מסלול הענן בהגדרות ← פרטיות")
+    if body.allow and enhance.adult_on(projects.get(pid)):
+        raise HTTPException(409, "הפקת מבוגרים רצה במודל המקומי בלבד")
 
     def mut(d):
         d["allow_cloud"] = bool(body.allow)
@@ -1422,6 +1443,16 @@ class PhotoVideoReq(BaseModel):
     prompt: str = ""
     engine: Optional[str] = None
     job_params: Dict[str, Any] = {}
+    draft: bool = False      # fast draft: LTX first, any shot upgraded to Wan 2.2 afterwards
+    angles: bool = True      # a new camera angle for the second shot, when a Multiple-Angles LoRA is available
+
+
+@app.get("/api/photo-video/options")
+def photo_video_options():
+    """What the one-photo screen can offer before it starts: fast draft (LTX + Wan) and the new camera angle."""
+    from . import ltx_adapter
+    return {"draft": bool(ltx_adapter.test_connection().get("ok") and photo_video.video_workflow()),
+            "angles": photo_video.angle_status()}
 
 
 @app.post("/api/projects/{pid}/photo-video/check")
@@ -1438,7 +1469,8 @@ def photo_video_start(pid: str, body: PhotoVideoReq):
     """One photo -> two 9:16 shots cut from it -> the usual production (render, check, edit, export)."""
     try:
         photo_video.start(pid, body.asset_id, person=body.person, prompt=body.prompt, engine=body.engine,
-                          job_params={k: v for k, v in body.job_params.items() if k in ("S01", "S02")})
+                          job_params={k: v for k, v in body.job_params.items() if k in ("S01", "S02")},
+                          draft=body.draft, angles=body.angles)
     except (photo_video.PhotoError, ValueError) as e:
         err(409 if "כבר" in str(e) else 400, str(e))
     return photo_video.status(pid)
@@ -1464,6 +1496,15 @@ def photo_video_fix(pid: str, sid: str, body: Dict[str, Any] = Body(...)):
     try:
         return photo_video.fix_segment(pid, sid, float(body.get("start", 0)), float(body.get("end", 0)))
     except (photo_video.PhotoError, ValueError, TypeError) as e:
+        err(409, str(e))
+
+
+@app.post("/api/projects/{pid}/photo-video/upgrade/{sid}")
+def photo_video_upgrade(pid: str, sid: str):
+    """Fast draft: make this one shot again with Wan 2.2 from the same start frame (the draft take stays)."""
+    try:
+        return photo_video.upgrade_shot(pid, sid)
+    except photo_video.PhotoError as e:
         err(409, str(e))
 
 
@@ -1877,6 +1918,31 @@ def produce_upgrade(pid: str, body: UpgradeBody):
         return pipeline.upgrade(pid, [str(x)[:40] for x in body.shot_ids[:500]])
     except ValueError as e:
         raise HTTPException(400, str(e))
+
+
+@app.post("/api/projects/{pid}/adult")
+def project_adult(pid: str, body: Dict[str, Any] = Body(...)):
+    """🔞 Adult production on or off for this project (fictional adult characters only, local models only). The
+    planning agents and prompt writers may then write explicit adult content; minors, real people, uploaded
+    pictures or footage and non-consent stay out (enhance.adult_problem, checked again before every render)."""
+    doc = projects.get(pid)
+    on = body.get("on") is True
+    if on:
+        why = enhance.adult_problem(doc)
+        if why:
+            err(409, why)
+        if (doc.get("production") or {}).get("active"):
+            err(409, "ההפקה כבר רצה. מפעילים מצב מבוגרים לפני ההפקה.")
+
+    def mut(d):
+        if on:
+            d["adult"] = {"on": True, "at": db.now()}
+            d["allow_cloud"] = False
+        else:
+            d.pop("adult", None)
+    projects.mutate(pid, mut, "מצב מבוגרים " + ("הופעל" if on else "כובה"), "user")
+    security.audit("user", "project.adult", pid, {"on": on})
+    return {"ok": True, "adult": on}
 
 
 @app.post("/api/improve-idea")

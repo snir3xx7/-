@@ -32,14 +32,27 @@ PHOTO_SYS = ("You help a non-technical person decide what happens in a 5-10 seco
              "\"added_he\": [\"short Hebrew list of what you added\"], "
              "\"ideas_he\": [\"three different short Hebrew alternatives, one sentence each\"]}.")
 
-# 🔞 Adult mode: for the person's own legal creative work with AI-invented adult characters only. It never works
-# with an attached picture (a picture may show a real person) or in photo -> video, and any hint of a minor
-# stops it, in the person's words and in the model's answer.
-ADULT_SYS = (" ADULT MODE: the user confirmed they are an adult making legal content for adults. Sensual and adult "
-             "themes are allowed, but only with fictional, AI-invented characters who are clearly adults (state an age "
-             "of 25 or more and an adult appearance). Never a real, named or famous person, never anyone who looks "
-             "young, never school or childhood settings, never violence, coercion, intoxication or non-consent. If "
-             "the idea breaks one of these rules, return {\"idea_he\": \"\", \"refused\": true}.")
+# 🔞 Adult mode: for the person's own legal creative work with AI-invented adult characters only. Inside those lines
+# it is unrestricted: nudity, sex and explicit motion and poses are allowed. What it never does, and no setting
+# turns off: a minor or anyone who looks young; a real, named or famous person, or any uploaded picture or footage
+# (a picture may show a real person who did not agree), so never in photo -> video; non-consent, coercion or
+# intoxication. A hint of a minor stops it, in the person's words and in every model answer and prompt.
+_ADULT_LINES = ("only fictional, AI-invented characters who are clearly adults (each 21 or older, with a mature adult "
+                "body and face); never a real, named or famous person; never anyone who looks young, and no school, "
+                "childhood or age-play settings; every act is clearly consensual between adults, with no coercion, "
+                "force or intoxication")
+ADULT_SYS = (" ADULT MODE: the user confirmed they are an adult making legal content for adults. Explicit adult "
+             "content is allowed: nudity, sex, sensual and explicit motion and poses, described plainly. The only "
+             "limits: " + _ADULT_LINES + ". If the idea breaks one of these limits, return "
+             "{\"idea_he\": \"\", \"refused\": true}.")
+# the same for every planning agent and prompt writer of an adult production (orchestrator._call_agent)
+ADULT_PLAN_SYS = ("\nADULT PRODUCTION: the user confirmed they are an adult making legal content for adults. Explicit "
+                  "adult content is allowed in the plan and in the video prompts: nudity, sex, explicit motion, "
+                  "poses and camera framing, written plainly and concretely for the video model. Hard limits that "
+                  "always apply: " + _ADULT_LINES + ". State each character as an adult (e.g. 'a woman in her 30s'). "
+                  "If the request breaks a limit, do not plan that part.\n")
+# added to the negative prompt of every adult render, so the video model is steered away from a young look
+ADULT_NEGATIVE = "child, teen, minor, young-looking, childlike body, school uniform"
 _MINOR = re.compile(
     r"(ילד|ילדה|ילדים|ילדות|נער|נערה|נערים|נערות|קטין|קטינה|תינוק|תינוקת|תלמיד|תלמידה|בית ספר|תיכון|גן ילדים|"
     r"בת[\s\-]*(?:[1-9]|1[0-7])(?!\d)|בן[\s\-]*(?:[1-9]|1[0-7])(?!\d)|צעירה מאוד|צעיר מאוד|"
@@ -49,6 +62,37 @@ _MINOR = re.compile(
 
 def adult_blocked(text: str) -> bool:
     return bool(_MINOR.search(text or ""))
+
+
+def adult_on(doc: Dict[str, Any]) -> bool:
+    return bool((doc.get("adult") or {}).get("on"))
+
+
+def adult_problem(doc: Dict[str, Any]) -> Optional[str]:
+    """Why this project cannot be (or stay) an adult production, or None. Pictures and footage the user uploaded
+    may show a real person: an adult production is made only from invented characters."""
+    if doc.get("photo_video"):
+        return "מצב מבוגרים לא עובד ב״תמונה לסרטון״: בתמונה יש אדם אמיתי."
+    if any(a.get("origin") == "upload" and a.get("type") in ("image", "video") for a in doc.get("assets") or []):
+        return "מצב מבוגרים עובד רק עם דמויות שנוצרות מהדמיון: בפרויקט יש תמונה או סרטון שהועלו. הסר אותם או כבה את המצב."
+    b = doc.get("brief") or {}
+    words = " ".join(str(b.get(k) or "") for k in ("concept", "concept_en", "logline")) + " " + \
+        " ".join(str(c.get(k) or "") for c in doc.get("characters") or [] for k in ("look", "look_en", "name"))
+    if adult_blocked(words):
+        return "במצב מבוגרים כל הדמויות חייבות להיות מבוגרות. בתוכנית יש מילה שמרמזת על קטין."
+    return None
+
+
+def adult_prompt_problem(doc: Dict[str, Any], text: str) -> Optional[str]:
+    """The last check before an adult render or picture: the project and the exact prompt that goes to the model."""
+    if not adult_on(doc):
+        return None
+    why = adult_problem(doc)
+    if why:
+        return why
+    if adult_blocked(text):
+        return "הפרומפט של השוט מרמז על קטין, ולכן הוא לא נשלח למודל (מצב מבוגרים)."
+    return None
 
 
 MAX_IMAGES = 2

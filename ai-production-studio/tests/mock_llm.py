@@ -46,7 +46,13 @@ def answer(system: str, user: str) -> dict:
                 "same_person_score": sc, "differences_he": "" if sc >= 7 else "MOCK: שיער אחר"}
     if "compare a character reference picture" in system:
         STATE["identity_calls"] += 1
-        sc = STATE["identity_scores"].pop(0) if STATE["identity_scores"] else 9
+        STATE["ref_identity_calls"] = STATE.get("ref_identity_calls", 0) + 1
+        # ref_identity_scores: a queue for this check only (a new still against the photo), so a test can set
+        # it without racing the video checks that read identity_scores
+        if STATE.get("ref_identity_scores"):
+            sc = STATE["ref_identity_scores"].pop(0)
+        else:
+            sc = STATE["identity_scores"].pop(0) if STATE["identity_scores"] else 9
         return {"present": sc > 0, "score": sc, "differences_he": "" if sc >= 7 else "MOCK: שיער אחר"}
     if "rate single video frames" in system:
         return {"score": 7, "why_he": "MOCK: קומפוזיציה ברורה", "tags": ["mock"]}

@@ -7,7 +7,16 @@ retries, "already rendering", resume and the final file check are the ones every
 
 The start frames are cut from the picture itself, not redrawn by an image model: the face in the first frame
 is the user's face, pixel for pixel. The second shot differs by framing and camera move.
+
+Two optional parts, each off unless asked for and available:
+  - fast draft: both shots are drawn first with LTX; any shot can then be upgraded to Wan 2.2 from the same start
+    frame (pipeline.upgrade: the draft take stays, the film is edited and exported again).
+  - a new camera angle for the second shot: with a Multiple-Angles LoRA for Qwen-Image-Edit in the library and the
+    ready-made Qwen-Image-Edit workflow, S02's start frame is redrawn from the wide crop with the camera turned.
+    The new frame is compared with the uploaded photo and used only when the person is still the same (the crop
+    stays otherwise). A camera-angle LoRA made for the video model itself (Wan / LTX) goes on S02's render only.
 """
+import os
 import re
 import tempfile
 import time
@@ -21,6 +30,14 @@ MIN_SIDE = 512       # shorter side, in pixels, below which the video comes out 
 SMALL_FACE = 0.12    # face height / picture height below which identity is hard to keep
 SHOT_SECONDS = 5.0
 FRAME_W, FRAME_H = 720, 1280
+ANGLE_SHOT = "S02"                   # the shot that gets the new camera angle
+ANGLE_WORKFLOW = "qwen_edit_2511"    # the ready-made image-edit workflow (builtin_wf.BUILTIN)
+# The Multiple-Angles LoRA was trained on Chinese camera instructions; English follows for the edit model's
+# own understanding. A trigger set on the library entry is put first (loras.add_triggers).
+ANGLE_PROMPT = ("将镜头向左旋转45度。 Rotate the camera 45 degrees to the left around the person in Picture 1. "
+                "Keep exactly the same person: same face, hair, skin, clothes, body and light. Vertical photo, "
+                "photorealistic, natural skin texture.")
+ANGLE_NEGATIVE = "different person, changed face, extra people, text, watermark, deformed, extra limbs, blurry"
 
 SHOTS = [
     {"id": "S01", "title": "תקריב סלפי", "frame_size": "Close-up", "angle": "Eye level, selfie",
@@ -246,8 +263,33 @@ def _pick_engine(doc: Dict[str, Any]) -> Tuple[str, Optional[str], str]:
     return "", None, "לא מצאתי מנוע וידאו שמתחיל מתמונה: ComfyUI עם Wan, MiniMax H3 או LTX."
 
 
+def angle_workflow() -> Optional[str]:
+    from . import builtin_wf
+    return builtin_wf.registered().get(ANGLE_WORKFLOW)
+
+
+def angle_status() -> Dict[str, Any]:
+    """Can the second shot get a new camera angle, and how. Reads the library and the workflows only."""
+    from . import loras
+    edit = loras.by_role("angles", ("qwen",))
+    video = loras.by_role("angles", ("wan", "ltx"))
+    wid = angle_workflow()
+    frame = bool(edit and wid)
+    why = ""
+    if not edit and not video:
+        why = "אין בספריית ה־LoRA קובץ Multiple-Angles"
+    elif edit and not wid:
+        why = "ה־LoRA של Multiple-Angles נמצא, אבל ה־workflow של Qwen-Image-Edit לא נוסף לאולפן (חיבורים ← דמויות זהות)"
+    return {"available": frame or bool(video), "frame": frame, "lora_id": edit[0]["id"] if frame else None,
+            "lora_name": edit[0]["name"] if frame else None, "video_lora_ids": [x["id"] for x in video],
+            "video_lora_names": [x["name"] for x in video], "why": why}
+
+
 def start(pid: str, asset_id: str, *, person: Optional[int] = None, prompt: str = "",
-          engine: Optional[str] = None, job_params: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+          engine: Optional[str] = None, job_params: Optional[Dict[str, Any]] = None,
+          draft: bool = False, angles: bool = True) -> Dict[str, Any]:
+    """draft: LTX first, any shot upgraded to Wan later. angles: the second shot gets a new camera angle when a
+    Multiple-Angles LoRA is available (nothing changes otherwise)."""
     from . import pipeline
     doc = projects.get(pid)
     if doc.get("shots"):
@@ -264,7 +306,17 @@ def start(pid: str, asset_id: str, *, person: Optional[int] = None, prompt: str 
     if person is not None and not (0 <= int(person) < len(people)):
         raise PhotoError("האדם שנבחר לא נמצא בתמונה")
     who = people[int(person)] if person is not None else (people[0] if len(people) == 1 else None)
-    if engine:
+    if draft:
+        from . import comfy, comfylaunch, ltx_adapter
+        wid = video_workflow()
+        if not ltx_adapter.test_connection().get("ok"):
+            raise PhotoError("טיוטה מהירה דורשת את LTX, והוא לא מחובר")
+        if not wid:
+            raise PhotoError("טיוטה מהירה צריכה את Wan 2.2 לשדרוג, וה־workflow שלו לא נמצא (חיבורים ← מפריים לווידאו)")
+        if not (comfy.test_connection().get("ok") or comfylaunch.can_launch()):
+            raise PhotoError("טיוטה מהירה צריכה את ComfyUI לשדרוג ל־Wan, והוא לא זמין")
+        engine, why = "ltx", ""
+    elif engine:
         wid = video_workflow() if engine == "comfyui" else None
         why = "" if engine in pipeline.ENGINES and (engine != "comfyui" or wid) else "המנוע לא זמין"
     else:
@@ -275,6 +327,9 @@ def start(pid: str, asset_id: str, *, person: Optional[int] = None, prompt: str 
     w, h = int(chk.get("width") or 0), int(chk.get("height") or 0)
     boxes = frame_boxes(w, h, who)
     extra_en, note = _english(prompt)
+    ang = angle_status() if angles else {"available": False, "frame": False, "video_lora_ids": [], "why": ""}
+    if engine == "demo":
+        ang = {**ang, "frame": False}       # demo takes are synthetic: no image model is run for them
     frames = []
     for i, box in enumerate(boxes):
         out = projects.assets_dir(pid, "refs") / f"photo_{asset_id}_{SHOTS[i]['id']}.png"
@@ -322,15 +377,163 @@ def start(pid: str, asset_id: str, *, person: Optional[int] = None, prompt: str 
                 "notes": "", "source": "photo",
                 "prompt": {"main": sp["en"].format(extra=(extra_en.rstrip(".") + ". ") if extra_en else ""),
                            "negative": None, "variants": [], "version": 1}})
+            if sp["id"] == ANGLE_SHOT and ang.get("video_lora_ids"):
+                d["shots"][-1]["lora_ids"] = list(ang["video_lora_ids"])   # a video-model angle LoRA: this shot only
         d["photo_video"] = {**(d.get("photo_video") or {}), "asset_id": asset_id, "person": person,
-                            "started": db.now(), "engine": engine, "note": note}
+                            "started": db.now(), "engine": engine, "note": note, "draft": bool(draft),
+                            "angles": {"asked": bool(angles), "frame": bool(ang.get("frame")),
+                                       "lora_id": ang.get("lora_id"), "video_lora_ids": ang.get("video_lora_ids") or [],
+                                       "why": ang.get("why") or ""}}
         projects.recompute_timing(d)
     projects.mutate(pid, mut, "תמונה לסרטון: 2 שוטים מהתמונה", "producer")
     security.audit("user", "photo_video.start", pid, {"asset_id": asset_id, "engine": engine,
-                                                      "people": len(people), "person": person})
+                                                      "people": len(people), "person": person, "draft": bool(draft),
+                                                      "angle_frame": bool(ang.get("frame"))})
     opts: Dict[str, Any] = {"workflow_id": wid, "lookbook": False, "photo": True,
                             "job_params": job_params or {}}
+    if draft:
+        opts.update({"draft": True, "quality_engine": "comfyui"})   # the same draft mechanism as any production
     return pipeline.start(pid, engine, opts)
+
+
+class _Skip(Exception):
+    """The new angle is not made; the crop stays. Never fails the shot."""
+
+
+def wants_angle_frame(doc: Dict[str, Any], shot: Dict[str, Any], engine: str) -> bool:
+    pv = doc.get("photo_video") or {}
+    return bool(shot.get("source") == "photo" and shot["id"] == ANGLE_SHOT and engine not in ("demo", "footage")
+                and (pv.get("angles") or {}).get("frame") and not (shot.get("new_angle") or {}).get("tried"))
+
+
+def angle_frame(pid: str, sid: str, ctx) -> Dict[str, Any]:
+    """S02's start frame with the camera turned (Qwen-Image-Edit + Multiple-Angles LoRA, from the wide crop), used
+    only when the local vision model says the person still looks like the uploaded photo. Runs once per shot,
+    inside its render job, before the video model; a redo or upgrade of the shot keeps the frame chosen here."""
+    from . import builtin_wf, comfy, comfylaunch, config as cfg, loras, lookbook, media
+    doc = projects.get(pid)
+    pv = doc.get("photo_video") or {}
+    shot = next(s for s in doc["shots"] if s["id"] == sid)
+    res: Dict[str, Any] = {"tried": db.now(), "used": False}
+    submitted = False
+    try:
+        lora = next((x for x in loras.library() if x["id"] == (pv.get("angles") or {}).get("lora_id")
+                     and x.get("enabled", True)), None)
+        if not lora or not os.path.isfile(lora.get("path") or ""):
+            raise _Skip("ה־LoRA של Multiple-Angles כבר לא בספרייה או שהקובץ חסר")
+        wid = angle_workflow()
+        row = db.q1("SELECT * FROM workflows WHERE id=?", (wid,)) if wid else None
+        if not row:
+            raise _Skip("ה־workflow של Qwen-Image-Edit לא נמצא")
+        wf = db.jload(row["data"], {})
+        crop = next((a for a in doc["assets"] if a["id"] == shot.get("start_frame")), None)
+        photo = next((a for a in doc["assets"] if a["id"] == pv.get("asset_id")), None)
+        if not crop or not photo:
+            raise _Skip("תמונת הפתיחה או התמונה המקורית לא נמצאו")
+        ok, why = lookbook.vision_ready()
+        if not ok:
+            # without a likeness check there is no way to know the person was kept: the crop stays
+            raise _Skip(why.split(" — ")[0] + " — אין בדיקת דמיון, אז נשאר החיתוך מהתמונה")
+        ctx.log(f"זווית חדשה ל־{sid}: Qwen-Image-Edit + {lora['name']} מתוך תמונת הפתיחה")
+        comfylaunch.ensure(ctx.log, ctx.cancelled)
+        values = {"prompt": loras.add_triggers(ANGLE_PROMPT, [lora]), "negative": ANGLE_NEGATIVE,
+                  "seed": comfy.random_seed(), "width": FRAME_W, "height": FRAME_H,
+                  "image": comfy.upload_image(projects.asset_path(pid, crop))}
+        ready = comfy.apply_mapping(wf["api"], wf.get("mapping") or builtin_wf.BUILTIN[ANGLE_WORKFLOW]["mapping"],
+                                    values, prune_unset=True)
+        v = comfy.validate(ready)
+        if not v["ok"]:
+            raise _Skip("ל־Qwen-Image-Edit חסרים קבצים ב־ComfyUI: " +
+                        ", ".join([str(x) for x in (v.get("missing_nodes") or []) + (v.get("missing_models") or [])][:4]))
+        with_lora = loras.comfy_apply(ready, [lora], ctx.log)
+        if with_lora is ready:
+            raise _Skip("ה־LoRA לא הופעל ב־ComfyUI (הקובץ צריך להיות בתיקיית ה־loras של ComfyUI)")
+        comfy.free_memory(ctx.log)       # the video model may still be loaded from the previous shot
+        prompt_id = comfy.submit(with_lora, comfy.new_client_id())
+        submitted = True
+        try:
+            h = comfy.wait(prompt_id, ctx.log, ctx.cancelled, cfg.load_settings()["comfyui"]["timeout_s"])
+        except Exception:
+            comfy.interrupt(prompt_id)
+            raise
+        outs = [o for o in comfy.outputs_of(h) if o["filename"].lower().endswith((".png", ".jpg", ".jpeg", ".webp"))]
+        if not outs:
+            raise _Skip("Qwen-Image-Edit הסתיים בלי תמונה")
+        refs = projects.assets_dir(pid, "refs")
+        raw = comfy.download(outs[0], refs)
+        blank = media.image_blank(raw)
+        if blank:
+            raise _Skip("התמונה החדשה נפסלה: " + blank)
+        out = refs / f"photo_{pv.get('asset_id')}_{sid}_angle_{db.new_id('')[-6:]}.png"
+        rc, _, err = tools.run([tools.ffmpeg(), "-y", "-v", "error", "-i", str(raw), "-frames:v", "1", "-vf",
+                                f"scale={FRAME_W}:{FRAME_H}:force_original_aspect_ratio=increase:flags=lanczos,"
+                                f"crop={FRAME_W}:{FRAME_H},setsar=1", str(out)], timeout=60)
+        if rc != 0 or not out.exists():
+            raise _Skip("שמירת התמונה החדשה נכשלה: " + (err or "")[-160:])
+        idn = lookbook.identity_check(pid, out, [{"role": "character", "name": "the person in the photo",
+                                                  "asset": photo, "item_id": "photo"}], ctx.log)
+        st = cfg.load_settings()
+        bar = (st.get("photo_video") or {}).get("angle_min_identity")
+        bar = int(bar if bar is not None else (st.get("look") or {}).get("min_identity", 7))
+        score = idn.get("min") if idn.get("checked") else None
+        res.update({"score": score, "bar": bar, "lora": lora["name"],
+                    "differences": ((idn.get("per") or [{}])[0]).get("differences_he") or ""})
+        res["used"] = score is not None and float(score) >= bar
+        if not res["used"]:
+            res["why"] = (f"הדמיון לתמונה נמוך ({score}/10, צריך {bar}) — נשאר החיתוך מהתמונה" if score is not None
+                          else (idn.get("why") or "הדמיון לא נבדק") + " — נשאר החיתוך מהתמונה")
+        res["_file"] = out
+    except _Skip as e:
+        res["why"] = str(e)
+    except Exception as e:  # noqa: BLE001 — a failed new angle never fails the shot; a cancel still stops it
+        if ctx.cancelled():
+            raise
+        res["why"] = f"יצירת הזווית החדשה נכשלה: {str(e)[:200]} — נשאר החיתוך מהתמונה"
+    finally:
+        if submitted:
+            comfy.free_memory(ctx.log)   # the image model out of memory before the video model loads
+    out_file = res.pop("_file", None)
+
+    def mut(d):
+        s = next(x for x in d["shots"] if x["id"] == sid)
+        if out_file is not None:
+            fa = projects.add_asset(d, str(out_file.relative_to(projects.project_dir(pid))), "image", out_file.name,
+                                    "derived", {"width": FRAME_W, "height": FRAME_H, "from_asset": pv.get("asset_id"),
+                                                "angle_of": s.get("start_frame"), "identity": res.get("score")},
+                                    label=f"תמונת פתיחה {sid}: זווית חדשה (Multiple-Angles)")
+            fa["thumb"] = fa["path"]
+            res["asset_id"] = fa["id"]
+            if res["used"]:
+                s["crop_frame"] = s.get("start_frame")
+                s["start_frame"] = fa["id"]
+        s["new_angle"] = res
+    projects.mutate(pid, mut, f"תמונה לסרטון: זווית חדשה ל־{sid}" + (" בשימוש" if res["used"] else " לא בשימוש"),
+                    "producer")
+    ctx.log(f"זווית חדשה ל־{sid}: " + (f"בשימוש (דמיון {res.get('score')}/10)" if res["used"] else res.get("why", "")))
+    return res
+
+
+def upgrade_shot(pid: str, sid: str) -> Dict[str, Any]:
+    """A shot of the LTX draft is made again with Wan 2.2 from the same start frame. The draft take stays in the
+    project, the other shot keeps its take, and the film is edited and exported again."""
+    from . import pipeline
+    doc = projects.get(pid)
+    if not doc.get("photo_video"):
+        raise PhotoError("אין כאן סרטון מתמונה")
+    shot = next((s for s in doc.get("shots") or [] if s["id"] == sid), None)
+    if not shot:
+        raise PhotoError("השוט לא נמצא")
+    if shot.get("locked"):
+        raise PhotoError(f"{sid} נעול")
+    take = next((t for t in doc.get("takes") or [] if t["id"] == shot.get("selected_take")), None)
+    if take and take.get("origin") == "comfyui":
+        raise PhotoError(f"{sid} כבר נוצר ב־Wan")
+    try:
+        pipeline.upgrade(pid, [sid])
+    except ValueError as e:
+        raise PhotoError(str(e)) from e
+    security.audit("user", "photo_video.upgrade", pid, {"shot": sid})
+    return status(pid)
 
 
 def fix_segment(pid: str, sid: str, start: float, end: float) -> Dict[str, Any]:
@@ -506,6 +709,13 @@ def _live(pid: str, doc: Dict[str, Any], sj: Dict[str, List[Dict[str, Any]]], pr
             "shots": per, "edit": edit}
 
 
+def _angle_view(a: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+    if not a:
+        return None
+    return {"used": bool(a.get("used")), "score": a.get("score"), "why": a.get("why") or "",
+            "lora": a.get("lora") or ""}
+
+
 def status(pid: str) -> Dict[str, Any]:
     """What the one-photo screen shows: each stage and each shot from the real queue and project."""
     from . import editor, jobs, pipeline
@@ -513,6 +723,7 @@ def status(pid: str) -> Dict[str, Any]:
     pv = doc.get("photo_video") or {}
     prod = doc.get("production") or {}
     sj = pipeline._shot_jobs(pid)
+    draft = bool((prod.get("options") or {}).get("draft"))
     shots = []
     for s in doc.get("shots") or []:
         js = sorted(sj.get(s["id"], []), key=lambda j: j.get("created") or 0)
@@ -541,9 +752,16 @@ def status(pid: str) -> Dict[str, Any]:
                       "identity": _likeness(take),
                       # a problem the checks found in the chosen take: shown at the end with redo / keep
                       "issue": _issue(take) if take and st == "done" else None,
-                      "take_duration": ta and (ta.get("meta") or {}).get("duration")})
+                      "take_duration": ta and (ta.get("meta") or {}).get("duration"),
+                      # which engine drew the chosen take (ltx = fast draft, comfyui = Wan 2.2)
+                      "engine": take and take.get("origin"),
+                      "can_upgrade": bool(draft and take and take.get("origin") == "ltx" and st == "done"
+                                          and not prod.get("active") and not s.get("locked")),
+                      # the new camera angle of the second shot: used, or why the crop stayed
+                      "new_angle": _angle_view(s.get("new_angle"))})
     film = prod.get("delivery") if prod.get("stage") == "delivered" else None
     return {"live": _live(pid, doc, sj, prod), "can_fix_segment": _can_fix_segment(), "asset_id": pv.get("asset_id"), "check": pv.get("check"), "note": pv.get("note") or "",
+            "draft": draft, "angles": {k: (pv.get("angles") or {}).get(k) for k in ("asked", "frame", "why")},
             "engine": prod.get("engine_label") or prod.get("engine"), "stage": prod.get("stage"),
             "active": bool(prod.get("active")), "halted": prod.get("halted") or "",
             "steps": [{"key": x["key"], "label": x.get("label"), "status": x.get("status"),

@@ -545,6 +545,55 @@ class Units(unittest.TestCase):
                     mock.patch.object(enhance.llm, "chat_json", return_value=bad):
                 self.assertFalse(enhance.improve("זוג מבוגר בחדר מלון", adult=True)["ok"])
 
+    def test_adult_production_rules(self):
+        """Adult production: explicit content is allowed to the planners; minors, uploaded pictures/footage (a real
+        person), photo -> video and the cloud stay out, and the last check runs on the exact prompt."""
+        self.assertIn("Explicit adult content is allowed", enhance.ADULT_SYS)
+        self.assertIn("Explicit", enhance.ADULT_PLAN_SYS)
+        for line in ("never a real, named or famous person", "never anyone who looks young", "consensual"):
+            self.assertIn(line, enhance.ADULT_SYS)
+            self.assertIn(line, enhance.ADULT_PLAN_SYS)
+        base = {"adult": {"on": True}, "brief": {"concept": "two adults in a hotel room"}, "assets": [], "characters": []}
+        self.assertIsNone(enhance.adult_problem(base))
+        self.assertIsNone(enhance.adult_prompt_problem(base, "a woman in her 30s and a man in his 40s, explicit"))
+        self.assertTrue(enhance.adult_prompt_problem(base, "a teen girl"))
+        self.assertTrue(enhance.adult_problem({**base, "photo_video": {"asset_id": "a1"}}))
+        self.assertTrue(enhance.adult_problem({**base, "assets": [{"origin": "upload", "type": "image"}]}))
+        self.assertTrue(enhance.adult_problem({**base, "assets": [{"origin": "upload", "type": "video"}]}))
+        self.assertIsNone(enhance.adult_problem({**base, "assets": [{"origin": "upload", "type": "audio"}]}))
+        self.assertTrue(enhance.adult_problem({**base, "characters": [{"look": "נערה בת 16"}]}))
+        self.assertIsNone(enhance.adult_prompt_problem({**base, "adult": None}, "a teen"))   # off: not this check
+        # the planning agents get the adult instruction only in an adult project, and never go to the cloud
+        agent = {"id": "writer", "name": "w", "mission": "m", "model": "cloud:openai", "budget": {"calls": 1}}
+        seen = {}
+
+        def fake_chat(sys, user, **kw):
+            seen["sys"] = sys
+            return {"x": 1}
+
+        class S:
+            def __init__(self, **kw):
+                pass
+
+            @staticmethod
+            def model_json_schema():
+                return {}
+        with mock.patch.object(orchestrator, "_task_project", return_value=base), \
+                mock.patch.object(orchestrator, "_task_update"), \
+                mock.patch.object(orchestrator.cloud, "agent_provider", return_value="openai"), \
+                mock.patch.object(orchestrator.cloud, "ready", return_value=None), \
+                mock.patch.object(orchestrator, "project_allows_cloud", return_value=True), \
+                mock.patch.object(orchestrator.cloud, "chat_json", side_effect=AssertionError("cloud")), \
+                mock.patch.object(orchestrator.llm, "chat_json", side_effect=fake_chat):
+            orchestrator._call_agent(dict(agent), S, "plan", {}, "t1")
+            self.assertIn("ADULT PRODUCTION", seen["sys"])
+        with mock.patch.object(orchestrator, "_task_project", return_value={}), \
+                mock.patch.object(orchestrator, "_task_update"), \
+                mock.patch.object(orchestrator.cloud, "agent_provider", return_value=None), \
+                mock.patch.object(orchestrator.llm, "chat_json", side_effect=fake_chat):
+            orchestrator._call_agent(dict(agent, model="local-llm"), S, "plan", {}, "t1")
+            self.assertNotIn("ADULT PRODUCTION", seen["sys"])
+
     def test_reference_pace_becomes_the_shot_count(self):
         p = reference.pacing(30.0, [0.1, 2.5, 5.0, 7.5, 10, 12.5, 15, 17.5, 20, 22.5, 25, 27.5, 29.95])
         self.assertEqual(p["shots"], 12)  # cuts at the very start/end are not cuts

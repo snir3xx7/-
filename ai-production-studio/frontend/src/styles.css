@@ -528,6 +528,8 @@ option { background: #0e1322; color: var(--text); }
 /* one photo -> video */
 .hero-card.photo-video { display: flex; flex-direction: column; gap: 10px; margin-top: 16px; }
 .photo-video .warn { color: var(--warn, #e0a030); }
+.pv-opt { gap: 8px; align-items: flex-start; cursor: pointer; }
+.pv-opt input[type="checkbox"] { margin-top: 3px; }
 .pv-steps { display: flex; flex-wrap: wrap; gap: 6px; }
 .pv-step { font-size: 12px; padding: 3px 8px; border-radius: 999px; background: rgba(255, 255, 255, 0.06); opacity: 0.7; }
 .pv-step.active, .pv-step.waiting { opacity: 1; outline: 1px solid var(--accent2); }

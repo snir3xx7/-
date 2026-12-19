@@ -355,8 +355,18 @@ def project_allows_cloud(tid: str) -> bool:
         return False
 
 
+def _task_project(tid: str) -> Optional[Dict[str, Any]]:
+    try:
+        row = db.q1("SELECT project_id FROM tasks WHERE id=?", (tid,)) if tid else None
+        return projects.get(row["project_id"]) if row and row["project_id"] else None
+    except Exception:  # noqa: BLE001 — no task row or project: not an adult production
+        return None
+
+
 def _call_agent(agent: Dict[str, Any], schema, instruction: str, inputs: Dict[str, Any], tid: str):
+    from . import enhance
     budget = agent.get("budget") or {}
+    adult = enhance.adult_on(_task_project(tid) or {})
     calls = int(budget.get("calls") or 2)
     t0 = time.time()
     last_err = ""
@@ -366,10 +376,13 @@ def _call_agent(agent: Dict[str, Any], schema, instruction: str, inputs: Dict[st
     if prov and not cloud_failed and not project_allows_cloud(tid):
         # every project starts "local only": nothing of it leaves the computer until it is allowed for it
         cloud_failed = "הפרויקט מוגדר מקומי בלבד"
+    if prov and adult:
+        cloud_failed = "הפקת מבוגרים רצה במודל המקומי בלבד"
     for attempt in range(max(1, calls)):
         if time.time() - t0 > float(budget.get("seconds") or 180):
             raise TimeoutError("תפוגת זמן המשימה")
-        sys = _system_prompt(agent, schema, instruction) + _skill_text(agent)
+        sys = _system_prompt(agent, schema, instruction) + _skill_text(agent) + \
+            (enhance.ADULT_PLAN_SYS if adult else "")
         try:
             _task_update(tid, calls=attempt + 1)
             user = json.dumps(inputs, ensure_ascii=False)[:24000]

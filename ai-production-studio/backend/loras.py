@@ -34,6 +34,8 @@ _FAMILY_WORDS: List[Tuple[str, Tuple[str, ...]]] = [
     ("flux1", ("flux",)), ("sdxl", ("sdxl", "sd_xl", "sd1.5", "sd15", "pony", "illustrious")),
 ]
 MAX_PER_SHOT = 3
+# a LoRA with a job of its own, found by the role the user set or by its file name
+ROLES: Dict[str, "re.Pattern[str]"] = {"angles": re.compile(r"multiple[-_ ]?angles?|multi[-_ ]?angles?", re.I)}
 OFF_RE = re.compile(r"בלי\s+(?:לורה|lora|לורות)", re.I)
 _lock = threading.Lock()
 
@@ -175,6 +177,7 @@ def _clean(data: Dict[str, Any], cur: Optional[Dict[str, Any]] = None) -> Dict[s
     return {"id": d.get("id") or db.new_id("lo_"), "name": name, "path": path, "family": fam,
             "keywords": words, "trigger": trig, "strength": round(strength, 2),
             "note": str(d.get("note") or "")[:300], "always": bool(d.get("always")),
+            **({"role": str(d["role"])} if d.get("role") in ROLES else {}),
             "enabled": bool(d.get("enabled", True)), **({"sig": str(d["sig"])[:64]} if d.get("sig") else {})}
 
 
@@ -266,14 +269,32 @@ def choose_for_production(doc: Dict[str, Any], text: str, llm_ok: bool) -> Dict[
     return {"auto": True, "chosen": chosen}
 
 
-def for_shot(doc: Dict[str, Any], shot_text: str, family: str) -> List[Dict[str, Any]]:
+def by_role(role: str, families: Tuple[str, ...]) -> List[Dict[str, Any]]:
+    """Enabled library entries with this role (set by the user, or read from the file name), for these model
+    families, whose file is still on the disk."""
+    pat = ROLES.get(role)
+    out = []
+    for x in library():
+        if not x.get("enabled", True) or x.get("family") not in families or not os.path.isfile(x.get("path") or ""):
+            continue
+        if x.get("role") == role or (pat and pat.search(x.get("name", "") + " " + os.path.basename(x["path"]))):
+            out.append(x)
+    return out
+
+
+def for_shot(doc: Dict[str, Any], shot_text: str, family: str,
+             extra_ids: Optional[List[str]] = None) -> List[Dict[str, Any]]:
     """The library entries to use for one picture/take: what the production chose, plus what this shot's
-    own words call (a character LoRA only in the shots with that character), for this model family only."""
+    own words call (a character LoRA only in the shots with that character), for this model family only.
+    extra_ids: LoRAs set on this one shot (e.g. a camera-angle LoRA on the second shot of a photo video);
+    they are the user's explicit choice for the shot, so they apply even when automatic choice is off."""
     st = doc.get("loras") or {}
-    if st.get("auto") is False or not family:
+    if not family:
         return []
-    ids = [c["id"] for c in st.get("chosen") or []]
-    ids += [c["id"] for c in pick(shot_text) if c["id"] not in ids]
+    ids = [i for i in extra_ids or [] if isinstance(i, str)]
+    if st.get("auto") is not False:
+        ids += [c["id"] for c in st.get("chosen") or [] if c["id"] not in ids]
+        ids += [c["id"] for c in pick(shot_text) if c["id"] not in ids]
     by = {x["id"]: x for x in library() if x.get("enabled", True)}
     res = [by[i] for i in ids if i in by and by[i]["family"] == family]
     return [x for x in res if os.path.isfile(x["path"])][:MAX_PER_SHOT]

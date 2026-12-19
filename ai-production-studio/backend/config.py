@@ -63,6 +63,10 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
     # visual look: a frame whose character scores below min_identity (vision check, 0–10) is drawn again,
     # up to max_attempts in all; the closest version is kept
     "look": {"min_identity": 7, "max_attempts": 3},
+    # one photo -> video quality gates (0-10 likeness to the uploaded photo, local vision model). They never block a
+    # film: a take under the bar is drawn again (when retry_low_likeness), then the closest try is kept and flagged.
+    # angle_min_identity: the bar for S02's new camera angle (None = look.min_identity); under it the crop stays.
+    "photo_video": {"min_likeness": 6, "max_tries": 2, "retry_low_likeness": True, "angle_min_identity": None},
     "uploads": {"max_mb": 4096},
     "allowed_folders": [],
     # the user's own "AI studio" (ai-video-agent), shown inside this studio and started when that screen opens

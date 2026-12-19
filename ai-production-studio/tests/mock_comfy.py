@@ -175,7 +175,7 @@ class H(BaseHTTPRequestHandler):
             return self._json({"submitted": STATE["submitted"], "prompts": list(STATE["prompts"].keys()),
                                "interrupts": STATE["interrupts"], "deleted": STATE["deleted"],
                                "last": STATE["last"], "uploads": STATE["uploads"], "frees": STATE["frees"],
-                               "last_upload": STATE.get("last_upload")})
+                               "last_upload": STATE.get("last_upload"), "log": STATE.get("log", [])})
         self._json({"error": "not found"}, 404)
 
     def do_POST(self):
@@ -192,6 +192,12 @@ class H(BaseHTTPRequestHandler):
                                        "node_errors": {}}, 400)
             STATE["submitted"] += 1
             STATE["last"] = wf
+            # what each submission was, in order: its kind (image / video) and the LoRA files it used
+            STATE.setdefault("log", []).append({
+                "kind": "image" if any(n.get("class_type") == "SaveImage" for n in wf.values()) else "video",
+                "loras": [n["inputs"].get("lora_name") for n in wf.values() if n.get("class_type") == "LoraLoaderModelOnly"],
+                "prompts": [n["inputs"].get("prompt") for n in wf.values()
+                            if n.get("class_type") == "TextEncodeQwenImageEditPlus" and n["inputs"].get("prompt")]})
             pid = str(uuid.uuid4())
             STATE["prompts"][pid] = {}
             threading.Thread(target=render, args=(pid, wf), daemon=True).start()

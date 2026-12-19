@@ -875,6 +875,211 @@ class StudioTests(unittest.TestCase):
              "0.5-1.5 of S02 once from its own take (sound kept), keeps S01, the old take and the old film",
              True, "TEST DOUBLE of ltx-2-mlx + MOCK vision model")
 
+    # ---------------------------------------------------------- one photo: fast draft, upgrade, new camera angle
+    def _photo_setup(self, name, ltx=False, angle_lora=None):
+        """A project with one uploaded photo, MOCK ComfyUI with Wan I2V + Qwen-Image-Edit registered, the MOCK
+        vision model on, optionally the LTX test double and LoRA files in a ComfyUI loras folder."""
+        c = self.c
+        mock, lm = Client(COMFY_PORT, ""), Client(LLM_PORT, "")
+        c.post("/api/workflows/builtin/wan22_i2v_a14b", {})
+        c.post("/api/workflows/builtin/qwen_edit_2511", {})
+        mock.post("/mock/config", {"delay": 0.5, "fail_next": 0, "scale": 1.0})
+        c.patch("/api/settings", {"llm": {"enabled": True, "base_url": f"http://127.0.0.1:{LLM_PORT}/v1",
+                                          "model": "mock-model", "vision": True}})
+        self.addCleanup(lambda: StudioTests.c.patch("/api/settings", {"llm": {"enabled": False, "vision": False}}))
+        self.addCleanup(lambda: lm.post("/mock/config", {"identity_scores": [], "ref_identity_scores": []}))
+        if ltx:
+            root = WORK / "ltx_draft"
+            (root / "bin").mkdir(parents=True, exist_ok=True)
+            for d in ("model", "gemma"):
+                (root / d).mkdir(exist_ok=True)
+                (root / d / "config.json").write_text("{}")
+            make_fake_ltx(root / "bin" / "ltx-2-mlx", root / "calls.json")
+            c.patch("/api/settings", {"ltx": {"command": str(root / "bin" / "ltx-2-mlx"), "model": str(root / "model"),
+                                              "gemma": str(root / "gemma"), "mode": "distilled"}})
+            self.addCleanup(lambda: StudioTests.c.patch("/api/settings", {"ltx": {"command": "", "model": "", "gemma": ""}}))
+        added = []
+        if angle_lora:
+            comfy_dir = WORK / "comfy_home"
+            ldir = comfy_dir / "models" / "loras"
+            ldir.mkdir(parents=True, exist_ok=True)
+            (comfy_dir / "comfy").mkdir(exist_ok=True)
+            (comfy_dir / "main.py").write_text("# stand-in: the studio only reads this folder's models/loras\n")
+            c.patch("/api/settings", {"comfyui": {"dir": str(comfy_dir)}})
+            self.addCleanup(lambda: StudioTests.c.patch("/api/settings", {"comfyui": {"dir": ""}}))
+            for fname, fam in angle_lora:
+                f = ldir / fname
+                f.write_bytes(b"x" * 64)
+                added.append(c.post("/api/loras", {"path": str(f), "family": fam}))
+            for a in added:
+                self.addCleanup(lambda lid=a["id"]: StudioTests.c.post(f"/api/loras/{lid}/remove"))
+        pic = Path(tempfile.mkdtemp()) / "one.png"
+        subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc2=s=832x1216", "-frames:v", "1", str(pic)],
+                       check=True)
+        pid = c.post("/api/projects", {"name": name})["id"]
+        aid = c.upload(pid, str(pic), "auto")["asset_id"]
+        c.post(f"/api/projects/{pid}/photo-video/check", {"asset_id": aid})
+        return c, mock, lm, pid, aid, added
+
+    def _photo_delivered(self, c, pid, what):
+        def tick():
+            approve_pending(c, pid)
+            s = c.get(f"/api/projects/{pid}/photo-video")
+            return s if s["stage"] == "delivered" and not s["active"] else None
+        return wait_until(tick, 300, 1.0, what)
+
+    def test_32d_one_photo_fast_draft_then_upgrade_one_shot_with_new_angle(self):
+        """Fast draft: both shots with LTX (TEST DOUBLE). S02 first gets a new camera angle from Qwen-Image-Edit +
+        Multiple-Angles (MOCK ComfyUI), checked against the uploaded photo. Then only S02 is upgraded to Wan 2.2
+        from the same (new-angle) frame: S01 keeps its draft take, the draft take of S02 stays in the project, the
+        angle is not drawn again, and the film is exported again."""
+        c, mock, lm, pid, aid, added = self._photo_setup(
+            "תמונה לסרטון — טיוטה ושדרוג", ltx=True,
+            angle_lora=[("Qwen-Edit-2511-Multiple-angles.safetensors", "qwen")])
+        opts = c.get("/api/photo-video/options")
+        self.assertTrue(opts["draft"], opts)
+        self.assertTrue(opts["angles"]["frame"] and opts["angles"]["lora_id"] == added[0]["id"], opts)
+        log0 = len(mock.get("/mock/state")["log"])
+        ref0 = lm.get("/mock/state").get("ref_identity_calls", 0)
+        st = c.post(f"/api/projects/{pid}/photo-video", {"asset_id": aid, "person": 0, "draft": True})
+        self.assertTrue(st["draft"] and st["angles"]["frame"], st)
+        st = self._photo_delivered(c, pid, "draft film delivered")
+        doc = c.get(f"/api/projects/{pid}")
+        self.assertEqual(doc["production"]["engine"], "ltx")
+        self.assertEqual([s["engine"] for s in st["shots"]], ["ltx", "ltx"], st["shots"])
+        self.assertEqual([s["can_upgrade"] for s in st["shots"]], [True, True])
+        # the new angle: one image-edit run with the Multiple-Angles LoRA, compared once with the photo, used
+        log = mock.get("/mock/state")["log"][log0:]
+        self.assertEqual([x["kind"] for x in log], ["image"], log)
+        self.assertIn("Qwen-Edit-2511-Multiple-angles.safetensors", log[0]["loras"])
+        self.assertIn("Qwen-Image-Edit-2511-Lightning-4steps-V1.0-bf16.safetensors", log[0]["loras"])
+        self.assertIn("将镜头向左旋转45度", log[0]["prompts"][0])
+        self.assertEqual(lm.get("/mock/state")["ref_identity_calls"] - ref0, 1)
+        s1, s2 = doc["shots"]
+        self.assertNotIn("new_angle", s1)
+        self.assertTrue(s2["new_angle"]["used"] and s2["new_angle"]["score"] == 9, s2["new_angle"])
+        self.assertEqual(s2["start_frame"], s2["new_angle"]["asset_id"])
+        crop = next(a for a in doc["assets"] if a["id"] == s2["crop_frame"])
+        self.assertIn("חיתוך 9:16", crop["label"])
+        new = next(a for a in doc["assets"] if a["id"] == s2["start_frame"])
+        self.assertEqual((new["meta"]["width"], new["meta"]["height"]), (720, 1280))
+        self.assertTrue((DATA / "projects" / pid / new["path"]).is_file())
+        self.assertEqual(st["shots"][1]["new_angle"]["used"], True)
+        draft_take = {s["id"]: s["selected_take"] for s in doc["shots"]}
+        t2 = next(t for t in doc["takes"] if t["id"] == draft_take["S02"])
+        self.assertEqual(t2["settings"]["start_frame_used"], new["id"], "the LTX draft starts from the new angle")
+        ltx_calls = [json.loads(x)["args"] for x in (WORK / "ltx_draft" / "calls.json.jsonl").read_text().splitlines()]
+        self.assertTrue(any(new["path"].split("/")[-1] in " ".join(a) for a in ltx_calls), "LTX got the new frame")
+        film1 = st["film"]["path"]
+        # upgrade only S02 to Wan
+        n_log = len(mock.get("/mock/state")["log"])
+        st = c.post(f"/api/projects/{pid}/photo-video/upgrade/S02", {})
+        st = self._photo_delivered(c, pid, "film delivered after upgrading S02")
+        log = mock.get("/mock/state")["log"][n_log:]
+        self.assertEqual([x["kind"] for x in log], ["video"], "one Wan render, the angle is not drawn again")
+        self.assertNotIn("Qwen-Edit-2511-Multiple-angles.safetensors", log[0]["loras"], "an edit LoRA never goes on Wan")
+        doc = c.get(f"/api/projects/{pid}")
+        self.assertEqual(doc["production"]["engine"], "comfyui")
+        self.assertEqual([s["engine"] for s in st["shots"]], ["ltx", "comfyui"], st["shots"])
+        self.assertEqual(st["shots"][0]["take_id"], draft_take["S01"], "S01 keeps its draft take")
+        self.assertEqual([s["can_upgrade"] for s in st["shots"]], [True, False])
+        up = next(t for t in doc["takes"] if t["id"] == st["shots"][1]["take_id"])
+        self.assertEqual(up["settings"]["start_frame_used"], new["id"], "Wan starts from the same frame")
+        self.assertIn(draft_take["S02"], [t["id"] for t in doc["takes"]], "the draft take is kept")
+        self.assertEqual(doc["shots"][1]["draft_take"], draft_take["S02"])
+        self.assertNotEqual(st["film"]["path"], film1)
+        self.assertTrue((DATA / film1).exists(), "the draft film is kept")
+        c.req("POST", f"/api/projects/{pid}/photo-video/upgrade/S02", {}, expect=409)   # already Wan
+        c.req("POST", f"/api/projects/{pid}/photo-video/upgrade/S09", {}, expect=409)
+        note("one photo -> video, fast draft: both shots with LTX, S02 from a new Multiple-Angles frame (Qwen-Image-Edit, "
+             "likeness checked against the photo); upgrading S02 renders it once in Wan from the same frame, keeps S01, "
+             "the draft take and the draft film", True, "TEST DOUBLE of ltx-2-mlx + MOCK ComfyUI + MOCK vision model")
+
+    def test_32e_one_photo_new_angle_not_like_the_photo_keeps_the_crop(self):
+        """The new-angle frame does not look like the photo (4/10 < 7): S02 keeps the crop from the photo, Wan starts
+        from the crop, the rejected frame stays in the project. A Wan-family angle LoRA goes on S02's render only."""
+        c, mock, lm, pid, aid, added = self._photo_setup(
+            "תמונה לסרטון — זווית לא דומה",
+            angle_lora=[("qwen_edit_multiple_angles.safetensors", "qwen"), ("wan22_multi-angle_cam.safetensors", "wan")])
+        lm.post("/mock/config", {"ref_identity_scores": [4]})
+        st = c.post(f"/api/projects/{pid}/photo-video", {"asset_id": aid, "person": 0, "engine": "comfyui"})
+        self.assertFalse(st["draft"])
+        st = self._photo_delivered(c, pid, "film delivered with the crop kept")
+        doc = c.get(f"/api/projects/{pid}")
+        s1, s2 = doc["shots"]
+        self.assertFalse(s2["new_angle"]["used"], s2["new_angle"])
+        self.assertEqual(s2["new_angle"]["score"], 4)
+        self.assertIn("נשאר החיתוך", s2["new_angle"]["why"])
+        self.assertNotIn("crop_frame", s2)
+        crop = next(a for a in doc["assets"] if a["id"] == s2["start_frame"])
+        self.assertIn("חיתוך 9:16", crop["label"])
+        self.assertTrue(any(a["id"] == s2["new_angle"]["asset_id"] for a in doc["assets"]), "the rejected frame is kept")
+        take2 = next(t for t in doc["takes"] if t["id"] == s2["selected_take"])
+        self.assertEqual(take2["settings"]["start_frame_used"], crop["id"])
+        self.assertIn("נשאר החיתוך", st["shots"][1]["new_angle"]["why"])
+        self.assertEqual([s["can_upgrade"] for s in st["shots"]], [False, False], "no draft, nothing to upgrade")
+        # the Wan-family angle LoRA: on S02 only
+        wan_lora = next(a for a in added if a["family"] == "wan")
+        self.assertEqual(s2.get("lora_ids"), [wan_lora["id"]])
+        self.assertNotIn("lora_ids", s1)
+        take1 = next(t for t in doc["takes"] if t["id"] == s1["selected_take"])
+        self.assertEqual([x["id"] for x in take2["settings"].get("loras") or []], [wan_lora["id"]])
+        self.assertFalse(take1["settings"].get("loras"))
+        c.req("POST", f"/api/projects/{pid}/photo-video/upgrade/S01", {}, expect=409)   # not a draft
+        note("one photo -> video: a new-angle frame that does not look like the photo is not used (crop kept, frame "
+             "kept aside); a Wan-family camera-angle LoRA is applied to S02's render only", True,
+             "MOCK ComfyUI + MOCK vision model")
+
+    def test_32f_one_photo_without_angle_lora_changes_nothing(self):
+        """No Multiple-Angles LoRA in the library: the options say why, nothing extra is rendered, S02 starts from the
+        crop as before, and asking for a draft without LTX is refused."""
+        c, mock, lm, pid, aid, _ = self._photo_setup("תמונה לסרטון — בלי זווית")
+        opts = c.get("/api/photo-video/options")
+        self.assertFalse(opts["angles"]["available"])
+        self.assertIn("Multiple-Angles", opts["angles"]["why"])
+        self.assertFalse(opts["draft"], "no LTX connected")
+        c.req("POST", f"/api/projects/{pid}/photo-video", {"asset_id": aid, "person": 0, "draft": True}, expect=400)
+        log0 = len(mock.get("/mock/state")["log"])
+        c.post(f"/api/projects/{pid}/photo-video", {"asset_id": aid, "person": 0, "engine": "comfyui"})
+        st = self._photo_delivered(c, pid, "film delivered without a new angle")
+        self.assertEqual({x["kind"] for x in mock.get("/mock/state")["log"][log0:]}, {"video"})
+        doc = c.get(f"/api/projects/{pid}")
+        for s in doc["shots"]:
+            self.assertNotIn("new_angle", s)
+            self.assertNotIn("lora_ids", s)
+            self.assertIn("חיתוך 9:16", next(a for a in doc["assets"] if a["id"] == s["start_frame"])["label"])
+        self.assertEqual([s["new_angle"] for s in st["shots"]], [None, None])
+        note("one photo -> video without a Multiple-Angles LoRA: same as before (crops, no extra render); draft refused "
+             "without LTX", True, "MOCK ComfyUI")
+
+    def test_32g_one_photo_gates_are_settings_and_adult_stays_out_of_photos(self):
+        """The likeness gates are settings: with "retry_low_likeness" off a weak likeness is drawn once and only
+        flagged. Adult mode cannot be switched on for a photo project or a project with an uploaded picture."""
+        c = self.c
+        c.patch("/api/settings", {"photo_video": {"min_likeness": 11}}, expect=400)
+        c.patch("/api/settings", {"photo_video": {"nope": 1}}, expect=400)
+        c.patch("/api/settings", {"look": {"min_identity": -1}}, expect=400)
+        c.patch("/api/settings", {"photo_video": {"retry_low_likeness": False, "min_likeness": 6}})
+        self.addCleanup(lambda: StudioTests.c.patch("/api/settings", {"photo_video": {"retry_low_likeness": True}}))
+        c, mock, lm, pid, aid, _ = self._photo_setup("תמונה לסרטון — בלי ניסיון חוזר")
+        lm.post("/mock/config", {"identity_scores": [3, 3]})
+        c.post(f"/api/projects/{pid}/adult", {"on": True}, expect=409)          # an uploaded photo of a person
+        c.post(f"/api/projects/{pid}/photo-video", {"asset_id": aid, "person": 0, "engine": "comfyui"})
+        st = self._photo_delivered(c, pid, "film delivered without likeness retries")
+        jl = [j for j in c.get(f"/api/jobs?project_id={pid}")["jobs"] if j["type"] == "render_take"]
+        self.assertEqual(len(jl), 2, "one try per shot")
+        self.assertEqual([s["issue"]["kind"] for s in st["shots"]], ["likeness", "likeness"])
+        self.assertEqual([s["identity"]["score"] for s in st["shots"]], [3, 3])
+        c.post(f"/api/projects/{pid}/adult", {"on": True}, expect=409)          # photo -> video project
+        p2 = c.post("/api/projects", {"name": "מבוגרים"})["id"]
+        self.assertTrue(c.post(f"/api/projects/{p2}/adult", {"on": True})["adult"])
+        doc = c.get(f"/api/projects/{p2}")
+        self.assertTrue(doc["adult"]["on"] and doc["allow_cloud"] is False)
+        self.assertFalse(c.post(f"/api/projects/{p2}/adult", {"on": False})["adult"])
+        self.assertNotIn("adult", c.get(f"/api/projects/{p2}"))
+        note("one photo -> video gates are settings (no retry: one try, flagged); adult mode refused for photo "
+             "projects and uploaded pictures, local only", True, "MOCK ComfyUI + MOCK vision model")
+
     def test_28_comfy_cancel_restart_and_double_click(self):
         """The ComfyUI connection under the failures seen in real use (MOCK ComfyUI): a cancel never stops
         another app's render, a prompt lost in a ComfyUI restart is sent again to the same shot, a second click

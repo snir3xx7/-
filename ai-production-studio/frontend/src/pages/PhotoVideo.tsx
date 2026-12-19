@@ -32,6 +32,10 @@ export default function PhotoVideo({ onChanged }: { onChanged: () => void }) {
   const [thinking, setThinking] = useState(false);
   const [engine, setEngine] = useState("");   // "" = the studio picks; "ltx" = fast; "comfyui" = Wan, slower
   const [busy, setBusy] = useState("");
+  // optional parts: fast draft (LTX first, upgrade a shot to Wan) and a new camera angle for S02
+  const [opts, setOpts] = useState<any>(null);
+  const [draft, setDraft] = useState(false);
+  const [angles, setAngles] = useState(true);
   const fileIn = useRef<HTMLInputElement>(null);
 
   const ideaFromPhoto = async () => {
@@ -49,6 +53,10 @@ export default function PhotoVideo({ onChanged }: { onChanged: () => void }) {
       setThinking(false);
     }
   };
+
+  useEffect(() => {
+    api.get("/api/photo-video/options").then(setOpts).catch(() => setOpts(null));
+  }, [pid]);
 
   // the run survives a refresh: the project id is kept, the state always comes from the server
   useEffect(() => {
@@ -94,7 +102,7 @@ export default function PhotoVideo({ onChanged }: { onChanged: () => void }) {
     try {
       const r = await run(api.post(`/api/projects/${pid}/photo-video`, {
         asset_id: chk.asset_id, person: chk.need_pick ? person : null, prompt,
-        engine: engine || null,
+        engine: draft ? null : engine || null, draft, angles: angles && !!opts?.angles?.available,
       }));
       if (r) { setSt(r); toast("התחלנו. אפשר לסגור את הדפדפן: ההפקה ממשיכה לבד"); onChanged(); }
     } finally {
@@ -115,6 +123,11 @@ export default function PhotoVideo({ onChanged }: { onChanged: () => void }) {
     if (r) { setSt(r); toast(`מתקן רק את ${fixing.start}–${fixing.end} שניות ב־${fixing.sid}`); setFixing(null); }
   };
 
+  const upgrade = async (sid: string) => {
+    const r = await run(api.post(`/api/projects/${pid}/photo-video/upgrade/${sid}`, {}));
+    if (r) { setSt(r); toast(`${sid} נוצר עכשיו ב־Wan מאותה תמונת פתיחה. הטיוטה נשמרת`); }
+  };
+
   const keep = async (sid: string) => {
     const r = await run(api.post(`/api/projects/${pid}/photo-video/keep/${sid}`, {}));
     if (r) { setSt(r); toast(`${sid} נשאר כמו שהוא`); }
@@ -122,7 +135,7 @@ export default function PhotoVideo({ onChanged }: { onChanged: () => void }) {
 
   const reset = () => {
     localStorage.removeItem(KEY);
-    setPid(""); setChk(null); setSt(null); setPerson(null); setPrompt(""); setEngine("");
+    setPid(""); setChk(null); setSt(null); setPerson(null); setPrompt(""); setEngine(""); setDraft(false);
   };
 
   const started = !!(st && st.shots && st.shots.length);
@@ -177,15 +190,33 @@ export default function PhotoVideo({ onChanged }: { onChanged: () => void }) {
             </div>
           )}
           <label className="step-lb">מהירות</label>
-          <div className="row pv-engine" role="radiogroup" aria-label="מהירות">
-            {ENGINES.map((e) => (
-              <button key={e.id} role="radio" aria-checked={engine === e.id} className={`small ${engine === e.id ? "" : "ghost"}`}
-                onClick={() => setEngine(e.id)} disabled={!!busy} title={e.hint}>
-                {engine === e.id ? "✓ " : ""}{e.label}
-              </button>
-            ))}
-          </div>
-          <div className="hint">{ENGINES.find((e) => e.id === engine)?.hint}</div>
+          <label className="row pv-opt" title={opts?.draft ? "" : "צריך גם LTX מחובר וגם Wan 2.2 ב־ComfyUI"}>
+            <input type="checkbox" checked={draft} disabled={!!busy || !opts?.draft}
+              onChange={(e) => setDraft(e.target.checked)} aria-label="טיוטה מהירה" />
+            <span>⚡ טיוטה מהירה (LTX), ואחר כך לשדרג ל־Wan רק את השוטים שאהבת</span>
+          </label>
+          {!opts?.draft && <div className="hint">טיוטה מהירה צריכה גם LTX מחובר וגם Wan 2.2 ב־ComfyUI.</div>}
+          {!draft && (
+            <>
+              <div className="row pv-engine" role="radiogroup" aria-label="מהירות">
+                {ENGINES.map((e) => (
+                  <button key={e.id} role="radio" aria-checked={engine === e.id} className={`small ${engine === e.id ? "" : "ghost"}`}
+                    onClick={() => setEngine(e.id)} disabled={!!busy} title={e.hint}>
+                    {engine === e.id ? "✓ " : ""}{e.label}
+                  </button>
+                ))}
+              </div>
+              <div className="hint">{ENGINES.find((e) => e.id === engine)?.hint}</div>
+            </>
+          )}
+          {opts?.angles?.available ? (
+            <label className="row pv-opt">
+              <input type="checkbox" checked={angles} disabled={!!busy}
+                onChange={(e) => setAngles(e.target.checked)} aria-label="זווית חדשה לשוט השני" />
+              <span>🎥 זווית מצלמה חדשה ל־S02 ({[opts.new_angles.lora_name, ...(opts.new_angles.video_lora_names || [])].filter(Boolean).join(", ")})
+                <span className="hint"> · התמונה החדשה נבדקת מול התמונה שלך, ואם הדמיון נמוך נשאר החיתוך</span></span>
+            </label>
+          ) : opts?.angles?.why ? <div className="hint">🎥 {opts.new_angles.why}</div> : null}
           <div className="row" style={{ justifyContent: "center" }}>
             <button onClick={start} disabled={!!busy || (chk.need_pick && person === null)}>
               {busy ? <><span className="spinner" /> {busy}</> : "🎬 צור סרטון"}
@@ -217,6 +248,10 @@ export default function PhotoVideo({ onChanged }: { onChanged: () => void }) {
                 ) : s.frame ? (
                   <img src={fileUrl(pid, s.frame)} alt={`תמונת פתיחה ${s.id}`} />
                 ) : null}
+                {s.engine && <div className="hint">{s.engine === "ltx" ? "⚡ טיוטה (LTX)" : s.engine === "comfyui" ? "🎞 Wan 2.2" : s.engine}</div>}
+                {s.new_angle && (s.new_angle.used
+                  ? <div className="hint">🎥 זווית חדשה ({s.new_angle.lora}) · דמיון {s.new_angle.score}/10</div>
+                  : <div className="hint" title={s.new_angle.why}>🎥 נשאר החיתוך מהתמונה: {s.new_angle.why}</div>)}
                 {s.attempts > 0 && <div className="hint">ניסיונות: {s.attempts}</div>}
                 {s.identity && (s.identity.score != null
                   ? <div className={`hint ${s.identity.score < 6 ? "warn" : ""}`} title={s.identity.differences || ""}>
@@ -226,6 +261,10 @@ export default function PhotoVideo({ onChanged }: { onChanged: () => void }) {
                 {s.error && s.status === "failed" && <div className="hint warn">{s.error}</div>}
                 {!st.active && (s.status === "failed" || s.status === "done") && (
                   <button className="small ghost" onClick={() => redo(s.id)}>↻ צור את השוט הזה מחדש</button>
+                )}
+                {s.can_upgrade && (
+                  <button className="small" data-upgrade={s.id} onClick={() => upgrade(s.id)}
+                    title="אותה תמונת פתיחה, באיכות של Wan 2.2. הטיוטה נשמרת בפרויקט">🎞 שדרג ל־Wan</button>
                 )}
               </div>
             ))}

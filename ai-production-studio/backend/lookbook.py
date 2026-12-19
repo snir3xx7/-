@@ -510,6 +510,10 @@ def h_look_image(job, ctx):
     refs = refs_for(doc, it, _slots(wf)) if wf else []
     style = wf.get("ref_style") or "picture"
     prompt = prompt_for(doc, it, refs, style)
+    from . import enhance
+    why = enhance.adult_prompt_problem(doc, prompt)
+    if why:
+        raise tools.ToolError(why, "bad_input")
     seed = p.get("seed") or it.get("seed") or comfy.random_seed()
     out_dir = projects.assets_dir(pid, "look")
     stem = f"{it['kind']}_{(it.get('ref') or it['id'])}_{db.new_id('')[-6:]}"
@@ -536,7 +540,8 @@ def h_look_image(job, ctx):
         lent = _look_loras(doc, it, loras.comfy_family(wf.get("api") or {}), ctx, settings)
         prompt = loras.add_triggers(prompt, lent)
         values: Dict[str, Any] = {"prompt": prompt, "seed": seed, "width": w, "height": h,
-                                  "negative": "text, watermark, logo, deformed, extra limbs, blurry"}
+                                  "negative": "text, watermark, logo, deformed, extra limbs, blurry" +
+                                              (", " + enhance.ADULT_NEGATIVE if enhance.adult_on(doc) else "")}
         if it["kind"] == "frame":
             shot = next((s for s in doc.get("shots", []) if s["id"] == it.get("ref")), {})
             pictured = {r.get("ref") for r in refs if r["role"] == "character"}

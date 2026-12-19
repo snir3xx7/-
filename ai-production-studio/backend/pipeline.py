@@ -51,7 +51,7 @@ def _shot_loras(doc: Dict[str, Any], shot: Dict[str, Any], family: str, ctx, set
     from . import loras
     names = [c.get("name", "") for c in doc.get("characters") or [] if c.get("id") in (shot.get("character_ids") or [])]
     text = " ".join(str(shot.get(k) or "") for k in ("title", "action", "action_en", "notes")) + " " + " ".join(names)
-    ent = loras.for_shot(doc, text, family)
+    ent = loras.for_shot(doc, text, family, extra_ids=shot.get("lora_ids"))
     skipped = loras.skipped_for(doc, family)
     if skipped:
         ctx.log("LoRA שלא מתאים למנוע הזה ולכן לא בשימוש: " + ", ".join(skipped))
@@ -153,8 +153,15 @@ def h_render_take(job, ctx):
         a = next((x for x in doc["assets"] if x["id"] == prev.get("asset_id")), {})
         return {"take_id": prev["id"], "qc_job": qc, "file": a.get("path"), "origin": prev.get("origin")}
     shot = _shot(doc, p["shot_id"])
-    spec = _spec(doc, shot)
     engine = p["engine"]
+    if not p.get("retake"):
+        from . import photo_video
+        if photo_video.wants_angle_frame(doc, shot, engine):
+            # one photo -> video: the second shot's new camera angle, made once before its first render
+            photo_video.angle_frame(pid, shot["id"], ctx)
+            doc = projects.get(pid)
+            shot = _shot(doc, p["shot_id"])
+    spec = _spec(doc, shot)
     # extra footage at both ends for trimming; quick mode keeps little (each frame costs render time)
     handles = 0.4 if ((doc.get("production") or {}).get("options") or {}).get("quick") else 1.0
     take_dur = round(shot["duration"] + handles, 3)
@@ -164,6 +171,10 @@ def h_render_take(job, ctx):
         cam = blockout.camera_words(blockout.scene_of(doc, shot))
         if cam not in prompt:
             prompt = prompt.rstrip() + f" Camera: {cam}."
+    from . import enhance
+    why = enhance.adult_prompt_problem(doc, prompt)
+    if why:
+        raise tools.ToolError(why, "bad_input")
     takes_dir = projects.assets_dir(pid, "takes")
     tid = db.new_id("t_")
     settings: Dict[str, Any] = {"engine": engine, "duration": take_dur, "width": spec["width"],
@@ -215,6 +226,8 @@ def h_render_take(job, ctx):
         prompt = _lo.add_triggers(prompt, lora_ent)
         values: Dict[str, Any] = {"prompt": prompt, "seed": seed, "width": spec["width"], "height": spec["height"],
                                   "negative": (shot.get("prompt") or {}).get("negative")}
+        if enhance.adult_on(doc) and "negative" in mapping:
+            values["negative"] = ", ".join(x for x in (values["negative"], enhance.ADULT_NEGATIVE) if x)
         vid = wf.get("video") or {}
         if vid:
             plan = _video_plan(vid, take_dur, spec["width"], spec["height"])
@@ -495,8 +508,19 @@ def _photo_vision_check(pid, take, path, src, shot, tech, ctx, llm_s):
     return vis_status, f"מודל חזותי (3 פריימים + התמונה, בדיקה אחת): {qc_part}", identity
 
 
-PHOTO_MIN_LIKENESS = 6    # one photo -> video: below this (0-10) the take is drawn again
-PHOTO_MAX_TRIES = 2       # one photo -> video: the first try and at most one more
+PHOTO_MIN_LIKENESS = 6    # one photo -> video: below this (0-10) the take is drawn again (settings photo_video)
+PHOTO_MAX_TRIES = 2       # one photo -> video: the first try and at most one more (settings photo_video)
+
+
+def _photo_gate() -> Dict[str, Any]:
+    """The one-photo quality gates from the settings, with the shipped defaults."""
+    pv = config.load_settings().get("photo_video") or {}
+    try:
+        bar = max(0, min(10, int(pv.get("min_likeness", PHOTO_MIN_LIKENESS))))
+        tries = max(1, min(5, int(pv.get("max_tries", PHOTO_MAX_TRIES))))
+    except (TypeError, ValueError):
+        bar, tries = PHOTO_MIN_LIKENESS, PHOTO_MAX_TRIES
+    return {"min_likeness": bar, "max_tries": tries, "retry": bool(pv.get("retry_low_likeness", True))}
 
 
 def _vis_short(note: str) -> str:
@@ -609,9 +633,11 @@ def h_qc(job, ctx):
     elif shot.get("source") == "photo" and take.get("origin") != "demo":
         # one photo -> video: only a broken file or a person who does not look like the photo is drawn again.
         # A small remark of the vision check keeps the take and is shown at the end, with "redo only this shot".
+        gate = _photo_gate()
         low = bool(identity and identity.get("checked") and identity.get("min") is not None
-                   and float(identity["min"]) < PHOTO_MIN_LIKENESS)
-        verdict = "needs_review" if low else "pass"
+                   and float(identity["min"]) < gate["min_likeness"])
+        # retry_low_likeness off: a weak likeness is only flagged at the end (redo / keep), never drawn again
+        verdict = "needs_review" if low and gate["retry"] else "pass"
         if low:
             flag = {"kind": "likeness", "note": f"הדמיון לתמונה נמוך ({identity['min']}/10)"}
         elif tech["status"] == "warn" or vis_status == "needs_review":
@@ -959,6 +985,11 @@ def start(pid: str, engine: str, opts: Dict[str, Any], background: bool = False)
             raise ValueError("MiniMax H3 לא מחובר: " + t.get("error", ""))
     if engine == "footage" and not any(a["type"] == "video" and a.get("origin") == "upload" for a in doc["assets"]):
         raise ValueError("לא הועלה חומר וידאו")
+    from . import enhance
+    if enhance.adult_on(doc):
+        why = enhance.adult_problem(doc)
+        if why:
+            raise ValueError(why)
 
     def mut(d):
         approvals.reset(pid, ["blockout", "concept", "budget", "takes_review", "roughcut", "missing_take"])
@@ -1359,7 +1390,7 @@ def _advance(pid: str) -> None:
     if (prod.get("options") or {}).get("quick"):
         max_att = min(max_att, 2)   # quick mode: one retake at most, then the best take is kept
     if (prod.get("options") or {}).get("photo"):
-        max_att = min(max_att, PHOTO_MAX_TRIES)   # one photo -> video: one retake at most
+        max_att = min(max_att, _photo_gate()["max_tries"])   # one photo -> video: one retake at most by default
 
     def goto(new_stage, label):
         def mut(d):
