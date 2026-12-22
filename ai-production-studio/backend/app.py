@@ -19,7 +19,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTex
 from pydantic import BaseModel
 
 from . import (activity, remote, aistudio, approvals, bridge, builtin_wf, cloud, loras, comfy, comfylaunch, config, db, editor, exports, jobs, h3_adapter, llm, lookbook, ltx_adapter, media, mlx_adapter, moments, music_gen, photo_video, reference, updater, enhance, lyrics,
-               orchestrator, pipeline, planner, projects, security, skills, speech, syscheck, tools, turbomlx)
+               orchestrator, pipeline, planner, projects, security, skills, speech, syscheck, tools, turbomlx, webgen)
 
 app = FastAPI(title="אולפן הפקה AI", docs_url=None, redoc_url=None, openapi_url=None)
 TOKEN = ""
@@ -1093,6 +1093,101 @@ def turbomlx_import(pid: str, body: TurboImport):
         projects.mutate(pid, mut, f"ייבוא מ־Turbo MLX: {name}", "user")
         security.audit("user", "turbomlx.import", name, {"history_id": iid})
     return {"imported": added, "project": projects.get(pid)}
+
+
+# ---------------------------------------------------------------- web generation (free sites, tracked as takes)
+
+class WebReqIn(BaseModel):
+    shot_id: str
+    provider: str
+    kind: str
+    prompt: str = ""
+    settings: Dict[str, Any] = {}
+    input_asset: Optional[str] = None
+    confirm_exposure: bool = False
+
+
+class WebUpdIn(BaseModel):
+    state: Optional[str] = None
+    external_id: Optional[str] = None
+    error_kind: Optional[str] = None
+    note: Optional[str] = None
+
+
+class WebImportIn(BaseModel):
+    path: str
+    model: Optional[str] = None
+
+
+@app.get("/api/web/providers")
+def web_providers():
+    return {"providers": webgen.PROVIDERS, "states": webgen.STATES, "inbox": str(webgen.inbox_dir())}
+
+
+@app.get("/api/projects/{pid}/web/requests")
+def web_requests(pid: str):
+    projects.get(pid)
+    return {"requests": [{**r, "advice": webgen.advice(r)} for r in webgen.list_requests(pid)]}
+
+
+@app.post("/api/projects/{pid}/web/requests")
+def web_request_new(pid: str, body: WebReqIn):
+    try:
+        return webgen.create(pid, body.shot_id, body.provider, body.kind, body.prompt, body.settings,
+                             body.input_asset, body.confirm_exposure)
+    except PermissionError as e:
+        raise HTTPException(status_code=409, detail={"needs_confirm": True, **json.loads(str(e))})
+    except KeyError as e:
+        err(404, f"לא נמצא: {e}")
+    except ValueError as e:
+        err(400, str(e))
+
+
+def _web_req(pid: str, rid: str) -> Dict[str, Any]:
+    r = webgen.get(rid)
+    if not r or r["project_id"] != pid:
+        err(404, "בקשה לא נמצאה")
+    return r
+
+
+@app.patch("/api/projects/{pid}/web/requests/{rid}")
+def web_request_update(pid: str, rid: str, body: WebUpdIn):
+    _web_req(pid, rid)
+    try:
+        r = webgen.update(rid, body.state, body.external_id, body.error_kind, body.note)
+    except ValueError as e:
+        err(409, str(e))
+    return {**r, "advice": webgen.advice(r)}
+
+
+@app.post("/api/projects/{pid}/web/requests/{rid}/import")
+def web_request_import(pid: str, rid: str, body: WebImportIn):
+    _web_req(pid, rid)
+    try:
+        return webgen.import_file(rid, Path(os.path.expanduser(body.path)), body.model)
+    except ValueError as e:
+        err(422, str(e))
+    except KeyError as e:
+        err(404, f"לא נמצא: {e}")
+
+
+@app.post("/api/projects/{pid}/web/requests/{rid}/upload")
+async def web_request_upload(pid: str, rid: str, file: UploadFile = File(...)):
+    """Manual import from the screen: the file the user downloaded from the site."""
+    _web_req(pid, rid)
+    name = security.sanitize_filename(f"{rid}-" + (file.filename or "upload.bin"))
+    dst = security.safe_join(webgen.inbox_dir(), name)
+    with open(dst, "wb") as f:
+        while True:
+            chunk = await file.read(1 << 20)
+            if not chunk:
+                break
+            f.write(chunk)
+    try:
+        return webgen.import_file(rid, dst)
+    except ValueError as e:
+        dst.unlink(missing_ok=True)
+        err(422, str(e))
 
 
 @app.get("/api/data/{path:path}")

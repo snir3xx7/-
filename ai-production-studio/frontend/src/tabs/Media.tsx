@@ -209,12 +209,109 @@ function TurboImport({ pid, doc, reload }: TabProps) {
   );
 }
 
+const WEB_STATE_HE: Record<string, string> = {
+  pending: "ממתין", sent: "נשלח", queued: "בתור", generating: "נוצר", needs_action: "דורש פעולה",
+  failed: "נכשל", done: "הושלם", cancelled: "בוטל",
+};
+const WEB_KIND_HE: Record<string, string> = { t2i: "טקסט לתמונה", t2v: "טקסט לווידאו", i2v: "תמונה לווידאו" };
+const EXPOSURE_HE: Record<string, string> = {
+  public: "ציבורי כברירת מחדל", space_owner: "עובר לשרת של בעל ה־Space", unknown: "לא ידוע", none: "לא נשלח",
+};
+
+function WebRequests({ pid, doc, reload }: TabProps) {
+  const [provs, setProvs] = useState<any[] | null>(null);
+  const [reqs, setReqs] = useState<any[]>([]);
+  const [form, setForm] = useState<any>({ shot_id: doc.shots?.[0]?.id || "", provider: "zsky", kind: "t2v", prompt: "", input_asset: "", ok: false });
+  const fileRef = useRef<HTMLInputElement>(null);
+  const [target, setTarget] = useState<string>("");
+  const load = async () => {
+    if (!provs) setProvs((await api.get("/api/web/providers")).providers);
+    setReqs((await api.get(`/api/projects/${pid}/web/requests`)).requests);
+  };
+  const prov = (provs || []).find((p) => p.id === form.provider);
+  const images = doc.assets.filter((a: any) => a.type === "image");
+  const needsOk = !!form.input_asset && prov && prov.exposure !== "none";
+  const create = async () => {
+    const r: any = await run(api.post(`/api/projects/${pid}/web/requests`, {
+      shot_id: form.shot_id, provider: form.provider, kind: form.kind, prompt: form.prompt,
+      input_asset: form.input_asset || null, confirm_exposure: form.ok,
+    }));
+    if (r) { await run(Promise.resolve(r), r.existing ? "כבר קיימת בקשה פתוחה זהה — לא נוצרה כפילות" : "הבקשה נשמרה"); load(); }
+  };
+  const setState = async (id: string, state: string) => { await run(api.patch(`/api/projects/${pid}/web/requests/${id}`, { state })); load(); };
+  const upload = async (f: File) => {
+    const fd = new FormData();
+    fd.append("file", f);
+    const r = await run(fetch(`/api/projects/${pid}/web/requests/${target}/upload`, { method: "POST", body: fd, credentials: "same-origin" })
+      .then(async (x) => { const j = await x.json(); if (!x.ok) throw new Error(j.error || x.status); return j; }), "הקובץ נכנס כטייק של השוט");
+    if (r) { load(); reload(); }
+  };
+  return (
+    <div className="panel">
+      <h3>🌐 יצירה באתרים חינמיים</h3>
+      <p className="muted">האולפן שומר את הבקשה, את המזהה אצל האתר ואת הסטטוס. השליחה עצמה נעשית ב־Claude Code או בדפדפן, והקובץ חוזר לכאן כטייק של השוט הנכון.</p>
+      {provs === null ? <button onClick={load}>הצג בקשות</button> : (
+        <>
+          <div className="row">
+            <Select label="שוט" value={form.shot_id} options={(doc.shots || []).map((s: any) => s.id)} onChange={(v) => setForm({ ...form, shot_id: v })} />
+            <Select label="ספק" value={form.provider} options={provs.map((p) => ({ v: p.id, l: p.name }))} onChange={(v) => setForm({ ...form, provider: v, ok: false })} />
+            <Select label="סוג" value={form.kind} options={(prov?.kinds || []).map((k: string) => ({ v: k, l: WEB_KIND_HE[k] || k }))} onChange={(v) => setForm({ ...form, kind: v })} />
+            {form.kind === "i2v" && (
+              <Select label="תמונה" value={form.input_asset} options={[{ v: "", l: "—" }, ...images.map((a: any) => ({ v: a.id, l: a.filename }))]} onChange={(v) => setForm({ ...form, input_asset: v, ok: false })} />
+            )}
+          </div>
+          <textarea rows={2} value={form.prompt} placeholder="פרומפט" onChange={(e) => setForm({ ...form, prompt: e.target.value })} />
+          {prov && (
+            <div className="note small">
+              <b>{prov.name}</b> · חינם: {prov.free} · חשיפה: {EXPOSURE_HE[prov.exposure] || prov.exposure}. {prov.exposure_note} · מה אומת: {prov.verified}
+            </div>
+          )}
+          {needsOk && (
+            <label className="row small"><input type="checkbox" checked={form.ok} onChange={(e) => setForm({ ...form, ok: e.target.checked })} />
+              ראיתי לאן התמונה נשלחת ({prov.host}) ומה החשיפה שלה</label>
+          )}
+          <button className="primary" disabled={!form.shot_id || (needsOk && !form.ok)} onClick={create}>שמור בקשה</button>
+          <input ref={fileRef} type="file" accept="video/*,image/*" style={{ display: "none" }}
+            onChange={(e) => { const f = e.target.files?.[0]; if (f) upload(f); e.target.value = ""; }} />
+          {reqs.length === 0 ? <Empty>אין בקשות.</Empty> : (
+            <table>
+              <thead><tr><th>שוט</th><th>ספק</th><th>סוג</th><th>מצב</th><th>מזהה באתר</th><th>הערה</th><th></th></tr></thead>
+              <tbody>
+                {reqs.map((r) => (
+                  <tr key={r.id}>
+                    <td>{r.shot_id}</td>
+                    <td>{(provs.find((p) => p.id === r.provider) || {}).name || r.provider}</td>
+                    <td>{WEB_KIND_HE[r.kind] || r.kind}</td>
+                    <td><span className="badge">{WEB_STATE_HE[r.state] || r.state}</span>{r.error_kind && <span className="badge">{r.error_kind}</span>}</td>
+                    <td className="mono ltr">{r.external_id || "—"}</td>
+                    <td className="small">{r.advice?.text || r.note || ""}</td>
+                    <td className="row small">
+                      {!["done", "cancelled"].includes(r.state) && (
+                        <>
+                          <button onClick={() => { setTarget(r.id); fileRef.current?.click(); }}>ייבא קובץ</button>
+                          <button onClick={() => setState(r.id, "cancelled")}>בטל</button>
+                        </>
+                      )}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          )}
+          <button onClick={load}>רענן</button>
+        </>
+      )}
+    </div>
+  );
+}
+
 export function MediaTab({ pid, doc, reload }: TabProps) {
   const reports = doc.analyses || [];
   return (
     <div className="col">
       <UploadZone pid={pid} onDone={reload} />
       <TurboImport pid={pid} doc={doc} reload={reload} />
+      <WebRequests pid={pid} doc={doc} reload={reload} />
       <div className="panel">
         <h3>כל הקבצים בפרויקט</h3>
         {doc.assets.length === 0 && <Empty>אין קבצים.</Empty>}

@@ -1080,6 +1080,82 @@ class StudioTests(unittest.TestCase):
         note("one photo -> video gates are settings (no retry: one try, flagged); adult mode refused for photo "
              "projects and uploaded pictures, local only", True, "MOCK ComfyUI + MOCK vision model")
 
+    def test_33_web_request_tracked_and_imported_as_take(self):
+        """A shot made on a free website: request -> sent with the site's id -> file in the inbox -> new take of
+        the same shot. Nothing is sent anywhere: the 'site' is a synthetic clip copied into the inbox."""
+        c = self.c
+        pid = c.post("/api/projects", {"name": "סוכן אתרים"})["id"]
+        c.post(f"/api/projects/{pid}/chat", {"text": "תכנן קליפ של 15 שניות ב־16:9"})
+        doc = c.get(f"/api/projects/{pid}")
+        sid = doc["shots"][1]["id"]
+        prov = {p["id"]: p for p in c.get("/api/web/providers")["providers"]}
+        self.assertEqual(prov["zsky"]["exposure"], "public")
+        # an input picture to a public site needs the user to see where it goes first
+        up = c.upload(pid, str(self.inputs / "object_ref.png"), "object")
+        aid = c.get(f"/api/projects/{pid}")["assets"][-1]["id"]
+        code, b = c.req("POST", f"/api/projects/{pid}/web/requests",
+                        {"shot_id": sid, "provider": "zsky", "kind": "i2v", "prompt": "x", "input_asset": aid}, raw=True, expect=409)
+        self.assertEqual(code, 409)
+        self.assertIn("zsky.ai", b.decode())
+        # text to video: no file leaves, no confirmation needed; the same click twice gives the same request
+        body = {"shot_id": sid, "provider": "zsky", "kind": "t2v", "prompt": "רוכב אופניים בגשם",
+                "settings": {"aspect": "16:9", "seconds": 5, "tier": "Fast"}}
+        r1 = c.post(f"/api/projects/{pid}/web/requests", body)
+        r2 = c.post(f"/api/projects/{pid}/web/requests", body)
+        self.assertEqual(r1["id"], r2["id"])
+        self.assertTrue(r2.get("existing"))
+        rid = r1["id"]
+        base = f"/api/projects/{pid}/web/requests/{rid}"
+        c.patch(base, {"state": "sent", "external_id": "ext-123"})
+        c.patch(base, {"state": "queued"})
+        # a different id for the same request is refused: check the old one before sending again
+        c.req("PATCH", base, {"external_id": "ext-999"}, expect=409)
+        # quota stop: advice names other free sites with where the file would go, and the local engine
+        r = c.patch(base, {"state": "failed", "error_kind": "quota"})
+        self.assertIn("מכסה", r["advice"]["text"])
+        self.assertTrue(any(a["id"] == "local" for a in r["advice"]["alternatives"]))
+        self.assertTrue(all("exposure" in a for a in r["advice"]["alternatives"]))
+        c.patch(base, {"state": "generating"})
+        # restart: the request and the site's id are still there
+        Server.kill(hard=True)
+        StudioTests.c = c = Server.start()
+        got = next(x for x in c.get(f"/api/projects/{pid}/web/requests")["requests"] if x["id"] == rid)
+        self.assertEqual((got["state"], got["external_id"]), ("generating", "ext-123"))
+        prev_takes = list(c.get(f"/api/projects/{pid}")["shots"][1].get("takes") or [])
+        # a file outside the inbox / Downloads is refused
+        c.req("POST", base + "/import", {"path": str(self.inputs / "footage.mp4")}, expect=422)
+        inbox = DATA / "inbox"
+        inbox.mkdir(exist_ok=True)
+        shutil.copy(self.inputs / "footage.mp4", inbox / "zsky-out.mp4")
+        imp = c.post(base + "/import", {"path": str(inbox / "zsky-out.mp4"), "model": "ZSky Fast"})
+        again = c.post(base + "/import", {"path": str(inbox / "zsky-out.mp4")})
+        self.assertTrue(again.get("existing"))
+        self.assertEqual(again["take_id"], imp["take_id"])
+        doc = c.get(f"/api/projects/{pid}")
+        shot = next(s for s in doc["shots"] if s["id"] == sid)
+        self.assertEqual(shot["takes"], prev_takes + [imp["take_id"]])
+        take = next(t for t in doc["takes"] if t["id"] == imp["take_id"])
+        self.assertEqual((take["shot_id"], take["origin"], take["model"]), (sid, "web:zsky", "ZSky Fast"))
+        f = DATA / "projects" / pid / imp["file"]
+        self.assertTrue(f.is_file())
+        side = json.loads((f.parent / (f.name + ".source.json")).read_text())
+        self.assertEqual((side["provider"], side["external_id"], side["settings"]["seconds"]), ("ZSky", "ext-123", 5))
+        self.assertFalse((inbox / "zsky-out.mp4").exists())
+        got = next(x for x in c.get(f"/api/projects/{pid}/web/requests")["requests"] if x["id"] == rid)
+        self.assertEqual(got["state"], "done")
+        c.req("PATCH", base, {"state": "queued"}, expect=409)
+        # manual upload from the screen (the TAAFT path): bad files are refused, the shot keeps its takes
+        r3 = c.post(f"/api/projects/{pid}/web/requests", {"shot_id": sid, "provider": "taaft", "kind": "t2i",
+                                                          "prompt": "פריים ראשון"})
+        bnd = "XbndX"
+        bad = (f"--{bnd}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"bad.png\"\r\n"
+               f"Content-Type: image/png\r\n\r\n").encode() + b"not an image" + f"\r\n--{bnd}--\r\n".encode()
+        c.req("POST", f"/api/projects/{pid}/web/requests/{r3['id']}/upload", bad,
+              headers={"Content-Type": f"multipart/form-data; boundary={bnd}"}, expect=422)
+        self.assertEqual(next(s for s in c.get(f"/api/projects/{pid}")["shots"] if s["id"] == sid)["takes"],
+                         prev_takes + [imp["take_id"]])
+        note("web request: dedupe, exposure check, site id kept over restart, import once to the right shot", True)
+
     def test_28_comfy_cancel_restart_and_double_click(self):
         """The ComfyUI connection under the failures seen in real use (MOCK ComfyUI): a cancel never stops
         another app's render, a prompt lost in a ComfyUI restart is sent again to the same shot, a second click
