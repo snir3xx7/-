@@ -1,0 +1,12 @@
+.venv/
+.venv39/
+studio-data/
+frontend/node_modules/
+__pycache__/
+*.pyc
+test-output/
+.venv-speech/
+.backups/
+.update-state
+.auto-update-check
+אולפן הפקה AI.app/
