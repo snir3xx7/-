@@ -58,6 +58,7 @@ const RAW: Station[] = [
   { lane: "writer", at: [7.45, 8.85], face: look(7.45, 8.85, 7.4, 8.0), tint: "#5cb85c", screen: "script" },
   { lane: "prompt_engineer", at: [8.25, 7.7], face: look(8.25, 7.7, 7.4, 8.0), tint: "#9b59b6", screen: "script" },
   { lane: "reviewer", at: [10.4, 2.3], face: 0.5, tint: "#9aa0a6", screen: "none" },
+  { lane: "web_generator", at: [12.55, 3.3], face: -Math.PI / 2, tint: "#2bb3a3", screen: "grid" }, // the browser desk
   { lane: "video_analyst", at: [12.55, 5.0], face: -Math.PI / 2, tint: "#4ac0d9", screen: "graph" },
   { lane: "qc", at: [12.55, 6.7], face: -Math.PI / 2, tint: "#e0e0e0", screen: "check" },
   { lane: "delivery", at: [12.55, 8.4], face: -Math.PI / 2, tint: "#ff7a7a", screen: "film" },
@@ -67,7 +68,7 @@ const STATIONS: Station[] = RAW.map((st) => ({ ...st, at: [sx(st.at[0]), sz(st.a
 const NAMES: Record<string, string> = {
   producer: "מפיק ראשי", reviewer: "בודק דרישות", preprod: "קדם־הפקה", director: "במאי", visual: "מעצב חזותי",
   writer: "תסריטאי", prompt_engineer: "כותב פרומפטים", sound_editor: "עורך סאונד", video_analyst: "אנליסט וידאו",
-  video_operator: "מפעיל וידאו", qc: "בקר איכות", film_editor: "עורך קולנועי", delivery: "אחראי מסירה",
+  video_operator: "מפעיל וידאו", web_generator: "סוכן אתרים", qc: "בקר איכות", film_editor: "עורך קולנועי", delivery: "אחראי מסירה",
 };
 const ST: Record<string, string> = { waiting: "ממתין", done: "הסתיים", running: "עובד עכשיו", failed: "נכשל", cancelled: "בוטל", queued: "בתור" };
 const cut = (s: string, n: number) => (s.length > n ? s.slice(0, n - 1) + "…" : s);

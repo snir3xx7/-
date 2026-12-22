@@ -28,28 +28,101 @@ OPEN = ("pending", "sent", "queued", "generating", "needs_action")
 # why a request stopped: these lead to different advice (wait, log in, change the prompt, try elsewhere)
 ERROR_KINDS = ("failure", "quota", "auth", "blocked", "timeout")
 
-# What is known about each provider. "unknown" means not checked; nothing here is a measurement unless it says so.
-PROVIDERS: List[Dict[str, Any]] = [
-    {"id": "zsky", "name": "ZSky", "kinds": ["t2i", "t2v", "i2v"], "connection": "mcp",
-     "free": "מסלול Fast חינמי (נבדק ידנית באתר: 720p, 16:9, 5 ש׳)", "max_seconds": 5, "aspects": ["16:9", "9:16"],
-     "audio": True, "watermark": "מסך לוגו בסוף הקליפ (נבדק בקליפ אחד)", "exposure": "public",
+# What is known about each site. "unknown" means not checked; nothing here is a measurement unless it says so.
+# connection: mcp (the site's official MCP, used from Claude Code) · api · browser (Claude Code drives a visible
+# browser; only when the site's terms allow automation) · manual (the user makes it on the site, the file is imported)
+# automation: what the site's terms / behaviour say about automated browser use: allowed · forbidden · blocked
+# (a bot check stops it) · unknown. Browser mode is refused unless it is "allowed" with the quote that says so.
+BUILTIN: List[Dict[str, Any]] = [
+    {"id": "zsky", "name": "ZSky", "url": "https://zsky.ai", "kinds": ["t2i", "t2v", "i2v"], "connection": "mcp",
+     "mcp": {"name": "zsky", "url": "https://zsky.ai/mcp",
+             "add": "claude mcp add --transport http --scope user zsky https://zsky.ai/mcp"},
+     "free": "חינם דרך ה־MCP ב־Claude Code: וידאו 5 ש׳ HD עם סאונד אחד בכל פעם, תמונות, בלי מכסה יומית, תור משותף",
+     "max_seconds": 5, "aspects": ["16:9", "9:16"], "audio": True,
+     "watermark": "סימן 'MADE WITH / zsky.ai' בתוצרים החינמיים", "retention": "7 ימים בחשבון החינמי",
+     "exposure": "public",
      "exposure_note": "יצירות חינמיות מופיעות כברירת מחדל ב־Explore, אפשר להסתיר כל תוצר. הבקשות והתוצרים נסרקים.",
-     "verified": "קליפ אחד נוצר ידנית: 1280x720, 24FPS, 6.84 ש׳ כולל לוגו. חיבור ה־MCP לא אומת.",
-     "host": "zsky.ai"},
-    {"id": "hf_space", "name": "Hugging Face Space", "kinds": ["t2v", "i2v", "t2i"], "connection": "gradio",
-     "free": "ZeroGPU: מכסת זמן עיבוד יומית לחשבון, ותור משותף", "max_seconds": None, "aspects": None,
-     "audio": None, "watermark": None, "exposure": "space_owner",
-     "exposure_note": "הקובץ עובר לשרת של בעל ה־Space. מדיניות השמירה תלויה ב־Space.",
-     "verified": "לא אומת", "host": "huggingface.co"},
-    {"id": "taaft", "name": "TAAFT", "kinds": ["t2i", "t2v"], "connection": "manual",
-     "free": "לא ידוע", "max_seconds": None, "aspects": None, "audio": None, "watermark": None,
-     "exposure": "unknown", "exposure_note": "לא ידוע אם היצירה רצה באתר עצמו או אצל ספק אחר.",
-     "verified": "לא אומת", "host": "theresanaiforthat.com"},
-    {"id": "manual", "name": "ייבוא ידני", "kinds": ["t2i", "t2v", "i2v"], "connection": "manual",
+     "automation": "forbidden",
+     "terms_quote": "You may not access or use the Service through any bot, script, scraper, headless browser, "
+                    "automation framework, or other automated or programmatic means (Terms 3.1)",
+     "checked": "2026-12-22", "verified": "תנאים ומחירים נקראו מהמק. קליפ אחד נוצר ידנית באתר. ה־MCP עוד לא חובר.",
+     "host": "zsky.ai", "builtin": True},
+    {"id": "taaft", "name": "TAAFT", "url": "https://theresanaiforthat.com/@taaft/video-generator/",
+     "kinds": ["t2i", "t2v"], "connection": "manual", "free": "לא ידוע", "max_seconds": None, "aspects": None,
+     "audio": None, "watermark": None, "exposure": "unknown",
+     "exposure_note": "לא ידוע אם היצירה רצה באתר עצמו או אצל ספק אחר.", "automation": "blocked",
+     "terms_quote": "Cloudflare: 'This website uses a security service to protect against malicious bots'",
+     "checked": "2026-12-22", "verified": "דף המחולל מציג בדיקת בוטים לדפדפן אוטומטי. לא נוצר בו קובץ.",
+     "host": "theresanaiforthat.com", "builtin": True},
+    {"id": "hf_space", "name": "Hugging Face Space", "url": "https://huggingface.co/spaces", "kinds": ["t2v", "i2v", "t2i"],
+     "connection": "api", "free": "ZeroGPU: מכסת זמן עיבוד יומית לחשבון, ותור משותף", "max_seconds": None,
+     "aspects": None, "audio": None, "watermark": None, "exposure": "space_owner",
+     "exposure_note": "הקובץ עובר לשרת של בעל ה־Space. מדיניות השמירה תלויה ב־Space.", "automation": "unknown",
+     "terms_quote": "", "checked": "", "verified": "לא אומת", "host": "huggingface.co", "builtin": True},
+    {"id": "manual", "name": "ייבוא ידני", "url": "", "kinds": ["t2i", "t2v", "i2v"], "connection": "manual",
      "free": "—", "max_seconds": None, "aspects": None, "audio": None, "watermark": None,
-     "exposure": "none", "exposure_note": "שום דבר לא נשלח: רק קובץ שכבר יש לך.", "verified": "—", "host": ""},
+     "exposure": "none", "exposure_note": "שום דבר לא נשלח: רק קובץ שכבר יש לך.", "automation": "unknown",
+     "terms_quote": "", "checked": "", "verified": "—", "host": "", "builtin": True},
 ]
+CONNECTIONS = ("mcp", "api", "browser", "manual")
+AUTOMATION = ("allowed", "forbidden", "blocked", "unknown")
+EXPOSURES = ("public", "private", "space_owner", "unknown", "none")
+KINDS = ("t2i", "t2v", "i2v")
 LOCAL_FALLBACK = {"id": "local", "name": "מנוע מקומי באולפן (LTX / Wan)", "exposure": "none"}
+
+
+def providers() -> List[Dict[str, Any]]:
+    """The built-in sites, then the ones the user added (a user entry with a built-in id replaces it)."""
+    _ensure()
+    own = {r["id"]: {**db.jload(r["data"], {}), "builtin": False}
+           for r in db.q("SELECT id, data FROM web_providers ORDER BY created")}
+    out = [own.pop(b["id"], b) for b in BUILTIN]
+    return out + list(own.values())
+
+
+def save_provider(p: Dict[str, Any]) -> Dict[str, Any]:
+    """Add or change a site. Browser mode needs the site's own words that it allows automation."""
+    _ensure()
+    import re
+    from urllib.parse import urlparse
+    pid = re.sub(r"[^a-z0-9_]+", "_", str(p.get("id") or p.get("name") or "").lower()).strip("_")[:40]
+    if not pid or pid in ("local",):
+        raise ValueError("צריך שם לאתר")
+    url = str(p.get("url") or "").strip()
+    host = (urlparse(url).hostname or "") if url else ""
+    if url and (not url.startswith("https://") or not host):
+        raise ValueError("כתובת האתר צריכה להתחיל ב־https://")
+    kinds = [k for k in (p.get("kinds") or []) if k in KINDS]
+    if not kinds:
+        raise ValueError("בחר לפחות סוג יצירה אחד")
+    conn = p.get("connection") or "manual"
+    auto = p.get("automation") or "unknown"
+    if conn not in CONNECTIONS or auto not in AUTOMATION:
+        raise ValueError("סוג חיבור או מצב אוטומציה לא מוכר")
+    quote = str(p.get("terms_quote") or "").strip()[:600]
+    if conn == "browser" and (auto != "allowed" or len(quote) < 20):
+        raise ValueError("גלישה אוטומטית מותרת רק כשהתנאים של האתר מתירים אותה, עם הציטוט מהתנאים")
+    exp = p.get("exposure") or "unknown"
+    if exp not in EXPOSURES:
+        raise ValueError("מצב חשיפה לא מוכר")
+    rec = {"id": pid, "name": str(p.get("name") or pid)[:60], "url": url, "host": host, "kinds": kinds,
+           "connection": conn, "mcp": p.get("mcp") if conn == "mcp" else None,
+           "free": str(p.get("free") or "לא ידוע")[:300], "max_seconds": p.get("max_seconds"),
+           "aspects": p.get("aspects"), "audio": p.get("audio"), "watermark": p.get("watermark"),
+           "exposure": exp, "exposure_note": str(p.get("exposure_note") or "")[:300], "automation": auto,
+           "terms_quote": quote, "checked": str(p.get("checked") or "")[:20],
+           "verified": str(p.get("verified") or "לא אומת")[:300]}
+    db.x("INSERT INTO web_providers(id,data,created) VALUES(?,?,?) ON CONFLICT(id) DO UPDATE SET data=excluded.data",
+         (pid, db.jdump(rec), time.time()))
+    security.audit("user", "web.provider", pid, {"connection": conn, "automation": auto})
+    return {**rec, "builtin": False}
+
+
+def delete_provider(pid: str) -> None:
+    """Only a site the user added (or the user's change to a built-in one, which then comes back as it was)."""
+    _ensure()
+    db.x("DELETE FROM web_providers WHERE id=?", (pid,))
+
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS web_requests (
@@ -58,6 +131,7 @@ CREATE TABLE IF NOT EXISTS web_requests (
   created REAL, sent REAL, finished REAL, history TEXT DEFAULT '[]'
 );
 CREATE INDEX IF NOT EXISTS ix_web_req_project ON web_requests(project_id);
+CREATE TABLE IF NOT EXISTS web_providers (id TEXT PRIMARY KEY, data TEXT, created REAL);
 """
 _ready = False
 
@@ -70,7 +144,7 @@ def _ensure() -> None:
 
 
 def provider(pid: str) -> Dict[str, Any]:
-    p = next((x for x in PROVIDERS if x["id"] == pid), None)
+    p = next((x for x in providers() if x["id"] == pid), None)
     if not p:
         raise ValueError(f"ספק לא מוכר: {pid}")
     return p
@@ -126,10 +200,14 @@ def create(project_id: str, shot_id: str, provider_id: str, kind: str, prompt: s
         return {**_decode(same), "existing": True}
     rid = db.new_id("w_")
     now = time.time()
-    db.x("INSERT INTO web_requests(id,project_id,shot_id,provider,kind,prompt,settings,input_asset,state,created,"
-         "history) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
-         (rid, project_id, shot_id, provider_id, kind, prompt, db.jdump(settings or {}), input_asset, "pending", now,
-          db.jdump([{"t": now, "state": "pending"}])))
+    # a site without an official connection (or whose terms forbid automation) is made by the user on the site
+    manual = prov["connection"] == "manual" or (prov["connection"] == "browser" and prov["automation"] != "allowed")
+    state = "needs_action" if manual else "pending"
+    note = (f"צור את זה ב־{prov['name']} ({prov['url'] or 'באתר'}) ולחץ 'ייבא קובץ'" if manual else None)
+    db.x("INSERT INTO web_requests(id,project_id,shot_id,provider,kind,prompt,settings,input_asset,state,note,created,"
+         "history) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+         (rid, project_id, shot_id, provider_id, kind, prompt, db.jdump(settings or {}), input_asset, state, note, now,
+          db.jdump([{"t": now, "state": state}])))
     security.audit("user", "web.request", rid, {"provider": provider_id, "shot": shot_id, "kind": kind})
     return get(rid)
 
@@ -182,7 +260,7 @@ def advice(r: Dict[str, Any]) -> Dict[str, Any]:
             "failure": "תקלה אצל הספק. אפשר לנסות שוב או ספק אחר."}.get(k or "", "")
     alts = [{"id": p["id"], "name": p["name"], "host": p["host"], "exposure": p["exposure"],
              "exposure_note": p["exposure_note"]}
-            for p in PROVIDERS if p["id"] not in (r["provider"], "manual") and r["kind"] in p["kinds"]]
+            for p in providers() if p["id"] not in (r["provider"], "manual") and r["kind"] in p["kinds"]]
     return {"text": text, "alternatives": alts + [LOCAL_FALLBACK] if k else []}
 
 
@@ -274,3 +352,19 @@ def import_file(rid: str, src: Path, model: Optional[str] = None, move_from_inbo
                       priority=3)
     security.audit("agent", "web.import", rid, {"take": tid, "file": dst.name})
     return {"take_id": tid, "asset_id": out["asset_id"], "file": rel, "qc_job": qc}
+
+
+def agent_queue() -> List[Dict[str, Any]]:
+    """Open requests the web agent can work on now (an official connection, or a browser where allowed),
+    oldest first. Manual sites wait for the user and are not listed."""
+    _ensure()
+    provs = {p["id"]: p for p in providers()}
+    out = []
+    for r in db.q(f"SELECT * FROM web_requests WHERE state IN ({','.join('?' * len(OPEN))}) ORDER BY created", OPEN):
+        p = provs.get(r["provider"])
+        if not p or p["connection"] == "manual" or (p["connection"] == "browser" and p["automation"] != "allowed"):
+            continue
+        d = _decode(r)
+        d["site"] = {k: p.get(k) for k in ("name", "url", "connection", "mcp", "automation", "max_seconds")}
+        out.append(d)
+    return out

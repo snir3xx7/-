@@ -1121,7 +1121,28 @@ class WebImportIn(BaseModel):
 
 @app.get("/api/web/providers")
 def web_providers():
-    return {"providers": webgen.PROVIDERS, "states": webgen.STATES, "inbox": str(webgen.inbox_dir())}
+    return {"providers": webgen.providers(), "states": webgen.STATES, "inbox": str(webgen.inbox_dir())}
+
+
+@app.post("/api/web/providers")
+def web_provider_save(body: Dict[str, Any] = Body(...)):
+    """Add a site to the web agent, or change one."""
+    try:
+        return webgen.save_provider(body)
+    except ValueError as e:
+        err(400, str(e))
+
+
+@app.delete("/api/web/providers/{prov_id}")
+def web_provider_delete(prov_id: str):
+    webgen.delete_provider(prov_id)
+    return {"providers": webgen.providers()}
+
+
+@app.get("/api/web/queue")
+def web_queue():
+    """What the web agent (Claude Code on this Mac) can work on now, across projects."""
+    return {"requests": webgen.agent_queue()}
 
 
 @app.get("/api/projects/{pid}/web/requests")

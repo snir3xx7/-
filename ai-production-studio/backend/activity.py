@@ -21,9 +21,9 @@ JOB_AGENT = {
 }
 # the order lanes are drawn in: the way the work flows
 LANE_ORDER = ["producer", "preprod", "director", "visual", "writer", "prompt_engineer", "reviewer", "sound_editor",
-              "video_analyst", "video_operator", "qc", "film_editor", "delivery"]
+              "video_analyst", "video_operator", "web_generator", "qc", "film_editor", "delivery"]
 FALLBACK_NAMES = {"producer": "מפיק ראשי", "reviewer": "בודק דרישות", "video_operator": "מפעיל וידאו",
-                  "qc": "בקר איכות", "film_editor": "עורך קולנועי", "delivery": "אחראי מסירה",
+                  "qc": "בקר איכות", "web_generator": "סוכן אתרים", "film_editor": "עורך קולנועי", "delivery": "אחראי מסירה",
                   "sound_editor": "עורך סאונד", "video_analyst": "אנליסט וידאו", "visual": "מעצב חזותי"}
 STATUS = {"queued": "queued", "held": "queued", "blocked": "queued", "pending": "queued", "running": "running",
           "succeeded": "done", "done": "done", "failed": "failed", "cancelled": "cancelled", "skipped": "done"}
@@ -116,6 +116,21 @@ def timeline(pid: str) -> Dict[str, Any]:
                       "type": j["type"], "status": st, "start": j["started"], "end": j.get("finished"),
                       "error": (j.get("error") or "")[:200], "shot": (j.get("params") or {}).get("shot_id"),
                       "attempt": j.get("attempts")})
+    # the web agent's requests: sent to a site, waiting in its queue, or waiting for the user
+    from . import webgen
+    web_st = {"pending": "queued", "sent": "running", "queued": "running", "generating": "running",
+              "needs_action": "waiting", "failed": "failed", "done": "done", "cancelled": "cancelled"}
+    for r in webgen.list_requests(pid):
+        if (r.get("created") or 0) < since:
+            continue
+        st = web_st.get(r["state"], r["state"])
+        if st == "queued":
+            queued["web_generator"] = queued.get("web_generator", 0) + 1
+            continue
+        items.append({"id": r["id"], "lane": "web_generator", "kind": "web", "type": "web_" + r["kind"],
+                      "title": f"{r['provider']}: {r['shot_id']}" + (" — דורש פעולה" if st == "waiting" else ""),
+                      "status": st, "start": r.get("sent") or r["created"], "end": r.get("finished"),
+                      "error": (r.get("error_kind") or ""), "shot": r["shot_id"]})
     stages = []
     for s in prod.get("steps") or []:
         if s.get("started"):

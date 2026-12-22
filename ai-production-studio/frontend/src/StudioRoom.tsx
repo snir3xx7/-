@@ -194,6 +194,7 @@ const PEOPLE: { lane: string; x: number; y: number; shirt: string; hair: string 
   { lane: "visual", x: 2.3, y: 3.6, shirt: "#c58cff", hair: "#2a1a12" },
   { lane: "director", x: 5.4, y: 4.0, shirt: "#e8833a", hair: "#111" },
   { lane: "video_operator", x: 10.6, y: 3.6, shirt: "#4a90d9", hair: "#5a3a1a" },
+  { lane: "web_generator", x: 13.4, y: 3.6, shirt: "#2bb3a3", hair: "#2a1a12" },
   { lane: "film_editor", x: 4.9, y: 8.4, shirt: "#25d0a5", hair: "#111" },
   { lane: "producer", x: 9.0, y: 8.9, shirt: "#7aa2ff", hair: "#3a2412" },
   { lane: "reviewer", x: 11.6, y: 7.0, shirt: "#9aa0a6", hair: "#888" },
@@ -208,7 +209,7 @@ const PEOPLE: { lane: string; x: number; y: number; shirt: string; hair: string 
 const NAMES: Record<string, string> = {
   producer: "מפיק ראשי", reviewer: "בודק דרישות", preprod: "קדם־הפקה", director: "במאי", visual: "מעצב חזותי",
   writer: "תסריטאי", prompt_engineer: "כותב פרומפטים", sound_editor: "עורך סאונד", video_analyst: "אנליסט וידאו",
-  video_operator: "מפעיל וידאו", qc: "בקר איכות", film_editor: "עורך קולנועי", delivery: "אחראי מסירה",
+  video_operator: "מפעיל וידאו", web_generator: "סוכן אתרים", qc: "בקר איכות", film_editor: "עורך קולנועי", delivery: "אחראי מסירה",
 };
 const ST: Record<string, string> = { waiting: "ממתין", done: "הסתיים", running: "עובד עכשיו", failed: "נכשל", cancelled: "בוטל", queued: "בתור" };
 const cut = (s: string, n: number) => (s.length > n ? s.slice(0, n - 1) + "…" : s);

@@ -218,14 +218,73 @@ const EXPOSURE_HE: Record<string, string> = {
   public: "ציבורי כברירת מחדל", space_owner: "עובר לשרת של בעל ה־Space", unknown: "לא ידוע", none: "לא נשלח",
 };
 
+const CONN_HE: Record<string, string> = { mcp: "חיבור רשמי (MCP)", api: "API רשמי", browser: "גלישה אוטומטית", manual: "ידני: אתה יוצר, האולפן מייבא" };
+const AUTO_HE: Record<string, string> = { allowed: "התנאים מתירים", forbidden: "התנאים אוסרים", blocked: "חסום לבוטים", unknown: "לא נבדק" };
+
+function WebSites({ provs, onChange }: { provs: any[]; onChange: () => void }) {
+  const blank = { name: "", url: "", kinds: ["t2v"], connection: "manual", automation: "unknown", terms_quote: "", exposure: "unknown", free: "" };
+  const [f, setF] = useState<any>(blank);
+  const [open, setOpen] = useState(false);
+  const save = async () => {
+    const r = await run(api.post("/api/web/providers", f), "האתר נוסף לסוכן");
+    if (r) { setF(blank); setOpen(false); onChange(); }
+  };
+  const del = async (id: string) => { await run(api.del(`/api/web/providers/${id}`), "האתר הוסר"); onChange(); };
+  const kind = (k: string, on: boolean) => setF({ ...f, kinds: on ? [...f.kinds, k] : f.kinds.filter((x: string) => x !== k) });
+  return (
+    <details>
+      <summary>אתרים בסוכן ({provs.length})</summary>
+      <table>
+        <thead><tr><th>אתר</th><th>חיבור</th><th>אוטומציה לפי התנאים</th><th>חינם</th><th></th></tr></thead>
+        <tbody>
+          {provs.map((p) => (
+            <tr key={p.id}>
+              <td>{p.url ? <a href={p.url} target="_blank" rel="noreferrer">{p.name}</a> : p.name}</td>
+              <td>{CONN_HE[p.connection] || p.connection}{p.mcp?.add && <div className="mono ltr small">{p.mcp.add}</div>}</td>
+              <td title={p.terms_quote || ""}>{AUTO_HE[p.automation] || p.automation}</td>
+              <td className="small">{p.free}</td>
+              <td>{!p.builtin && <button onClick={() => del(p.id)}>הסר</button>}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      {!open ? <button onClick={() => setOpen(true)}>➕ הוסף אתר</button> : (
+        <div className="col">
+          <div className="row">
+            <input placeholder="שם האתר" value={f.name} onChange={(e) => setF({ ...f, name: e.target.value })} />
+            <input className="ltr" placeholder="https://..." value={f.url} onChange={(e) => setF({ ...f, url: e.target.value })} />
+          </div>
+          <div className="row small">
+            {(["t2i", "t2v", "i2v"] as const).map((k) => (
+              <label key={k}><input type="checkbox" checked={f.kinds.includes(k)} onChange={(e) => kind(k, e.target.checked)} /> {WEB_KIND_HE[k]}</label>
+            ))}
+          </div>
+          <div className="row">
+            <Select label="חיבור" value={f.connection} options={Object.entries(CONN_HE).map(([v, l]) => ({ v, l }))} onChange={(v) => setF({ ...f, connection: v })} />
+            <Select label="מה התנאים אומרים על אוטומציה" value={f.automation} options={Object.entries(AUTO_HE).map(([v, l]) => ({ v, l }))} onChange={(v) => setF({ ...f, automation: v })} />
+            <Select label="חשיפת התוצרים" value={f.exposure} options={Object.entries(EXPOSURE_HE).map(([v, l]) => ({ v, l }))} onChange={(v) => setF({ ...f, exposure: v })} />
+          </div>
+          {f.connection === "browser" && (
+            <textarea rows={2} placeholder="ציטוט מהתנאים של האתר שמתיר שימוש אוטומטי (חובה לגלישה אוטומטית)" value={f.terms_quote}
+              onChange={(e) => setF({ ...f, terms_quote: e.target.value })} />
+          )}
+          <input placeholder="מה חינם (מכסה, רזולוציה, סימן מים)" value={f.free} onChange={(e) => setF({ ...f, free: e.target.value })} />
+          <p className="muted small">לא בטוח מה התנאים אומרים? השאר "לא נבדק" ובקש מ־Claude Code: "בדוק את התנאים של האתר ועדכן אותו בסוכן האתרים".</p>
+          <div className="row"><button className="primary" disabled={!f.name || !f.kinds.length} onClick={save}>שמור אתר</button><button onClick={() => setOpen(false)}>ביטול</button></div>
+        </div>
+      )}
+    </details>
+  );
+}
+
 function WebRequests({ pid, doc, reload }: TabProps) {
   const [provs, setProvs] = useState<any[] | null>(null);
   const [reqs, setReqs] = useState<any[]>([]);
   const [form, setForm] = useState<any>({ shot_id: doc.shots?.[0]?.id || "", provider: "zsky", kind: "t2v", prompt: "", input_asset: "", ok: false });
   const fileRef = useRef<HTMLInputElement>(null);
   const [target, setTarget] = useState<string>("");
-  const load = async () => {
-    if (!provs) setProvs((await api.get("/api/web/providers")).providers);
+  const load = async (fresh = false) => {
+    if (!provs || fresh) setProvs((await api.get("/api/web/providers")).providers);
     setReqs((await api.get(`/api/projects/${pid}/web/requests`)).requests);
   };
   const prov = (provs || []).find((p) => p.id === form.provider);
@@ -248,10 +307,11 @@ function WebRequests({ pid, doc, reload }: TabProps) {
   };
   return (
     <div className="panel">
-      <h3>🌐 יצירה באתרים חינמיים</h3>
+      <h3>🌐 סוכן אתרים: יצירה באתרים חינמיים</h3>
       <p className="muted">האולפן שומר את הבקשה, את המזהה אצל האתר ואת הסטטוס. השליחה עצמה נעשית ב־Claude Code או בדפדפן, והקובץ חוזר לכאן כטייק של השוט הנכון.</p>
-      {provs === null ? <button onClick={load}>הצג בקשות</button> : (
+      {provs === null ? <button onClick={() => load()}>הצג בקשות ואתרים</button> : (
         <>
+          <WebSites provs={provs} onChange={() => load(true)} />
           <div className="row">
             <Select label="שוט" value={form.shot_id} options={(doc.shots || []).map((s: any) => s.id)} onChange={(v) => setForm({ ...form, shot_id: v })} />
             <Select label="ספק" value={form.provider} options={provs.map((p) => ({ v: p.id, l: p.name }))} onChange={(v) => setForm({ ...form, provider: v, ok: false })} />
@@ -298,7 +358,7 @@ function WebRequests({ pid, doc, reload }: TabProps) {
               </tbody>
             </table>
           )}
-          <button onClick={load}>רענן</button>
+          <button onClick={() => load(true)}>רענן</button>
         </>
       )}
     </div>

@@ -1156,6 +1156,57 @@ class StudioTests(unittest.TestCase):
                          prev_takes + [imp["take_id"]])
         note("web request: dedupe, exposure check, site id kept over restart, import once to the right shot", True)
 
+    def test_33b_web_agent_sites_queue_and_room(self):
+        """Sites the user adds: browser mode only with the site's own permission; manual sites wait for the user and
+        stay out of the agent's queue; the web agent is on the team and its work shows on the agents' time line."""
+        c = self.c
+        prov = {p["id"]: p for p in c.get("/api/web/providers")["providers"]}
+        self.assertEqual((prov["zsky"]["connection"], prov["zsky"]["automation"]), ("mcp", "forbidden"))
+        self.assertEqual(prov["taaft"]["automation"], "blocked")
+        # browser mode without the terms saying so is refused, also for ZSky
+        c.req("POST", "/api/web/providers", {"name": "SiteX", "url": "https://sitex.example", "kinds": ["t2i"],
+                                             "connection": "browser", "automation": "unknown"}, expect=400)
+        c.req("POST", "/api/web/providers", {"id": "zsky", "name": "ZSky", "url": "https://zsky.ai", "kinds": ["t2v"],
+                                             "connection": "browser", "automation": "forbidden",
+                                             "terms_quote": "x" * 30}, expect=400)
+        c.req("POST", "/api/web/providers", {"name": "Bad", "url": "http://plain.example", "kinds": ["t2i"]}, expect=400)
+        ok = c.post("/api/web/providers", {"name": "Free Pics", "url": "https://freepics.example/gen", "kinds": ["t2i"],
+                                           "connection": "browser", "automation": "allowed",
+                                           "terms_quote": "Automated use of the generator is permitted (Terms 2)",
+                                           "exposure": "private", "free": "20 תמונות ביום"})
+        self.assertEqual((ok["id"], ok["host"]), ("free_pics", "freepics.example"))
+        c.post("/api/web/providers", {"name": "Hand Made", "url": "https://hand.example", "kinds": ["t2v"]})
+        ids = [p["id"] for p in c.get("/api/web/providers")["providers"]]
+        self.assertIn("free_pics", ids)
+        self.assertIn("hand_made", ids)
+        pid = c.post("/api/projects", {"name": "סוכן אתרים — צוות"})["id"]
+        c.post(f"/api/projects/{pid}/chat", {"text": "תכנן קליפ של 15 שניות ב־16:9"})
+        sid = c.get(f"/api/projects/{pid}")["shots"][0]["id"]
+        a = c.post(f"/api/projects/{pid}/web/requests", {"shot_id": sid, "provider": "zsky", "kind": "t2v", "prompt": "a"})
+        b = c.post(f"/api/projects/{pid}/web/requests", {"shot_id": sid, "provider": "free_pics", "kind": "t2i", "prompt": "b"})
+        m = c.post(f"/api/projects/{pid}/web/requests", {"shot_id": sid, "provider": "hand_made", "kind": "t2v", "prompt": "c"})
+        t = c.post(f"/api/projects/{pid}/web/requests", {"shot_id": sid, "provider": "taaft", "kind": "t2v", "prompt": "d"})
+        self.assertEqual((a["state"], b["state"], m["state"], t["state"]), ("pending", "pending", "needs_action", "needs_action"))
+        self.assertIn("ייבא קובץ", m["note"])
+        q = [r["id"] for r in c.get("/api/web/queue")["requests"]]
+        self.assertIn(a["id"], q)
+        self.assertIn(b["id"], q)
+        self.assertNotIn(m["id"], q)
+        self.assertNotIn(t["id"], q)
+        c.patch(f"/api/projects/{pid}/web/requests/{a['id']}", {"state": "generating", "external_id": "z-1"})
+        # the agent is on the team and in the room
+        self.assertTrue(any(x["id"] == "web_generator" for x in c.get("/api/agents")["agents"]))
+        tl = c.get(f"/api/projects/{pid}/activity")
+        lane = next(l for l in tl["lanes"] if l["id"] == "web_generator")
+        self.assertTrue(lane["busy"])
+        self.assertEqual(lane["queued"], 1)
+        self.assertTrue(any(i["id"] == m["id"] and i["status"] == "waiting" for i in tl["items"]))
+        # removing a site the user added; the built-in ones stay
+        left = [p["id"] for p in c.req("DELETE", "/api/web/providers/hand_made")["providers"]]
+        self.assertNotIn("hand_made", left)
+        self.assertIn("zsky", left)
+        note("web agent: sites added with their terms, browser only where allowed, queue, team and room", True)
+
     def test_28_comfy_cancel_restart_and_double_click(self):
         """The ComfyUI connection under the failures seen in real use (MOCK ComfyUI): a cancel never stops
         another app's render, a prompt lost in a ComfyUI restart is sent again to the same shot, a second click

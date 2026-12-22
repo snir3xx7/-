@@ -32,6 +32,8 @@ TOOL_CATALOG = {
     "mlx.generate": "יצירת סטילס במנוע MLX מאושר",
     "qc.technical": "בדיקה טכנית של קובץ",
     "skills.search": "חיפוש בקטלוג סקילים",
+    "web.request": "בקשת יצירה באתר חינמי דרך החיבור הרשמי שלו (נשלחת מ־Claude Code, לא מהשרת)",
+    "web.import": "ייבוא קובץ מאתר כטייק של השוט",
 }
 
 DEFAULT_AGENTS: List[Dict[str, Any]] = [
@@ -59,6 +61,9 @@ DEFAULT_AGENTS: List[Dict[str, Any]] = [
      "inputs": ["shots", "production"], "outputs": "plan", "tools": ["doc.read"]},
     {"id": "video_operator", "name": "מפעיל וידאו", "mission": "הפקת טייקים לכל שוט לפי המפרט",
      "inputs": ["shots"], "outputs": "takes", "tools": ["comfyui.submit", "mlx.generate"]},
+    {"id": "web_generator", "name": "סוכן אתרים",
+     "mission": "יצירת תמונות ושוטים באתרים חינמיים דרך החיבור הרשמי שלהם, מעקב בתור, הורדה וייבוא כטייק לשוט",
+     "inputs": ["shots"], "outputs": "takes", "tools": ["web.request", "web.import"]},
     {"id": "qc", "name": "בקר איכות", "mission": "בדיקה טכנית וחזותית של טייקים ופרומפטים לפני מסירה לעורך",
      "inputs": ["shots", "takes", "references"], "outputs": "qc", "tools": ["qc.technical", "ffprobe.probe"]},
     {"id": "film_editor", "name": "עורך קולנועי", "mission": "ציר זמן רב־שכבתי, נקודות כניסה/יציאה, רצף וקצב",
